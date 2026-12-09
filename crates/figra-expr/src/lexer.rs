@@ -42,6 +42,8 @@ pub enum ExprError {
     Empty,
     #[error("numerical integration failed: {0}")]
     IntegrationError(String),
+    #[error("expression limit exceeded: {0}")]
+    LimitExceeded(String),
 }
 
 pub fn tokenize(src: &str) -> Result<Vec<Token>, ExprError> {
@@ -50,6 +52,12 @@ pub fn tokenize(src: &str) -> Result<Vec<Token>, ExprError> {
     let mut i = 0;
 
     while i < bytes.len() {
+        if tokens.len() >= crate::MAX_EXPR_TOKENS {
+            return Err(ExprError::LimitExceeded(format!(
+                "token count exceeds limit ({})",
+                crate::MAX_EXPR_TOKENS
+            )));
+        }
         let ch = src[i..].chars().next().unwrap();
         if ch.is_whitespace() {
             i += ch.len_utf8();

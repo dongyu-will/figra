@@ -1,0 +1,293 @@
+import { resolveColor } from './palette.js';
+import type {
+  DashPattern,
+  DisplayItem,
+  DisplayList,
+  LabelVisibility,
+  PathCommand,
+} from './types.js';
+
+export interface PaintGeometryOptions {
+  transparent?: boolean;
+  labels?: LabelVisibility;
+  interactive?: boolean;
+  interactiveNodeIds?: ReadonlySet<string>;
+  hoveredNodeId?: string | null;
+}
+
+export function paintDisplayListGeometry(
+  ctx: CanvasRenderingContext2D,
+  dl: DisplayList,
+  options: PaintGeometryOptions = {},
+): void {
+  const labels = options.labels ?? 'all';
+  for (const item of dl.items) {
+    if (item.kind === 'math_label') continue;
+    if (
+      (item.kind === 'path' || item.kind === 'arrow_head') &&
+      item.label_bound &&
+      (labels === 'none' || (labels === 'axes' && item.source !== null))
+    ) {
+      continue;
+    }
+    paintCanvasItem(ctx, item, dl, options);
+  }
+}
+
+function paintCanvasItem(
+  ctx: CanvasRenderingContext2D,
+  item: Exclude<DisplayItem, { kind: 'math_label' }>,
+  dl: DisplayList,
+  options: PaintGeometryOptions,
+): void {
+  ctx.save();
+  const shouldClip =
+    (item.kind === 'path' || item.kind === 'fill') && item.clipped && dl.plot_clip_rect;
+  if (shouldClip && dl.plot_clip_rect) {
+    const r = dl.plot_clip_rect;
+    ctx.beginPath();
+    ctx.rect(r.x, r.y, r.width, r.height);
+    ctx.clip();
+  }
+
+  switch (item.kind) {
+    case 'fill': {
+      const fillColor = resolveColor(item.fill.color, dl.theme);
+      const pat = item.fill.pattern;
+      if (!pat || pat === 'solid') {
+        traceCommands(ctx, item.commands);
+        ctx.globalAlpha = item.fill.opacity;
+        ctx.fillStyle = fillColor;
+        ctx.fill('evenodd');
+      } else {
+        if ((item.fill.background_opacity ?? 0) > 0) {
+          traceCommands(ctx, item.commands);
+          ctx.globalAlpha = item.fill.background_opacity!;
+          ctx.fillStyle = fillColor;
+          ctx.fill('evenodd');
+        }
+        traceCommands(ctx, item.commands);
+        ctx.clip('evenodd');
+        const rawBox = computeCommandsBounds(item.commands);
+        const visRect =
+          item.clipped && dl.plot_clip_rect
+            ? dl.plot_clip_rect
+            : { x: 0, y: 0, width: dl.width, height: dl.height };
+        const bbox = rawBox ? intersectBounds(rawBox, visRect) : null;
+        if (bbox) {
+          ctx.globalAlpha = item.fill.opacity;
+          if ('dots' in pat) {
+            const sp = Math.max(pat.dots.spacing_px, 2);
+            const r = Math.max(pat.dots.radius_px, 0.5);
+            ctx.fillStyle = fillColor;
+            ctx.beginPath();
+            const x0 = Math.floor(bbox.minX / sp) * sp - sp * 0.5;
+            const y0 = Math.floor(bbox.minY / sp) * sp - sp * 0.5;
+            for (let x = x0; x <= bbox.maxX + sp; x += sp) {
+              for (let y = y0; y <= bbox.maxY + sp; y += sp) {
+                ctx.moveTo(x + r, y);
+                ctx.arc(x, y, r, 0, Math.PI * 2);
+              }
+            }
+            ctx.fill();
+          } else {
+            const spec = 'hatch' in pat ? pat.hatch : pat.crosshatch;
+            const passes = 'crosshatch' in pat ? 2 : 1;
+            const spacing = Math.max(spec.spacing_px, 2);
+            const baseAngle = (-spec.angle_deg * Math.PI) / 180;
+            ctx.strokeStyle = fillColor;
+            ctx.lineWidth = Math.max(spec.stroke_width, 0.5);
+            ctx.lineCap = 'butt';
+            ctx.setLineDash([]);
+            const corners: [number, number][] = [
+              [bbox.minX, bbox.minY],
+              [bbox.maxX, bbox.minY],
+              [bbox.maxX, bbox.maxY],
+              [bbox.minX, bbox.maxY],
+            ];
+            for (let p = 0; p < passes; p += 1) {
+              const ang = baseAngle + p * (Math.PI / 2);
+              const ux = Math.cos(ang);
+              const uy = Math.sin(ang);
+              const nx = -uy;
+              const ny = ux;
+              let uMin = Infinity;
+              let uMax = -Infinity;
+              let tMin = Infinity;
+              let tMax = -Infinity;
+              for (const [cx, cy] of corners) {
+                const u = cx * ux + cy * uy;
+                const t = cx * nx + cy * ny;
+                if (u < uMin) uMin = u;
+                if (u > uMax) uMax = u;
+                if (t < tMin) tMin = t;
+                if (t > tMax) tMax = t;
+              }
+              const tStart = Math.floor(tMin / spacing) * spacing - spacing * 0.5;
+              ctx.beginPath();
+              for (let t = tStart; t <= tMax + spacing; t += spacing) {
+                ctx.moveTo(nx * t + ux * uMin, ny * t + uy * uMin);
+                ctx.lineTo(nx * t + ux * uMax, ny * t + uy * uMax);
+              }
+              ctx.stroke();
+            }
+          }
+        }
+      }
+      break;
+    }
+    case 'path': {
+      traceCommands(ctx, item.commands);
+      ctx.globalAlpha = item.stroke.opacity;
+      ctx.strokeStyle = resolveColor(item.stroke.color, dl.theme);
+      ctx.lineWidth = item.stroke.width;
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.setLineDash(resolveDash(item.stroke.dash));
+      ctx.stroke();
+      break;
+    }
+    case 'point_marker': {
+      if (item.shape === 'none') break;
+      const isInteractive =
+        Boolean(options.interactive) &&
+        item.source !== null &&
+        Boolean(options.interactiveNodeIds?.has(item.source));
+      const isHovered = isInteractive && item.source === options.hoveredNodeId;
+      if (isInteractive) {
+        ctx.beginPath();
+        ctx.arc(
+          item.center.x,
+          item.center.y,
+          item.radius_px + (isHovered ? 6 : 4),
+          0,
+          Math.PI * 2,
+        );
+        ctx.fillStyle = resolveColor('accent', dl.theme);
+        ctx.globalAlpha = isHovered ? 0.28 : 0.14;
+        ctx.fill();
+        ctx.globalAlpha = 1;
+      }
+      ctx.beginPath();
+      ctx.arc(item.center.x, item.center.y, item.radius_px, 0, Math.PI * 2);
+      if (item.shape === 'solid') {
+        ctx.fillStyle = resolveColor(item.fill, dl.theme);
+        ctx.fill();
+      } else if (options.transparent) {
+        ctx.save();
+        ctx.globalCompositeOperation = 'destination-out';
+        ctx.fill();
+        ctx.restore();
+      } else {
+        ctx.fillStyle = resolveColor(dl.background, dl.theme);
+        ctx.fill();
+      }
+      if (item.stroke) {
+        ctx.globalAlpha = item.stroke.opacity;
+        ctx.strokeStyle = resolveColor(item.stroke.color, dl.theme);
+        ctx.lineWidth = item.stroke.width;
+        ctx.stroke();
+      } else if (item.shape === 'hollow') {
+        ctx.strokeStyle = resolveColor(item.fill, dl.theme);
+        ctx.lineWidth = 1.8;
+        ctx.stroke();
+      }
+      break;
+    }
+    case 'arrow_head': {
+      const [ux, uy] = item.dir;
+      const px = -uy;
+      const py = ux;
+      const len = item.size_px * 1.15;
+      const halfW = item.size_px * 0.42;
+      const bx = item.tip.x - ux * len;
+      const by = item.tip.y - uy * len;
+      const nx = item.tip.x - ux * (len * 0.76);
+      const ny = item.tip.y - uy * (len * 0.76);
+      ctx.beginPath();
+      ctx.moveTo(item.tip.x, item.tip.y);
+      ctx.lineTo(bx + px * halfW, by + py * halfW);
+      ctx.lineTo(nx, ny);
+      ctx.lineTo(bx - px * halfW, by - py * halfW);
+      ctx.closePath();
+      ctx.globalAlpha = item.opacity ?? 1;
+      ctx.fillStyle = resolveColor(item.color, dl.theme);
+      ctx.fill();
+      break;
+    }
+  }
+
+  ctx.restore();
+}
+
+function traceCommands(ctx: CanvasRenderingContext2D, commands: PathCommand[]): void {
+  ctx.beginPath();
+  for (const cmd of commands) {
+    switch (cmd.op) {
+      case 'move_to':
+        ctx.moveTo(cmd.x, cmd.y);
+        break;
+      case 'line_to':
+        ctx.lineTo(cmd.x, cmd.y);
+        break;
+      case 'quad_to':
+        ctx.quadraticCurveTo(cmd.cx, cmd.cy, cmd.x, cmd.y);
+        break;
+      case 'cubic_to':
+        ctx.bezierCurveTo(cmd.c1x, cmd.c1y, cmd.c2x, cmd.c2y, cmd.x, cmd.y);
+        break;
+      case 'close':
+        ctx.closePath();
+        break;
+    }
+  }
+}
+
+function resolveDash(dash: DashPattern): number[] {
+  if (dash === 'solid') return [];
+  if (dash === 'dashed') return [6, 4];
+  if (dash === 'dotted') return [2, 3.5];
+  if (typeof dash === 'object' && 'custom' in dash) return dash.custom;
+  return [];
+}
+
+function computeCommandsBounds(
+  commands: PathCommand[],
+): { minX: number; maxX: number; minY: number; maxY: number } | null {
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  let found = false;
+  const push = (x: number, y: number): void => {
+    found = true;
+    if (x < minX) minX = x;
+    if (x > maxX) maxX = x;
+    if (y < minY) minY = y;
+    if (y > maxY) maxY = y;
+  };
+  for (const cmd of commands) {
+    if (cmd.op === 'move_to' || cmd.op === 'line_to') {
+      push(cmd.x, cmd.y);
+    } else if (cmd.op === 'quad_to') {
+      push(cmd.cx, cmd.cy);
+      push(cmd.x, cmd.y);
+    } else if (cmd.op === 'cubic_to') {
+      push(cmd.c1x, cmd.c1y);
+      push(cmd.c2x, cmd.c2y);
+      push(cmd.x, cmd.y);
+    }
+  }
+  return found ? { minX, maxX, minY, maxY } : null;
+}
+
+function intersectBounds(
+  a: { minX: number; maxX: number; minY: number; maxY: number },
+  clip: { x: number; y: number; width: number; height: number },
+): { minX: number; maxX: number; minY: number; maxY: number } | null {
+  const minX = Math.max(a.minX, clip.x);
+  const maxX = Math.min(a.maxX, clip.x + clip.width);
+  const minY = Math.max(a.minY, clip.y);
+  const maxY = Math.min(a.maxY, clip.y + clip.height);
+  return minX < maxX && minY < maxY ? { minX, maxX, minY, maxY } : null;
+}

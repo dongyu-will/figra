@@ -4,4 +4,6 @@ packages/*/dist/
 packages/*/wasm/*.wasm
 apps/*/dist/
 integrations/*/dist/
+test-results/
+playwright-report/
 .DS_Store

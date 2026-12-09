@@ -5,12 +5,14 @@ import test from 'node:test';
 import ts from 'typescript';
 
 import {
+  FigraWasm,
   configureFigraRuntime,
   displayListToSvg,
   getDefaultWasmUrl,
   getSharedFigraRuntime,
   observeHostTheme,
   registerFigraElement,
+  resolveColor,
   resolveHostTheme,
 } from '../dist/index.js';
 import {
@@ -336,4 +338,154 @@ test('Built dist bundles reference wasm/figra.wasm without base64 inlining', () 
     }
   }
   assert.equal(sawBundledUrl, true, 'dist/*.js should reference ../wasm/figra.wasm');
+});
+
+test('WASM runtime rejects pathological DSL with E_RESOURCE_LIMIT', async () => {
+  const wasmBytes = fs.readFileSync(path.resolve('wasm/figra.wasm'));
+  const wasm = await FigraWasm.load(wasmBytes);
+
+  let bomb = 'x';
+  for (let i = 0; i < 24; i += 1) {
+    bomb = `\\sqrt[5]{${bomb}}`;
+  }
+  const resBomb = wasm.auditDsl(`f(x) = ${bomb}`);
+  assert.equal(resBomb.compile.ok, false);
+  assert.ok(resBomb.compile.errors.some((e) => e.code === 'E_RESOURCE_LIMIT'));
+
+  const resBigCanvas = wasm.auditDsl('size 10000 10000\nf(x) = x');
+  assert.equal(resBigCanvas.compile.ok, false);
+  assert.ok(resBigCanvas.compile.errors.some((e) => e.code === 'E_RESOURCE_LIMIT'));
+
+  const hugePayload = 'a'.repeat(520 * 1024);
+  const origExports = wasm._exports;
+  let allocCalls = 0;
+  const wrappedExports = Object.create(null);
+  for (const key of Object.getOwnPropertyNames(origExports)) {
+    wrappedExports[key] = origExports[key];
+  }
+  wrappedExports.alloc = (len) => {
+    allocCalls += 1;
+    return origExports.alloc(len);
+  };
+  wasm._exports = wrappedExports;
+  try {
+    assert.throws(() => wasm.compileDsl(hugePayload), /exceeds limit/);
+    assert.equal(allocCalls, 0, 'oversized payload must be rejected before calling WASM alloc');
+  } finally {
+    wasm._exports = origExports;
+  }
+
+  // Narrow responsive viewport with proportionally adapted padding renders cleanly
+  const scene = wasm.compileDsl('size 600 150\nrange x -2..2 y -1..1\nf(x) = x^2');
+  const { session } = wasm.createSession(scene);
+  try {
+    session.setViewport({
+      width: 200,
+      height: 50,
+      x_range: [-2, 2],
+      y_range: [-1, 1],
+      padding: { top: 8, right: 9.33, bottom: 9.33, left: 10.67 },
+    });
+    const dl = session.render();
+    assert.equal(dl.width, 200);
+    assert.equal(dl.height, 50);
+  } finally {
+    session.dispose();
+  }
+});
+
+test('Renderer parity: Rust and JS palettes match 100%, and SVG patterns/backgrounds align', () => {
+  const paletteRs = fs.readFileSync(
+    path.resolve('../../crates/figra-svg/src/palette.rs'),
+    'utf8',
+  );
+  const toSnake = (s) => s.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase();
+  const extractBlock = (themeVariant) => {
+    const start = paletteRs.indexOf(`ThemeMode::${themeVariant}`);
+    assert.ok(start >= 0, `missing ThemeMode::${themeVariant}`);
+    const slice = paletteRs.slice(start);
+    const matches = [...slice.matchAll(/ColorRole::(\w+)\s*=>\s*"(#[0-9a-fA-F]+)"/g)];
+    const map = new Map();
+    for (const m of matches) {
+      const role = toSnake(m[1]);
+      if (!map.has(role)) map.set(role, m[2]);
+    }
+    return map;
+  };
+
+  for (const [themeVariant, themeName] of [
+    ['Light', 'light'],
+    ['Dark', 'dark'],
+  ]) {
+    const rustMap = extractBlock(themeVariant);
+    assert.equal(rustMap.size, 12, `expected 12 color roles in ${themeVariant}`);
+    for (const [role, hex] of rustMap.entries()) {
+      assert.equal(
+        resolveColor(role, themeName),
+        hex,
+        `palette mismatch for ${themeName}.${role}`,
+      );
+    }
+  }
+
+  const dl = {
+    width: 300,
+    height: 200,
+    theme: 'light',
+    background: 'canvas_bg',
+    plot_clip_rect: null,
+    world_x_range: [0, 3],
+    world_y_range: [0, 2],
+    items: [
+      {
+        kind: 'fill',
+        source: 'r1',
+        clipped: false,
+        commands: [
+          { op: 'move_to', x: 20, y: 20 },
+          { op: 'line_to', x: 120, y: 20 },
+          { op: 'line_to', x: 120, y: 120 },
+          { op: 'close' },
+        ],
+        fill: {
+          color: 'primary_curve',
+          opacity: 0.5,
+          pattern: { crosshatch: { angle_deg: 30, spacing_px: 8, stroke_width: 1 } },
+        },
+      },
+      {
+        kind: 'point_marker',
+        source: 'h1',
+        center: { x: 80, y: 80 },
+        radius_px: 4,
+        shape: 'hollow',
+        fill: 'accent',
+        stroke: null,
+      },
+      {
+        kind: 'math_label',
+        source: 'h1',
+        box_rect: { x: 90, y: 70, width: 20, height: 14 },
+        baseline_y: 82,
+        anchor: { x: 80, y: 80 },
+        latex: '\\pi',
+        font_size: 13,
+        color: 'label_text',
+      },
+    ],
+  };
+
+  const svgOpaque = displayListToSvg(dl, { labelMode: 'text' });
+  assert.match(svgOpaque, /<line x1="0" y1="4" x2="8" y2="4"/);
+  assert.match(svgOpaque, /<line x1="4" y1="0" x2="4" y2="8"/);
+  assert.doesNotMatch(svgOpaque, /y1="0"[^>]*y2="0"/);
+  assert.match(svgOpaque, /data-latex="\\pi"/);
+  assert.match(svgOpaque, /<rect x="0" y="0" width="300" height="200" fill="#ffffff"/);
+
+  const svgTrans = displayListToSvg(dl, { labelMode: 'text', background: false });
+  assert.doesNotMatch(svgTrans, /<rect x="0" y="0" width="300" height="200" fill="#ffffff"/);
+  assert.match(svgTrans, /<mask id="figra-hole-1" maskUnits="userSpaceOnUse"/);
+  assert.match(svgTrans, /<g mask="url\(#figra-hole-1\)">/);
+  assert.match(svgTrans, /<circle cx="80" cy="80" r="4" fill="none"/);
+  assert.match(svgTrans, /stroke-opacity="0\.78"/);
 });

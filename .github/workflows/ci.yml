@@ -33,6 +33,12 @@ jobs:
       - name: Run full verification gate
         run: ./scripts/check.sh
 
+      - name: Install Playwright Chromium
+        run: pnpm exec playwright install --with-deps chromium
+
+      - name: Run browser E2E & cross-renderer parity tests
+        run: pnpm test:e2e
+
       - name: Run benchmark audits
         run: |
           cargo run -p figra-cli -- eval fixtures/benchmark/calculus_26.jsonl --strict

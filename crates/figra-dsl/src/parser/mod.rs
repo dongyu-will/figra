@@ -33,6 +33,11 @@ use figra_scene::{
 };
 use std::collections::HashSet;
 
+pub const MAX_DSL_BYTES: usize = 64 * 1024;
+pub const MAX_DSL_LINES: usize = 512;
+pub const MAX_DSL_STATEMENTS: usize = 256;
+pub const MAX_DSL_ERRORS: usize = 64;
+
 const COLOR_ROLES: &[&str] = &[
     "canvas_bg",
     "axis",
@@ -370,7 +375,47 @@ pub fn compile_dsl_source(source: &str) -> Result<Scene, DslError> {
 }
 
 pub fn compile_dsl_with_diagnostics(source: &str) -> DslCompileReport {
+    if source.len() > MAX_DSL_BYTES {
+        return DslCompileReport {
+            ok: false,
+            scene: None,
+            errors: vec![
+                DslError::new(
+                    1,
+                    1,
+                    format!(
+                        "DSL input size {} bytes exceeds limit ({MAX_DSL_BYTES})",
+                        source.len()
+                    ),
+                )
+                .with_code("E_RESOURCE_LIMIT")
+                .with_hint("split or simplify the diagram so DSL stays within 64 KiB"),
+            ],
+            warnings: Vec::new(),
+        };
+    }
+
     let source_lines: Vec<&str> = source.lines().collect();
+    if source_lines.len() > MAX_DSL_LINES {
+        return DslCompileReport {
+            ok: false,
+            scene: None,
+            errors: vec![
+                DslError::new(
+                    1,
+                    1,
+                    format!(
+                        "DSL line count {} exceeds limit ({MAX_DSL_LINES})",
+                        source_lines.len()
+                    ),
+                )
+                .with_code("E_RESOURCE_LIMIT")
+                .with_hint("reduce the number of lines in the diagram"),
+            ],
+            warnings: Vec::new(),
+        };
+    }
+
     let attach_snippet = |mut err: DslError| -> DslError {
         if err.snippet.is_none()
             && err.line >= 1
@@ -383,11 +428,32 @@ pub fn compile_dsl_with_diagnostics(source: &str) -> DslCompileReport {
 
     let mut errors: Vec<DslError> = Vec::new();
     let mut warnings: Vec<DslError> = Vec::new();
+    let mut errors_truncated = false;
+    let push_err = |errors: &mut Vec<DslError>, truncated: &mut bool, err: DslError| {
+        if errors.len() + 1 < MAX_DSL_ERRORS {
+            errors.push(attach_snippet(err));
+        } else if !*truncated {
+            *truncated = true;
+            errors.push(
+                DslError::new(
+                    1,
+                    1,
+                    format!("diagnostic error count exceeded limit ({MAX_DSL_ERRORS}); truncated"),
+                )
+                .with_code("E_RESOURCE_LIMIT"),
+            );
+        }
+    };
 
     let stmts = match preprocess_statements(source) {
         Ok(s) => s,
         Err(e) => {
-            errors.push(attach_snippet(e.with_code("E_UNCLOSED_BLOCK")));
+            let err = if e.code == "E_DSL_SYNTAX" {
+                e.with_code("E_UNCLOSED_BLOCK")
+            } else {
+                e
+            };
+            errors.push(attach_snippet(err));
             return DslCompileReport {
                 ok: false,
                 scene: None,
@@ -396,6 +462,26 @@ pub fn compile_dsl_with_diagnostics(source: &str) -> DslCompileReport {
             };
         }
     };
+
+    if stmts.len() > MAX_DSL_STATEMENTS {
+        return DslCompileReport {
+            ok: false,
+            scene: None,
+            errors: vec![
+                DslError::new(
+                    1,
+                    1,
+                    format!(
+                        "DSL statement count {} exceeds limit ({MAX_DSL_STATEMENTS})",
+                        stmts.len()
+                    ),
+                )
+                .with_code("E_RESOURCE_LIMIT")
+                .with_hint("reduce the number of statements in the diagram"),
+            ],
+            warnings,
+        };
+    }
 
     let mut scene = Scene {
         schema_version: 1,
@@ -415,6 +501,7 @@ pub fn compile_dsl_with_diagnostics(source: &str) -> DslCompileReport {
         nodes: Vec::new(),
     };
     let mut range_count = 0usize;
+    let mut axes_line = 1usize;
     let mut declared_ids: HashSet<String> = HashSet::new();
     let mut reserved_ids: HashSet<String> = HashSet::new();
     for (line, stmt) in &stmts {
@@ -432,7 +519,7 @@ pub fn compile_dsl_with_diagnostics(source: &str) -> DslCompileReport {
         }
         if let Some(rest) = strip_kw(trimmed, "size") {
             if let Err(e) = parse_size(rest, line, &mut scene.viewport) {
-                errors.push(attach_snippet(e));
+                push_err(&mut errors, &mut errors_truncated, e);
             }
         } else if let Some(rest) = strip_kw(trimmed, "range") {
             range_count += 1;
@@ -447,30 +534,33 @@ pub fn compile_dsl_with_diagnostics(source: &str) -> DslCompileReport {
                 ));
             }
             if let Err(e) = parse_range(rest, line, &mut scene.viewport) {
-                errors.push(attach_snippet(e));
+                push_err(&mut errors, &mut errors_truncated, e);
             }
         } else if let Some(rest) = strip_kw(trimmed, "theme") {
             match rest.trim() {
                 "light" => scene.theme = ThemeMode::Light,
                 "dark" => scene.theme = ThemeMode::Dark,
                 other => {
-                    errors.push(attach_snippet(
+                    push_err(
+                        &mut errors,
+                        &mut errors_truncated,
                         DslError::new(line, 1, format!("unknown theme `{other}`"))
                             .with_code("E_UNKNOWN_OPTION")
                             .with_hint("expected `theme light` or `theme dark`")
                             .with_suggestions(suggest_closest(other, &["light", "dark"], 2)),
-                    ));
+                    );
                 }
             }
         } else if let Some(rest) = strip_kw(trimmed, "axes") {
+            axes_line = line;
             match parse_axes(rest, line) {
                 Ok(a) => scene.axes = a,
-                Err(e) => errors.push(attach_snippet(e)),
+                Err(e) => push_err(&mut errors, &mut errors_truncated, e),
             }
         } else if let Some(rest) = strip_kw(trimmed, "camera") {
             match parse_camera3d(rest, line) {
                 Ok(c) => scene.camera3d = Some(c),
-                Err(e) => errors.push(attach_snippet(e)),
+                Err(e) => push_err(&mut errors, &mut errors_truncated, e),
             }
         } else {
             match parse_node_stmt(trimmed, line, &declared_ids, &mut desugar) {
@@ -482,7 +572,7 @@ pub fn compile_dsl_with_diagnostics(source: &str) -> DslCompileReport {
                     }
                 }
                 Err(e) => {
-                    errors.push(attach_snippet(e));
+                    push_err(&mut errors, &mut errors_truncated, e);
                 }
             }
         }
@@ -499,19 +589,69 @@ pub fn compile_dsl_with_diagnostics(source: &str) -> DslCompileReport {
         .filter(|id| !is_internal_desugar_id(id))
         .collect();
     for scene_err in scene.validate_all() {
-        errors.push(attach_snippet(map_scene_error(
-            scene_err,
-            &node_lines,
-            &id_refs,
-        )));
+        push_err(
+            &mut errors,
+            &mut errors_truncated,
+            map_scene_error(scene_err, &node_lines, &id_refs),
+        );
     }
 
-    // Validate expressions inside parsed nodes to catch syntax typos across all lines
+    // Validate expressions inside axes & parsed nodes to catch syntax/limit errors across all lines
+    let _ = scene.visit_axes_exprs(&mut |expr_str| -> Result<(), std::convert::Infallible> {
+        if errors_truncated {
+            return Ok(());
+        }
+        if let Err(expr_err) = figra_expr::CompiledExpr::parse(expr_str) {
+            let is_limit = matches!(expr_err, figra_expr::ExprError::LimitExceeded(_));
+            let code = if is_limit {
+                "E_RESOURCE_LIMIT"
+            } else {
+                "E_INVALID_EXPR"
+            };
+            let hint = if is_limit {
+                "simplify or shorten the mathematical expression"
+            } else {
+                "check parentheses, operators, and supported math function names"
+            };
+            push_err(
+                &mut errors,
+                &mut errors_truncated,
+                DslError::new(
+                    axes_line,
+                    1,
+                    format!("invalid expression `{expr_str}` in axes: {expr_err}"),
+                )
+                .with_code(code)
+                .with_hint(hint),
+            );
+        }
+        Ok(())
+    });
+
     for (idx, node) in scene.nodes.iter().enumerate() {
+        if errors_truncated {
+            break;
+        }
         let line = node_lines.get(idx).map(|(_, l)| *l).unwrap_or(1);
         node.for_each_expr(|expr_str| {
+            if errors_truncated {
+                return;
+            }
             if let Err(expr_err) = figra_expr::CompiledExpr::parse(expr_str) {
-                errors.push(attach_snippet(
+                let is_limit = matches!(expr_err, figra_expr::ExprError::LimitExceeded(_));
+                let code = if is_limit {
+                    "E_RESOURCE_LIMIT"
+                } else {
+                    "E_INVALID_EXPR"
+                };
+                let hint = if is_limit {
+                    "simplify or shorten the mathematical expression"
+                } else {
+                    "check parentheses, operators, and supported math function names"
+                };
+                push_err(
+                    &mut errors,
+                    &mut errors_truncated,
                     DslError::new(
                         line,
                         1,
@@ -520,9 +660,9 @@ pub fn compile_dsl_with_diagnostics(source: &str) -> DslCompileReport {
                             node.id.0
                         ),
                     )
-                    .with_code("E_INVALID_EXPR")
-                    .with_hint("check parentheses, operators, and supported math function names"),
-                ));
+                    .with_code(code)
+                    .with_hint(hint),
+                );
             }
         });
     }
@@ -577,6 +717,11 @@ fn map_scene_error(err: SceneError, node_lines: &[(String, usize)], all_ids: &[&
         SceneError::InvalidNode { node, .. } => {
             DslError::new(find_line(node), 1, err.to_string()).with_code("E_VALIDATION")
         }
+        SceneError::LimitExceeded(_) => DslError::new(1, 1, err.to_string())
+            .with_code("E_RESOURCE_LIMIT")
+            .with_hint(
+                "reduce node count, resolution, canvas dimensions, or expression complexity",
+            ),
         _ => DslError::new(1, 1, err.to_string()).with_code("E_VALIDATION"),
     }
 }

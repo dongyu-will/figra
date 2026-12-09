@@ -28,11 +28,21 @@ pub use normalize::normalize_expr;
 pub use region::{
     LinearCoeffs, clip_polygon_half_plane, inspect_linear_xy, sample_inequality_regions,
 };
-pub use sampler::{SamplePoint, SamplerConfig, sample_function, sample_parametric, sample_polar};
+pub use sampler::{
+    SampleOutput, SamplePoint, SamplerConfig, sample_function, sample_function_counted,
+    sample_parametric, sample_parametric_counted, sample_polar, sample_polar_counted,
+};
 
 use eval::{eval_program_env, eval_program_map};
 use rpn::RpnProgram;
 use std::collections::{HashMap, HashSet};
+
+pub const MAX_EXPR_BYTES: usize = 2_048;
+pub const MAX_NORMALIZED_EXPR_BYTES: usize = 8_192;
+pub const MAX_NORMALIZE_DEPTH: usize = 32;
+pub const MAX_EXPR_TOKENS: usize = 512;
+pub const MAX_EXPR_DEPTH: usize = 128;
+pub const MAX_AST_NODES: usize = 1_024;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct CompiledExpr {
@@ -911,6 +921,114 @@ mod tests {
             xs[1] > 0.0 && xs[1] <= 1.0,
             "right branch collapsed across x=0 into left root: {}",
             xs[1]
+        );
+    }
+
+    #[test]
+    fn resource_limits_reject_pathological_expressions_and_bound_sampling() {
+        // 1. Exponential `\sqrt[5]{...}` expansion bomb (25 levels) must fail fast, not OOM
+        let mut bomb = "x".to_owned();
+        for _ in 0..25 {
+            bomb = format!(r"\sqrt[5]{{{bomb}}}");
+        }
+        let err_bomb = CompiledExpr::parse(&bomb).unwrap_err();
+        assert!(
+            matches!(err_bomb, ExprError::LimitExceeded(_)),
+            "expected LimitExceeded for sqrt[5] bomb, got {err_bomb:?}"
+        );
+        // Safe infallible wrapper also stays bounded without panicking/OOM
+        let safe_str = normalize_expr(&bomb);
+        assert!(safe_str.len() <= MAX_NORMALIZED_EXPR_BYTES);
+
+        // 2. Deeply nested parentheses (> MAX_EXPR_DEPTH) fail cleanly without stack overflow
+        let deep_parens = format!("{}x{}", "(".repeat(200), ")".repeat(200));
+        let err_depth = CompiledExpr::parse(&deep_parens).unwrap_err();
+        assert!(
+            matches!(err_depth, ExprError::LimitExceeded(_)),
+            "expected LimitExceeded for deep parens, got {err_depth:?}"
+        );
+
+        // 3. Oversized expression bytes and token count fail fast
+        let huge_expr = "x+".repeat(MAX_EXPR_BYTES);
+        let err_bytes = CompiledExpr::parse(&huge_expr).unwrap_err();
+        assert!(matches!(err_bytes, ExprError::LimitExceeded(_)));
+
+        let many_tokens = vec!["1"; MAX_EXPR_TOKENS + 10].join("+");
+        assert!(many_tokens.len() <= MAX_EXPR_BYTES);
+        let err_tokens = CompiledExpr::parse(&many_tokens).unwrap_err();
+        assert!(matches!(err_tokens, ExprError::LimitExceeded(_)));
+
+        // 4. High-frequency oscillation and all-NaN sampling remain bounded
+        let osc_cfg = SamplerConfig {
+            x_range: [-5.0, 5.0],
+            y_visible: [-2.0, 2.0],
+            scale_x: 100.0,
+            scale_y: 100.0,
+            max_points: 512,
+            ..Default::default()
+        };
+        let osc_branches = sample_function(&|x| (1e6 * x).sin(), &osc_cfg);
+        let osc_pts: usize = osc_branches.iter().map(|b| b.len()).sum();
+        assert!(
+            osc_pts <= 512,
+            "oscillating sampler exceeded budget: {osc_pts}"
+        );
+
+        let flat_cfg = SamplerConfig {
+            x_range: [-5.0, 5.0],
+            y_visible: [-2.0, 2.0],
+            scale_x: 60.0,
+            scale_y: 60.0,
+            max_points: 64,
+            ..Default::default()
+        };
+        let flat_branches = sample_function(&|_| 0.0, &flat_cfg);
+        let flat_pts: usize = flat_branches.iter().map(|b| b.len()).sum();
+        assert!(
+            flat_pts <= 64,
+            "flat sampler exceeded max_points=64: {flat_pts}"
+        );
+        assert!((flat_branches[0].first().unwrap().x - (-5.0)).abs() < 1e-9);
+        assert!((flat_branches[0].last().unwrap().x - 5.0).abs() < 1e-9);
+
+        // 5. Ordinary nested `\sqrt` wrapping a ~1.5 KiB expression must NOT double-count bytes
+        let long_decimal = "1.23456789+0.98765432+".repeat(64);
+        let mut nested_sqrt = format!("{long_decimal}x");
+        for _ in 0..8 {
+            nested_sqrt = format!(r"\sqrt{{{nested_sqrt}}}");
+        }
+        assert!(nested_sqrt.len() < MAX_EXPR_BYTES);
+        assert!(
+            CompiledExpr::parse(&nested_sqrt).is_ok(),
+            "8-deep sqrt should not hit 8192-byte limit via double counting"
+        );
+
+        let nan_branches = sample_function(&|x| (-1.0 - x * x).sqrt(), &osc_cfg);
+        assert!(nan_branches.is_empty());
+
+        // 6. Counted samplers enforce max_evals = 1 cleanly and report non-truncation on flat curves
+        let tight_eval_fn = sample_function_counted(&|x| x.sin(), &osc_cfg, 1);
+        assert_eq!(tight_eval_fn.evals, 1);
+        assert!(tight_eval_fn.truncated);
+
+        let tight_eval_param = sample_parametric_counted(
+            &|t| (t.cos(), t.sin()),
+            [0.0, std::f64::consts::TAU],
+            &osc_cfg,
+            1,
+        );
+        assert_eq!(tight_eval_param.evals, 1);
+        assert!(tight_eval_param.truncated);
+
+        let flat_counted = sample_function_counted(&|_| 0.0, &flat_cfg, 2_048);
+        assert!(!flat_counted.truncated);
+        assert_eq!(
+            flat_counted
+                .polylines
+                .iter()
+                .map(|b| b.len())
+                .sum::<usize>(),
+            64
         );
     }
 }

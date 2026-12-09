@@ -347,6 +347,7 @@ pub fn render_display_list_svg(dl: &DisplayList, options: &SvgOptions) -> String
 
     let mut pattern_ids: HashMap<String, String> = HashMap::new();
     let mut pat_seq = 0usize;
+    let mut hole_seq = 0usize;
     let mut body = String::new();
 
     if options.background {
@@ -449,9 +450,32 @@ pub fn render_display_list_svg(dl: &DisplayList, options: &SvgOptions) -> String
                 if *shape == PointMarker::None {
                     continue;
                 }
+                if *shape == PointMarker::Hollow && !options.background && !body.is_empty() {
+                    hole_seq += 1;
+                    let mask_id = format!("{prefix}-hole-{hole_seq}");
+                    let _ = write!(
+                        defs,
+                        "<mask id=\"{mask_id}\" maskUnits=\"userSpaceOnUse\" x=\"0\" y=\"0\" width=\"{}\" height=\"{}\"><rect x=\"0\" y=\"0\" width=\"{}\" height=\"{}\" fill=\"white\" /><circle cx=\"{}\" cy=\"{}\" r=\"{}\" fill=\"black\" /></mask>",
+                        fmt_num(dl.width),
+                        fmt_num(dl.height),
+                        fmt_num(dl.width),
+                        fmt_num(dl.height),
+                        fmt_num(center.x),
+                        fmt_num(center.y),
+                        fmt_num(*radius_px)
+                    );
+                    let prior = std::mem::take(&mut body);
+                    let _ = write!(body, "<g mask=\"url(#{mask_id})\">{prior}</g>");
+                }
                 let fill_hex = match shape {
                     PointMarker::Solid => resolve_color(fill, dl.theme, overrides),
-                    PointMarker::Hollow => resolve_color(&dl.background, dl.theme, overrides),
+                    PointMarker::Hollow => {
+                        if options.background {
+                            resolve_color(&dl.background, dl.theme, overrides)
+                        } else {
+                            "none"
+                        }
+                    }
                     PointMarker::None => unreachable!(),
                 };
                 let stroke_attr = if let Some(s) = stroke {
@@ -785,7 +809,7 @@ mod tests {
                 ..Default::default()
             },
         );
-        assert!(!svg.contains("<rect x=\"0\" y=\"0\""));
+        assert!(!svg.contains("fill=\"#18181b\""));
         assert!(svg.contains("\\frac{\\pi}{2}"));
         assert!(svg.contains("fill=\"#ff00aa\""));
         assert!(!svg.contains("NaN"));
@@ -862,5 +886,31 @@ mod tests {
             },
         );
         assert!(!svg_hidden_callout.contains("fill-opacity=\"0.35\""));
+    }
+
+    #[test]
+    fn transparent_hollow_marker_masks_prior_geometry() {
+        let mut dl = sample_display_list();
+        dl.items.push(DisplayItem::PointMarker {
+            source: Some("H".into()),
+            center: ScreenPoint::new(200.0, 200.0),
+            radius_px: 5.0,
+            shape: PointMarker::Hollow,
+            fill: ColorSpec::Role(ColorRole::Accent),
+            stroke: None,
+        });
+        let svg = render_display_list_svg(
+            &dl,
+            &SvgOptions {
+                background: false,
+                ..Default::default()
+            },
+        );
+        let prefix = default_id_prefix(&dl);
+        assert!(svg.contains(&format!(
+            "<mask id=\"{prefix}-hole-1\" maskUnits=\"userSpaceOnUse\""
+        )));
+        assert!(svg.contains(&format!("<g mask=\"url(#{prefix}-hole-1)\">")));
+        assert!(svg.contains("<circle cx=\"200\" cy=\"200\" r=\"5\" fill=\"none\""));
     }
 }

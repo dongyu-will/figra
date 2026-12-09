@@ -7,11 +7,13 @@ export interface ExportSvgOptions {
   labelMode?: SvgLabelMode;
   title?: string;
   labels?: LabelVisibility;
+  background?: boolean;
 }
 
 export interface ExportPngOptions {
   scale?: number;
   labels?: LabelVisibility;
+  background?: boolean;
 }
 
 export type ColorRole =

@@ -51,6 +51,8 @@ pub struct ObstacleField {
     pub canvas_height: f64,
 }
 
+pub const MAX_OBSTACLE_SEGMENTS: usize = 24_000;
+
 impl ObstacleField {
     pub fn new(canvas_width: f64, canvas_height: f64) -> Self {
         Self {
@@ -64,18 +66,21 @@ impl ObstacleField {
     }
 
     pub fn add_polyline(&mut self, pts: &[ScreenPoint]) {
-        if pts.len() < 2 {
+        if pts.len() < 2 || self.segments.len() >= MAX_OBSTACLE_SEGMENTS {
             return;
         }
         const CHUNK_SIZE: usize = 16;
         let mut iter = pts.windows(2).peekable();
-        while iter.peek().is_some() {
+        while iter.peek().is_some() && self.segments.len() < MAX_OBSTACLE_SEGMENTS {
             let start = self.segments.len();
             let mut min_x = f64::INFINITY;
             let mut min_y = f64::INFINITY;
             let mut max_x = f64::NEG_INFINITY;
             let mut max_y = f64::NEG_INFINITY;
             for _ in 0..CHUNK_SIZE {
+                if self.segments.len() >= MAX_OBSTACLE_SEGMENTS {
+                    break;
+                }
                 let Some(w) = iter.next() else {
                     break;
                 };

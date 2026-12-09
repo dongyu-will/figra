@@ -6,6 +6,7 @@ pub mod expr_ref;
 pub mod geom;
 pub mod id;
 pub mod label;
+pub mod limits;
 pub mod node;
 pub mod style;
 pub mod validate;
@@ -17,6 +18,15 @@ pub use expr_ref::{ExprOrNum, PointCoordRef, ScalarRef};
 pub use geom::{Padding, ScreenPoint, ScreenRect, Viewport, WorldPoint};
 pub use id::NodeId;
 pub use label::{Direction8, LabelAnchor, LabelPlacement, NodeLabel};
+pub use limits::{
+    MAX_3D_MESH_TRIANGLES, MAX_CENTROID_POINTS, MAX_CUSTOM_DASH_LEN, MAX_DISCRETE_POINTS,
+    MAX_EXPLICIT_TICKS, MAX_INEQUALITY_CONSTRAINTS, MAX_LABEL_BYTES, MAX_NODES,
+    MAX_PIECEWISE_BRANCHES, MAX_POLYGON_VERTICES, MAX_POLYGON3D_VERTICES,
+    MAX_POLYHEDRON_FACE_VERTICES, MAX_POLYHEDRON_FACES, MAX_POLYHEDRON_VERTICES,
+    MAX_PROJECTION_DROP_LINES, MAX_SCENE_WORK_UNITS, MAX_SOLID3D_BASE_VERTICES,
+    MAX_VIEWPORT_HEIGHT, MAX_VIEWPORT_PIXELS, MAX_VIEWPORT_WIDTH, SceneLimits,
+    estimate_node_3d_triangles, estimate_node_work_units,
+};
 pub use node::{
     AngleMarkKind, AsymptoteKind, BandSpan, BraceEndpoint, BraceSide, CalloutStyle, CircleDef,
     CurveBound, ExtremaMode, InequalityConstraint, InequalityOp, InfBound, IntersectionSelector,
@@ -29,7 +39,7 @@ pub use style::{
     ColorRole, ColorSpec, DashPattern, FillPattern, FillStyle, PointMarker, PointStyle,
     StrokeStyle, ThemeMode, is_valid_hex_color,
 };
-pub use validate::{SceneError, validate_scene, validate_scene_all};
+pub use validate::{SceneError, validate_scene, validate_scene_all, validate_viewport};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Scene {
@@ -381,6 +391,186 @@ mod tests {
         assert!(matches!(
             bad_riemann.validate(),
             Err(SceneError::InvalidNode { .. })
+        ));
+    }
+
+    #[test]
+    fn resource_limits_reject_oversized_scenes_and_collections() {
+        let base_vp = Viewport {
+            width: 500.0,
+            height: 360.0,
+            x_range: [-2.0, 2.0],
+            y_range: [-2.0, 2.0],
+            auto_x: false,
+            auto_y: false,
+            aspect_lock: false,
+            padding: Padding::default(),
+        };
+
+        // 1. Oversized viewport
+        let mut big_vp = base_vp.clone();
+        big_vp.width = 10_000.0;
+        let scene_vp = Scene {
+            schema_version: 1,
+            viewport: big_vp,
+            theme: ThemeMode::Light,
+            axes: None,
+            camera3d: None,
+            nodes: vec![],
+        };
+        assert!(matches!(
+            scene_vp.validate(),
+            Err(SceneError::LimitExceeded(_))
+        ));
+
+        // 2. Too many nodes
+        let many_nodes: Vec<SceneNode> = (0..=MAX_NODES)
+            .map(|i| SceneNode {
+                id: NodeId::new(format!("p{i}")),
+                label: None,
+                visible: true,
+                interactive: false,
+                z_index: 0,
+                kind: NodeKind::Point {
+                    def: PointDef::Free {
+                        x: ExprOrNum::Num(0.0),
+                        y: ExprOrNum::Num(0.0),
+                    },
+                    style: PointStyle::default(),
+                    marker: PointMarker::Solid,
+                },
+            })
+            .collect();
+        let scene_many = Scene {
+            schema_version: 1,
+            viewport: base_vp.clone(),
+            theme: ThemeMode::Light,
+            axes: None,
+            camera3d: None,
+            nodes: many_nodes,
+        };
+        assert!(matches!(
+            scene_many.validate(),
+            Err(SceneError::LimitExceeded(_))
+        ));
+
+        // 3. Oversized label, custom dash, and piecewise branches
+        let long_lbl = "x".repeat(MAX_LABEL_BYTES + 1);
+        let scene_lbl = Scene {
+            schema_version: 1,
+            viewport: base_vp.clone(),
+            theme: ThemeMode::Light,
+            axes: None,
+            camera3d: None,
+            nodes: vec![SceneNode {
+                id: NodeId::new("f"),
+                label: Some(NodeLabel {
+                    latex: long_lbl,
+                    font_size: None,
+                    color: None,
+                    placement: LabelPlacement::default(),
+                    param: None,
+                }),
+                visible: true,
+                interactive: false,
+                z_index: 0,
+                kind: NodeKind::FunctionPlot {
+                    expr: "x".to_owned(),
+                    var: None,
+                    domain: None,
+                    style: StrokeStyle {
+                        dash: DashPattern::Custom(vec![2.0; MAX_CUSTOM_DASH_LEN + 1]),
+                        ..Default::default()
+                    },
+                },
+            }],
+        };
+        assert!(matches!(
+            scene_lbl.validate(),
+            Err(SceneError::LimitExceeded(_))
+        ));
+
+        let branches = (0..=MAX_PIECEWISE_BRANCHES)
+            .map(|i| PiecewiseBranch {
+                expr: "x".to_owned(),
+                domain: [ExprOrNum::Num(i as f64), ExprOrNum::Num((i + 1) as f64)],
+                left_closed: true,
+                right_closed: true,
+            })
+            .collect();
+        let scene_pw = Scene {
+            schema_version: 1,
+            viewport: base_vp.clone(),
+            theme: ThemeMode::Light,
+            axes: None,
+            camera3d: None,
+            nodes: vec![SceneNode {
+                id: NodeId::new("pw"),
+                label: None,
+                visible: true,
+                interactive: false,
+                z_index: 0,
+                kind: NodeKind::PiecewisePlot {
+                    var: None,
+                    branches,
+                    show_endpoints: true,
+                    style: StrokeStyle::default(),
+                },
+            }],
+        };
+        assert!(matches!(
+            scene_pw.validate(),
+            Err(SceneError::LimitExceeded(_))
+        ));
+
+        // 4. Cumulative 3D mesh triangle overload (two 64x64 surfaces clamp to 48x48 = 9,216 tris <= 12,000,
+        //    while three 64x64 surfaces = 13,824 tris > 12,000)
+        let make_surf = |name: &str| SceneNode {
+            id: NodeId::new(name),
+            label: None,
+            visible: true,
+            interactive: false,
+            z_index: 0,
+            kind: NodeKind::Surface3d {
+                def: Surface3dDef::Explicit {
+                    z_expr: "x^2 + y^2".to_owned(),
+                    u_var: None,
+                    v_var: None,
+                    u_range: [ExprOrNum::Num(-1.0), ExprOrNum::Num(1.0)],
+                    v_range: [ExprOrNum::Num(-1.0), ExprOrNum::Num(1.0)],
+                },
+                u_steps: 64,
+                v_steps: 64,
+                wireframe: true,
+                fill: None,
+                stroke: StrokeStyle::default(),
+                occludes: true,
+            },
+        };
+        let scene_3d_ok = Scene {
+            schema_version: 1,
+            viewport: base_vp.clone(),
+            theme: ThemeMode::Light,
+            axes: None,
+            camera3d: None,
+            nodes: vec![make_surf("s1"), make_surf("s2")],
+        };
+        assert!(
+            scene_3d_ok.validate().is_ok(),
+            "two 64x64 surfaces clamp to 48x48 (9216 tris <= 12000) and must pass"
+        );
+
+        let scene_3d_heavy = Scene {
+            schema_version: 1,
+            viewport: base_vp,
+            theme: ThemeMode::Light,
+            axes: None,
+            camera3d: None,
+            nodes: vec![make_surf("s1"), make_surf("s2"), make_surf("s3")],
+        };
+        assert!(matches!(
+            scene_3d_heavy.validate(),
+            Err(SceneError::LimitExceeded(_))
         ));
     }
 }

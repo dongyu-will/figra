@@ -1,5 +1,23 @@
 use super::*;
 
+fn consume_sample_output(
+    out: SampleOutput,
+    remaining_curve_evals: &mut usize,
+) -> Result<Vec<Vec<SamplePoint>>, CoreError> {
+    if out.evals > *remaining_curve_evals {
+        return Err(CoreError::ResourceLimitExceeded(format!(
+            "scene curve evaluation count exceeds limit ({MAX_SCENE_CURVE_EVALS})"
+        )));
+    }
+    *remaining_curve_evals -= out.evals;
+    if out.truncated {
+        return Err(CoreError::ResourceLimitExceeded(
+            "curve sampling budget exhausted before reaching accuracy limit".to_owned(),
+        ));
+    }
+    Ok(out.polylines)
+}
+
 impl SceneSession {
     pub(super) fn emit_node_fills(
         &self,
@@ -204,6 +222,7 @@ impl SceneSession {
         obstacles: &mut ObstacleField,
         pending_labels: &mut Vec<PendingLabel>,
         hit_index: &mut HitIndex,
+        remaining_curve_evals: &mut usize,
     ) -> Result<(), CoreError> {
         let Some(eval) = self.geo_cache.get(&node.id).cloned() else {
             return Ok(());
@@ -227,7 +246,12 @@ impl SceneSession {
                     ..sampler_cfg
                 };
                 let bound = expr.bind_1(params, &var);
-                let branches = sample_function(&|x| bound.eval(x), &cfg);
+                let out = sample_function_counted(
+                    &|x| bound.eval(x),
+                    &cfg,
+                    remaining_curve_evals.saturating_add(1),
+                );
+                let branches = consume_sample_output(out, remaining_curve_evals)?;
                 self.emit_sampled_branches(
                     node,
                     &branches,
@@ -253,8 +277,13 @@ impl SceneSession {
             ) => {
                 let bx = x_expr.bind_1(params, &var);
                 let by = y_expr.bind_1(params, &var);
-                let branches =
-                    sample_parametric(&|t| (bx.eval(t), by.eval(t)), domain, &sampler_cfg);
+                let out = sample_parametric_counted(
+                    &|t| (bx.eval(t), by.eval(t)),
+                    domain,
+                    &sampler_cfg,
+                    remaining_curve_evals.saturating_add(1),
+                );
+                let branches = consume_sample_output(out, remaining_curve_evals)?;
                 self.emit_sampled_branches(
                     node,
                     &branches,
@@ -278,7 +307,13 @@ impl SceneSession {
                 },
             ) => {
                 let br = r_expr.bind_1(params, &var);
-                let branches = sample_polar(&|th| br.eval(th), domain, &sampler_cfg);
+                let out = sample_polar_counted(
+                    &|th| br.eval(th),
+                    domain,
+                    &sampler_cfg,
+                    remaining_curve_evals.saturating_add(1),
+                );
+                let branches = consume_sample_output(out, remaining_curve_evals)?;
                 self.emit_sampled_branches(
                     node,
                     &branches,
@@ -1086,7 +1121,12 @@ impl SceneSession {
                             ..sampler_cfg
                         };
                         let bound = br.expr.bind_1(params, &var);
-                        let sampled = sample_function(&|x| bound.eval(x), &cfg);
+                        let out = sample_function_counted(
+                            &|x| bound.eval(x),
+                            &cfg,
+                            remaining_curve_evals.saturating_add(1),
+                        );
+                        let sampled = consume_sample_output(out, remaining_curve_evals)?;
                         for sub in sampled {
                             if sub.len() < 2 {
                                 continue;

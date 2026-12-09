@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Figra E2E Harness</title>
+    <link rel="stylesheet" href="/katex/katex.min.css" />
+    <script type="importmap">
+      {
+        "imports": {
+          "katex": "/katex/katex.mjs"
+        }
+      }
+    </script>
+    <style>
+      body {
+        margin: 0;
+        padding: 16px;
+        font-family: system-ui, -apple-system, sans-serif;
+        background: #f8fafc;
+      }
+      #stage {
+        display: flex;
+        flex-direction: column;
+        gap: 16px;
+        align-items: flex-start;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="stage"></div>
+    <script type="module">
+      import * as figra from '/packages/figra/dist/index.js';
+      figra.configureFigraRuntime({ wasmUrl: '/packages/figra/wasm/figra.wasm' });
+      figra.registerFigraElement();
+      window.__figra = figra;
+      window.__figraReady = true;
+    </script>
+  </body>
+</html>

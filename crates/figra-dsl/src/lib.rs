@@ -6,6 +6,7 @@ pub mod parser;
 
 pub use error::{DslCompileReport, DslError};
 pub use figra_scene::Scene;
+pub use parser::{MAX_DSL_BYTES, MAX_DSL_ERRORS, MAX_DSL_LINES, MAX_DSL_STATEMENTS};
 
 pub fn compile_dsl(source: &str) -> Result<Scene, DslError> {
     parser::compile_dsl_source(source)
@@ -544,5 +545,88 @@ mod tests {
 
         // `riemann R of P on 0..1` rejects non-function target at compile/validate time
         assert!(compile_dsl("point P = (0, 0)\nriemann R of P on 0..1").is_err());
+    }
+
+    #[test]
+    fn resource_limits_reject_pathological_dsl_with_resource_limit_code() {
+        // 1. Oversized DSL input (> 64 KiB)
+        let huge_dsl = "point P = (0, 0)\n".repeat(5_000);
+        let r_bytes = compile_dsl_with_diagnostics(&huge_dsl);
+        assert!(!r_bytes.ok);
+        assert_eq!(r_bytes.errors[0].code, "E_RESOURCE_LIMIT");
+
+        // 2. Too many lines (> 512)
+        let many_lines = "\n".repeat(MAX_DSL_LINES + 5);
+        let r_lines = compile_dsl_with_diagnostics(&many_lines);
+        assert!(!r_lines.ok);
+        assert_eq!(r_lines.errors[0].code, "E_RESOURCE_LIMIT");
+
+        // 3. Too many statements (> 256)
+        let many_stmts: String = (0..=MAX_DSL_STATEMENTS)
+            .map(|i| format!("point p{i} = (0, 0)\n"))
+            .collect();
+        let r_stmts = compile_dsl_with_diagnostics(&many_stmts);
+        assert!(!r_stmts.ok);
+        assert_eq!(r_stmts.errors[0].code, "E_RESOURCE_LIMIT");
+
+        // 4. Deep brace nesting (> 16)
+        let deep_braces = format!("{}{}", "{".repeat(20), "}".repeat(20));
+        let r_braces = compile_dsl_with_diagnostics(&deep_braces);
+        assert!(!r_braces.ok);
+        assert_eq!(r_braces.errors[0].code, "E_RESOURCE_LIMIT");
+
+        // 5. Exponential `\sqrt[5]{...}` expression bomb via DSL
+        let mut bomb = "x".to_owned();
+        for _ in 0..24 {
+            bomb = format!(r"\sqrt[5]{{{bomb}}}");
+        }
+        let r_bomb = compile_dsl_with_diagnostics(&format!("f(x) = {bomb}"));
+        assert!(!r_bomb.ok);
+        assert!(r_bomb.errors.iter().any(|e| e.code == "E_RESOURCE_LIMIT"));
+
+        // 6. Oversized canvas via `size` and cumulative 3D surface overload
+        let r_size = compile_dsl_with_diagnostics("size 10000 10000\nf(x) = x");
+        assert!(!r_size.ok);
+        assert!(r_size.errors.iter().any(|e| e.code == "E_RESOURCE_LIMIT"));
+
+        let r_3d_ok = compile_dsl_with_diagnostics(
+            "axes off\ncamera auto\nsurface3d s1: z = x + y on x=-1..1, y=-1..1, grid=64x64\nsurface3d s2: z = x - y on x=-1..1, y=-1..1, grid=64x64",
+        );
+        assert!(
+            r_3d_ok.ok,
+            "two 64x64 surfaces clamp to 48x48 (9216 tris <= 12000)"
+        );
+
+        let r_3d = compile_dsl_with_diagnostics(
+            "axes off\ncamera auto\nsurface3d s1: z = x + y on x=-1..1, y=-1..1, grid=64x64\nsurface3d s2: z = x - y on x=-1..1, y=-1..1, grid=64x64\nsurface3d s3: z = x * y on x=-1..1, y=-1..1, grid=64x64",
+        );
+        assert!(!r_3d.ok);
+        assert!(r_3d.errors.iter().any(|e| e.code == "E_RESOURCE_LIMIT"));
+
+        // 7. Over-limit expression inside `axes` (step and explicit ticks) -> E_RESOURCE_LIMIT
+        let over_tokens = vec!["1"; 600].join("+");
+        let r_axis_step =
+            compile_dsl_with_diagnostics(&format!("axes xticks=step({over_tokens})\nf(x) = x"));
+        assert!(!r_axis_step.ok);
+        assert!(
+            r_axis_step
+                .errors
+                .iter()
+                .any(|e| e.code == "E_RESOURCE_LIMIT"),
+            "expected E_RESOURCE_LIMIT for axes step expr, got {:?}",
+            r_axis_step.errors
+        );
+
+        let r_axis_explicit =
+            compile_dsl_with_diagnostics(&format!("axes xticks=({over_tokens}:\"a\")\nf(x) = x"));
+        assert!(!r_axis_explicit.ok);
+        assert!(
+            r_axis_explicit
+                .errors
+                .iter()
+                .any(|e| e.code == "E_RESOURCE_LIMIT"),
+            "expected E_RESOURCE_LIMIT for explicit axes tick expr, got {:?}",
+            r_axis_explicit.errors
+        );
     }
 }

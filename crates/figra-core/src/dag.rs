@@ -23,6 +23,8 @@ pub enum CoreError {
     CyclicDependency(String),
     #[error("evaluation error in node `{node}`: {reason}")]
     Eval { node: String, reason: String },
+    #[error("resource limit exceeded: {0}")]
+    ResourceLimitExceeded(String),
 }
 
 #[derive(Debug, Clone)]

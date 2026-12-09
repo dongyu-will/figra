@@ -1,6 +1,8 @@
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use thiserror::Error;
+
+pub const MAX_CACHED_METRICS: usize = 2_048;
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct LabelMetrics {
@@ -136,6 +138,7 @@ impl LabelMeasurer for HeuristicLabelMeasurer {
 #[derive(Debug, Default, Clone)]
 pub struct MapLabelMeasurer {
     entries: HashMap<(String, u32), LabelMetrics>,
+    order: VecDeque<(String, u32)>,
     fallback: HeuristicLabelMeasurer,
 }
 
@@ -144,9 +147,28 @@ impl MapLabelMeasurer {
         Self::default()
     }
 
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
     pub fn insert(&mut self, latex: String, font_size: f64, metrics: LabelMetrics) {
-        self.entries
-            .insert((latex, quantize_size(font_size)), metrics);
+        let key = (latex, quantize_size(font_size));
+        if let Some(existing) = self.entries.get_mut(&key) {
+            *existing = metrics;
+            return;
+        }
+        while self.entries.len() >= MAX_CACHED_METRICS {
+            let Some(oldest) = self.order.pop_front() else {
+                break;
+            };
+            self.entries.remove(&oldest);
+        }
+        self.order.push_back(key.clone());
+        self.entries.insert(key, metrics);
     }
 }
 
@@ -172,5 +194,34 @@ fn strip_outer_math(s: &str) -> &str {
         inner.trim()
     } else {
         t
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn map_label_measurer_evicts_oldest_entries_at_capacity() {
+        let mut measurer = MapLabelMeasurer::new();
+        for i in 0..(MAX_CACHED_METRICS + 100) {
+            measurer.insert(
+                format!("k_{i}"),
+                12.0,
+                LabelMetrics {
+                    width: i as f64,
+                    ascent: 8.0,
+                    descent: 2.0,
+                },
+            );
+        }
+        assert_eq!(measurer.len(), MAX_CACHED_METRICS);
+        // Oldest keys (0..100) were evicted, so fallback width differs from 0.0
+        let first_m = measurer.measure("k_0", 12.0).unwrap();
+        assert_ne!(first_m.width, 0.0);
+        // Newest key is still cached with exact stored width
+        let last_idx = MAX_CACHED_METRICS + 99;
+        let last_m = measurer.measure(&format!("k_{last_idx}"), 12.0).unwrap();
+        assert!((last_m.width - last_idx as f64).abs() < 1e-12);
     }
 }

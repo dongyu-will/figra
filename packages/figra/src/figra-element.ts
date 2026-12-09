@@ -728,9 +728,11 @@ export class FigraDiagramElement extends BaseHTMLElement {
         this.view.setSelectedNode(this._selectedNode);
         const sceneChanged = this.viewScene !== scene;
         if (sceneChanged) {
-          this.view.setTheme(resolvedTheme);
-          this.view.setSize(effectiveWidth, this._height);
-          dl = this.view.setScene(scene);
+          dl = this.view.setScene(scene, {
+            theme: resolvedTheme,
+            width: effectiveWidth,
+            height: this._height,
+          });
         } else {
           const dlTheme = this.view.setTheme(resolvedTheme);
           const dlSize = this.view.setSize(effectiveWidth, this._height);

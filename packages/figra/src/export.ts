@@ -1,4 +1,5 @@
 import katex from 'katex';
+import { paintDisplayListGeometry } from './canvas-renderer.js';
 import { resolveColor } from './palette.js';
 import type {
   DashPattern,
@@ -142,14 +143,15 @@ function buildPatternDef(
   const spec = 'hatch' in pattern ? pattern.hatch : pattern.crosshatch;
   const sp = Math.max(spec.spacing_px, 2);
   const sw = Math.max(spec.stroke_width, 0.5);
+  const half = fmtNum(sp / 2);
   const angle = -spec.angle_deg;
   const cross =
     'crosshatch' in pattern
-      ? `<line x1="0" y1="0" x2="0" y2="${fmtNum(sp)}" stroke="${escapeXml(color)}" stroke-width="${fmtNum(sw)}" stroke-opacity="${fmtNum(opacity)}" />`
+      ? `<line x1="${half}" y1="0" x2="${half}" y2="${fmtNum(sp)}" stroke="${escapeXml(color)}" stroke-width="${fmtNum(sw)}" stroke-opacity="${fmtNum(opacity)}" />`
       : '';
   return (
     `<pattern id="${id}" width="${fmtNum(sp)}" height="${fmtNum(sp)}" patternUnits="userSpaceOnUse" patternTransform="rotate(${fmtNum(angle)})">` +
-    `<line x1="0" y1="0" x2="${fmtNum(sp)}" y2="0" stroke="${escapeXml(color)}" stroke-width="${fmtNum(sw)}" stroke-opacity="${fmtNum(opacity)}" />` +
+    `<line x1="0" y1="${half}" x2="${fmtNum(sp)}" y2="${half}" stroke="${escapeXml(color)}" stroke-width="${fmtNum(sw)}" stroke-opacity="${fmtNum(opacity)}" />` +
     cross +
     `</pattern>`
   );
@@ -159,17 +161,19 @@ function renderSvgLabel(
   item: Extract<DisplayItem, { kind: 'math_label' }>,
   dl: DisplayList,
   labelMode: 'foreignObject' | 'text',
+  hasBackground: boolean,
 ): string {
   const color = resolveColor(item.color, dl.theme);
   const bg = resolveColor(dl.background, dl.theme);
+  const haloOpacity = hasBackground ? '0.9' : '0.78';
   if (labelMode === 'text') {
     const txt = latexToReadableUnicode(item.latex);
     return (
       `<text x="${fmtNum(item.box_rect.x)}" y="${fmtNum(item.baseline_y)}" ` +
       `fill="${escapeXml(color)}" paint-order="stroke fill" stroke="${escapeXml(bg)}" ` +
-      `stroke-width="3.2" stroke-linejoin="round" stroke-opacity="0.9" ` +
+      `stroke-width="3.2" stroke-linejoin="round" stroke-opacity="${haloOpacity}" ` +
       `font-size="${fmtNum(item.font_size)}" ` +
-      `font-family="KaTeX_Math, Times New Roman, serif">${escapeXml(txt)}</text>`
+      `font-family="KaTeX_Main, 'Times New Roman', Georgia, serif" data-latex="${escapeXml(item.latex)}">${escapeXml(txt)}</text>`
     );
   }
 
@@ -196,6 +200,7 @@ function renderSvgLabel(
 export function displayListToSvg(dl: DisplayList, options?: ExportSvgOptions): string {
   const labelMode = options?.labelMode ?? 'foreignObject';
   const labels = options?.labels ?? 'all';
+  const hasBackground = options?.background ?? true;
   const defs: string[] = [];
   const clipId = 'figra-plot-clip';
   if (dl.plot_clip_rect) {
@@ -207,12 +212,15 @@ export function displayListToSvg(dl: DisplayList, options?: ExportSvgOptions): s
 
   const patternIds = new Map<string, string>();
   let patSeq = 0;
+  let holeSeq = 0;
 
   const body: string[] = [];
-  const bg = resolveColor(dl.background, dl.theme);
-  body.push(
-    `<rect x="0" y="0" width="${fmtNum(dl.width)}" height="${fmtNum(dl.height)}" fill="${escapeXml(bg)}" />`,
-  );
+  if (hasBackground) {
+    const bg = resolveColor(dl.background, dl.theme);
+    body.push(
+      `<rect x="0" y="0" width="${fmtNum(dl.width)}" height="${fmtNum(dl.height)}" fill="${escapeXml(bg)}" />`,
+    );
+  }
 
   for (const item of dl.items) {
     const clipAttr =
@@ -260,10 +268,25 @@ export function displayListToSvg(dl: DisplayList, options?: ExportSvgOptions): s
       }
       case 'point_marker': {
         if (item.shape === 'none') break;
+        if (item.shape === 'hollow' && !hasBackground && body.length > 0) {
+          holeSeq += 1;
+          const maskId = `figra-hole-${holeSeq}`;
+          defs.push(
+            `<mask id="${maskId}" maskUnits="userSpaceOnUse" x="0" y="0" width="${fmtNum(dl.width)}" height="${fmtNum(dl.height)}">` +
+              `<rect x="0" y="0" width="${fmtNum(dl.width)}" height="${fmtNum(dl.height)}" fill="white" />` +
+              `<circle cx="${fmtNum(item.center.x)}" cy="${fmtNum(item.center.y)}" r="${fmtNum(item.radius_px)}" fill="black" />` +
+              `</mask>`,
+          );
+          const prior = body.join('');
+          body.length = 0;
+          body.push(`<g mask="url(#${maskId})">${prior}</g>`);
+        }
         const fill =
           item.shape === 'solid'
             ? resolveColor(item.fill, dl.theme)
-            : resolveColor(dl.background, dl.theme);
+            : hasBackground
+              ? resolveColor(dl.background, dl.theme)
+              : 'none';
         let strokeAttr = '';
         if (item.stroke) {
           const sColor = resolveColor(item.stroke.color, dl.theme);
@@ -302,7 +325,7 @@ export function displayListToSvg(dl: DisplayList, options?: ExportSvgOptions): s
       }
       case 'math_label': {
         if (shouldRenderLabel(item.source, labels)) {
-          body.push(renderSvgLabel(item, dl, labelMode));
+          body.push(renderSvgLabel(item, dl, labelMode, hasBackground));
         }
         break;
       }
@@ -343,13 +366,17 @@ function drawFallbackCanvasLabels(
   }
 }
 
-function buildLabelsOnlySvg(dl: DisplayList, labels: LabelVisibility = 'all'): string {
+function buildLabelsOnlySvg(
+  dl: DisplayList,
+  labels: LabelVisibility = 'all',
+  hasBackground = true,
+): string {
   const rendered = dl.items
     .filter(
       (it): it is Extract<DisplayItem, { kind: 'math_label' }> =>
         it.kind === 'math_label' && shouldRenderLabel(it.source, labels),
     )
-    .map((it) => renderSvgLabel(it, dl, 'foreignObject'))
+    .map((it) => renderSvgLabel(it, dl, 'foreignObject', hasBackground))
     .join('');
   return (
     `<svg xmlns="http://www.w3.org/2000/svg" width="${fmtNum(dl.width)}" height="${fmtNum(dl.height)}" ` +
@@ -372,18 +399,46 @@ async function loadSvgDataImage(svg: string): Promise<HTMLImageElement> {
   return img;
 }
 
+const MAX_PNG_SCALE = 4;
+const MAX_PNG_EDGE_PX = 8192;
+const MAX_PNG_PIXELS = 67_108_864;
+
 export async function exportViewToPngBlob(
-  canvas: HTMLCanvasElement,
+  _canvas: HTMLCanvasElement,
   dl: DisplayList,
   options?: ExportPngOptions,
 ): Promise<Blob> {
+  if (!Number.isFinite(dl.width) || !Number.isFinite(dl.height) || dl.width <= 0 || dl.height <= 0) {
+    throw new Error('DisplayList dimensions must be positive and finite for PNG export');
+  }
   const dpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
-  const scale = Math.max(options?.scale ?? Math.max(dpr, 2), 1);
+  const requestedScale = options?.scale ?? Math.max(dpr, 2);
+  let scale = Math.min(
+    Math.max(Number.isFinite(requestedScale) ? requestedScale : 2, 1),
+    MAX_PNG_SCALE,
+  );
+  scale = Math.min(scale, MAX_PNG_EDGE_PX / dl.width, MAX_PNG_EDGE_PX / dl.height);
+  scale = Math.min(scale, Math.sqrt(MAX_PNG_PIXELS / (dl.width * dl.height)));
+  if (!Number.isFinite(scale) || scale <= 0) {
+    throw new Error('DisplayList dimensions exceed maximum PNG export budget');
+  }
   const labels = options?.labels ?? 'all';
+  const hasBackground = options?.background ?? true;
+
+  const paintBase = (targetCtx: CanvasRenderingContext2D): void => {
+    if (hasBackground) {
+      targetCtx.fillStyle = resolveColor(dl.background, dl.theme);
+      targetCtx.fillRect(0, 0, dl.width, dl.height);
+    }
+    paintDisplayListGeometry(targetCtx, dl, {
+      transparent: !hasBackground,
+      labels,
+    });
+  };
 
   const out = document.createElement('canvas');
-  out.width = Math.max(1, Math.round(dl.width * scale));
-  out.height = Math.max(1, Math.round(dl.height * scale));
+  out.width = Math.min(MAX_PNG_EDGE_PX, Math.max(1, Math.round(dl.width * scale)));
+  out.height = Math.min(MAX_PNG_EDGE_PX, Math.max(1, Math.round(dl.height * scale)));
   const ctx = out.getContext('2d');
   if (!ctx) {
     throw new Error('Failed to acquire 2D canvas context for PNG export');
@@ -391,16 +446,14 @@ export async function exportViewToPngBlob(
 
   ctx.save();
   ctx.scale(scale, scale);
-  ctx.fillStyle = resolveColor(dl.background, dl.theme);
-  ctx.fillRect(0, 0, dl.width, dl.height);
-  ctx.drawImage(canvas, 0, 0, dl.width, dl.height);
+  paintBase(ctx);
 
   const hasLabels = dl.items.some(
     (it) => it.kind === 'math_label' && shouldRenderLabel(it.source, labels),
   );
   if (hasLabels) {
     try {
-      const labelImg = await loadSvgDataImage(buildLabelsOnlySvg(dl, labels));
+      const labelImg = await loadSvgDataImage(buildLabelsOnlySvg(dl, labels, hasBackground));
       ctx.drawImage(labelImg, 0, 0, dl.width, dl.height);
     } catch {
       drawFallbackCanvasLabels(ctx, dl, labels);
@@ -428,9 +481,7 @@ export async function exportViewToPngBlob(
       throw new Error('Failed to acquire 2D canvas context for PNG fallback');
     }
     fctx.scale(scale, scale);
-    fctx.fillStyle = resolveColor(dl.background, dl.theme);
-    fctx.fillRect(0, 0, dl.width, dl.height);
-    fctx.drawImage(canvas, 0, 0, dl.width, dl.height);
+    paintBase(fctx);
     drawFallbackCanvasLabels(fctx, dl, labels);
     return exportBlob(fallback);
   }

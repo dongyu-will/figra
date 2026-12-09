@@ -197,3 +197,122 @@ fn detects_empty_geometry_degenerate_area_overlap_aspect_and_clipped_anchor() {
             .any(|i| i.code == "Q_EMPTY_GEOMETRY" || i.code == "Q_EMPTY_SCENE")
     );
 }
+
+#[test]
+fn resource_limits_reject_runtime_display_and_viewport_blowup() {
+    // 1. Dynamic set_viewport exceeding MAX_VIEWPORT_WIDTH/HEIGHT fails at render()
+    let valid = r#"{
+        "viewport": { "width": 400, "height": 300, "x_range": [-2, 2], "y_range": [-2, 2] },
+        "nodes": [{ "id": "f", "kind": "function_plot", "expr": "x^2" }]
+    }"#;
+    let compiled = CompiledScene::compile(Scene::from_json_str(valid).unwrap()).unwrap();
+    let mut sess = SceneSession::new(compiled);
+    sess.set_viewport(figra_scene::Viewport {
+        width: 9000.0,
+        height: 9000.0,
+        x_range: [-2.0, 2.0],
+        y_range: [-2.0, 2.0],
+        auto_x: false,
+        auto_y: false,
+        aspect_lock: false,
+        padding: Default::default(),
+    });
+    let err = sess.render(&HeuristicLabelMeasurer).unwrap_err();
+    assert!(matches!(
+        err,
+        figra_core::CoreError::Scene(figra_scene::SceneError::LimitExceeded(_))
+    ));
+
+    // 2. Runtime DisplayList budget rejects scenes emitting > MAX_DISPLAY_ITEMS
+    //    (e.g., 17 vector_field nodes each 32x32 = 1024 vectors * 2 items = > 34k items)
+    let nodes_json: Vec<String> = (0..17)
+        .map(|i| {
+            format!(
+                r#"{{"id":"vf{i}","kind":"vector_field","fx_expr":"1","fy_expr":"1","grid_x":32,"grid_y":32}}"#
+            )
+        })
+        .collect();
+    let heavy_scene_json = format!(
+        r#"{{"viewport":{{"width":500,"height":400,"x_range":[-2,2],"y_range":[-2,2]}},"nodes":[{}]}}"#,
+        nodes_json.join(",")
+    );
+    let heavy_scene = Scene::from_json_str(&heavy_scene_json).unwrap();
+    let mut heavy_sess = SceneSession::new(CompiledScene::compile(heavy_scene).unwrap());
+    let budget_err = heavy_sess.render(&HeuristicLabelMeasurer).unwrap_err();
+    assert!(
+        matches!(budget_err, figra_core::CoreError::ResourceLimitExceeded(_)),
+        "expected ResourceLimitExceeded, got {budget_err:?}"
+    );
+
+    // 3. Pending label limit is checked AFTER filtering disabled labels (--labels none/axes)
+    let x_marks: Vec<String> = (0..128)
+        .map(|i| format!(r#"{{"value":{i},"label":"x{i}"}}"#))
+        .collect();
+    let y_marks: Vec<String> = (0..128)
+        .map(|i| format!(r#"{{"value":{i},"label":"y{i}"}}"#))
+        .collect();
+    let many_ticks_json = format!(
+        r#"{{
+            "viewport":{{"width":500,"height":400,"x_range":[0,128],"y_range":[0,128]}},
+            "axes":{{"x_label":"x","y_label":"y","x_ticks":{{"explicit":[{}]}},"y_ticks":{{"explicit":[{}]}}}},
+            "nodes":[{{"id":"p","kind":"point","def":{{"type":"free","x":1,"y":1}}}}]
+        }}"#,
+        x_marks.join(","),
+        y_marks.join(",")
+    );
+    let mut tick_sess = SceneSession::new(
+        CompiledScene::compile(Scene::from_json_str(&many_ticks_json).unwrap()).unwrap(),
+    );
+    let tick_err = tick_sess
+        .render_with_quality_for_labels(&HeuristicLabelMeasurer, true, true)
+        .unwrap_err();
+    assert!(matches!(
+        tick_err,
+        figra_core::CoreError::ResourceLimitExceeded(_)
+    ));
+    let tick_hidden_ok = tick_sess
+        .render_with_quality_for_labels(&HeuristicLabelMeasurer, false, false)
+        .expect("disabling axis labels must succeed even when raw axis labels exceed 256");
+    assert!(
+        !tick_hidden_ok
+            .display_list
+            .items
+            .iter()
+            .any(|it| matches!(it, figra_core::DisplayItem::MathLabel { .. }))
+    );
+
+    // 4. Cumulative scene curve evaluation budget rejects many all-NaN curves producing 0 items
+    let nan_nodes: Vec<String> = (0..120)
+        .map(|i| {
+            format!(
+                r#"{{"id":"nan{i}","kind":"function_plot","expr":"sqrt(-1 - x^2)","domain":[-2,2]}}"#
+            )
+        })
+        .collect();
+    let nan_scene_json = format!(
+        r#"{{"viewport":{{"width":500,"height":400,"x_range":[-2,2],"y_range":[-2,2]}},"nodes":[{}]}}"#,
+        nan_nodes.join(",")
+    );
+    let mut nan_sess = SceneSession::new(
+        CompiledScene::compile(Scene::from_json_str(&nan_scene_json).unwrap()).unwrap(),
+    );
+    let nan_err = nan_sess.render(&HeuristicLabelMeasurer).unwrap_err();
+    assert!(
+        matches!(nan_err, figra_core::CoreError::ResourceLimitExceeded(_)),
+        "expected ResourceLimitExceeded for cumulative all-NaN curve evals, got {nan_err:?}"
+    );
+
+    // 5. Single-curve sampling truncation rejects high-frequency curve instead of silently cutting off
+    let trunc_json = r#"{
+        "viewport": {"width": 800, "height": 600, "x_range": [-2, 2], "y_range": [-2, 2]},
+        "nodes": [{"id": "hf", "kind": "parametric_plot", "x_expr": "cos(t)", "y_expr": "sin(t)", "domain": [0, 1700]}]
+    }"#;
+    let mut trunc_sess = SceneSession::new(
+        CompiledScene::compile(Scene::from_json_str(trunc_json).unwrap()).unwrap(),
+    );
+    let trunc_err = trunc_sess.render(&HeuristicLabelMeasurer).unwrap_err();
+    assert!(
+        matches!(trunc_err, figra_core::CoreError::ResourceLimitExceeded(_)),
+        "expected ResourceLimitExceeded for truncated high-frequency curve, got {trunc_err:?}"
+    );
+}

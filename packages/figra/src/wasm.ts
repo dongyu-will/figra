@@ -39,6 +39,7 @@ type Envelope<T> = { ok: T } | { error: string };
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
+const MAX_WASM_INPUT_BYTES = 512 * 1024;
 
 export class FigraSession {
   private readonly wasm: FigraWasm;
@@ -208,6 +209,9 @@ export class FigraWasm {
 
   _callJsonWithBytes<T>(fn: (ptr: number, len: number) => bigint, payload: unknown): T {
     const bytes = encoder.encode(JSON.stringify(payload));
+    if (bytes.length > MAX_WASM_INPUT_BYTES) {
+      throw new Error(`input payload ${bytes.length} bytes exceeds limit (${MAX_WASM_INPUT_BYTES})`);
+    }
     const ptr = bytes.length > 0 ? this._exports.alloc(bytes.length) : 0;
     try {
       if (bytes.length > 0) {
@@ -223,6 +227,9 @@ export class FigraWasm {
 
   _callRawText<T>(fn: (ptr: number, len: number) => bigint, text: string): T {
     const bytes = encoder.encode(text);
+    if (bytes.length > MAX_WASM_INPUT_BYTES) {
+      throw new Error(`input payload ${bytes.length} bytes exceeds limit (${MAX_WASM_INPUT_BYTES})`);
+    }
     const ptr = bytes.length > 0 ? this._exports.alloc(bytes.length) : 0;
     try {
       if (bytes.length > 0) {

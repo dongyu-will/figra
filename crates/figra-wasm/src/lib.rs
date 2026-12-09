@@ -92,15 +92,34 @@ struct SessionStore {
     entries: HashMap<u32, SessionEntry>,
 }
 
+const MAX_WASM_INPUT_BYTES: usize = 512 * 1024;
+const MAX_ACTIVE_SESSIONS: usize = 128;
+const MAX_METRICS_ENTRIES: usize = 512;
+
+fn check_input_bytes(s: &str) -> Result<(), String> {
+    if s.len() > MAX_WASM_INPUT_BYTES {
+        return Err(format!(
+            "input payload {} bytes exceeds limit ({MAX_WASM_INPUT_BYTES})",
+            s.len()
+        ));
+    }
+    Ok(())
+}
+
 impl SessionStore {
-    fn insert(&mut self, entry: SessionEntry) -> u32 {
+    fn insert(&mut self, entry: SessionEntry) -> Result<u32, String> {
+        if self.entries.len() >= MAX_ACTIVE_SESSIONS {
+            return Err(format!(
+                "active session count exceeds limit ({MAX_ACTIVE_SESSIONS}); destroy unused sessions first"
+            ));
+        }
         self.next_handle = self.next_handle.wrapping_add(1).max(1);
         while self.entries.contains_key(&self.next_handle) {
             self.next_handle = self.next_handle.wrapping_add(1).max(1);
         }
         let handle = self.next_handle;
         self.entries.insert(handle, entry);
-        handle
+        Ok(handle)
     }
 }
 
@@ -134,10 +153,26 @@ fn merge_metrics(measurer: &mut MapLabelMeasurer, items: Vec<MeasuredLabelInput>
 }
 
 pub fn session_create_json(req_json: &str) -> String {
+    if let Err(e) = check_input_bytes(req_json) {
+        return serialize_err(e);
+    }
     let req: RenderSceneReq = match serde_json::from_str(req_json) {
         Ok(r) => r,
         Err(e) => return serialize_err(format!("invalid request JSON: {e}")),
     };
+    if let Some(vp) = &req.viewport
+        && let Err(e) = figra_scene::validate_viewport(vp)
+    {
+        return serialize_err(e.to_string());
+    }
+    if let Some(items) = &req.metrics
+        && items.len() > MAX_METRICS_ENTRIES
+    {
+        return serialize_err(format!(
+            "metrics entry count {} exceeds limit ({MAX_METRICS_ENTRIES})",
+            items.len()
+        ));
+    }
     let compiled = match CompiledScene::compile(req.scene) {
         Ok(c) => c,
         Err(e) => return serialize_err(e.to_string()),
@@ -162,15 +197,27 @@ pub fn session_create_json(req_json: &str) -> String {
     }
 
     let mut store = session_store().lock().unwrap();
-    let handle = store.insert(SessionEntry { session, measurer });
+    let handle = match store.insert(SessionEntry { session, measurer }) {
+        Ok(h) => h,
+        Err(e) => return serialize_err(e),
+    };
     serialize_ok(SessionCreated { handle, labels })
 }
 
 pub fn session_set_metrics_json(handle: u32, req_json: &str) -> String {
+    if let Err(e) = check_input_bytes(req_json) {
+        return serialize_err(e);
+    }
     let items: Vec<MeasuredLabelInput> = match serde_json::from_str(req_json) {
         Ok(r) => r,
         Err(e) => return serialize_err(format!("invalid metrics JSON: {e}")),
     };
+    if items.len() > MAX_METRICS_ENTRIES {
+        return serialize_err(format!(
+            "metrics entry count {} exceeds limit ({MAX_METRICS_ENTRIES})",
+            items.len()
+        ));
+    }
     let mut store = session_store().lock().unwrap();
     let Some(entry) = store.entries.get_mut(&handle) else {
         return serialize_err(format!("invalid session handle {handle}"));
@@ -180,10 +227,16 @@ pub fn session_set_metrics_json(handle: u32, req_json: &str) -> String {
 }
 
 pub fn session_set_viewport_json(handle: u32, req_json: &str) -> String {
+    if let Err(e) = check_input_bytes(req_json) {
+        return serialize_err(e);
+    }
     let vp: Viewport = match serde_json::from_str(req_json) {
         Ok(r) => r,
         Err(e) => return serialize_err(format!("invalid viewport JSON: {e}")),
     };
+    if let Err(e) = figra_scene::validate_viewport(&vp) {
+        return serialize_err(e.to_string());
+    }
     let mut store = session_store().lock().unwrap();
     let Some(entry) = store.entries.get_mut(&handle) else {
         return serialize_err(format!("invalid session handle {handle}"));
@@ -300,6 +353,9 @@ pub fn session_destroy(handle: u32) {
 }
 
 pub fn compile_dsl_json(dsl_source: &str) -> String {
+    if let Err(e) = check_input_bytes(dsl_source) {
+        return serialize_err(e);
+    }
     match figra_dsl::compile_dsl(dsl_source) {
         Ok(scene) => serialize_ok(scene),
         Err(err) => serialize_err(err.formatted()),
@@ -307,10 +363,21 @@ pub fn compile_dsl_json(dsl_source: &str) -> String {
 }
 
 pub fn audit_dsl_json(req_json: &str) -> String {
+    if let Err(e) = check_input_bytes(req_json) {
+        return serialize_err(e);
+    }
     let req: AuditDslReq = match serde_json::from_str(req_json) {
         Ok(r) => r,
         Err(e) => return serialize_err(format!("invalid request JSON: {e}")),
     };
+    if let Some(items) = &req.metrics
+        && items.len() > MAX_METRICS_ENTRIES
+    {
+        return serialize_err(format!(
+            "metrics entry count {} exceeds limit ({MAX_METRICS_ENTRIES})",
+            items.len()
+        ));
+    }
     let compile = figra_dsl::compile_dsl_with_diagnostics(&req.dsl);
     let mut display_list: Option<DisplayList> = None;
     let mut quality = None;
@@ -360,6 +427,11 @@ fn pack_string(s: String) -> u64 {
 unsafe fn read_utf8_arg<'a>(ptr: *const u8, len: usize) -> Result<&'a str, String> {
     if ptr.is_null() || len == 0 {
         return Ok("");
+    }
+    if len > MAX_WASM_INPUT_BYTES {
+        return Err(format!(
+            "input payload {len} bytes exceeds limit ({MAX_WASM_INPUT_BYTES})"
+        ));
     }
     // SAFETY: Caller guarantees `[ptr, ptr + len)` is valid for reads.
     let bytes = unsafe { std::slice::from_raw_parts(ptr, len) };
@@ -622,5 +694,67 @@ mod tests {
                 .as_array()
                 .is_some()
         );
+    }
+
+    #[test]
+    fn wasm_resource_limits_reject_oversized_inputs_viewports_metrics_and_sessions() {
+        // 1. Oversized DSL / JSON payload
+        let huge_dsl = "a".repeat(MAX_WASM_INPUT_BYTES + 16);
+        let compile_err = compile_dsl_json(&huge_dsl);
+        assert!(compile_err.contains(r#""error":"#));
+
+        let audit_err = audit_dsl_json(&huge_dsl);
+        assert!(audit_err.contains(r#""error":"#));
+
+        // 2. Oversized metrics array
+        let path = format!(
+            "{}/../../fixtures/golden/01_extrema_tangent.json",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let scene_json = std::fs::read_to_string(&path).unwrap();
+        let created_raw = session_create_json(&format!(r#"{{"scene":{scene_json}}}"#));
+        let created: serde_json::Value = serde_json::from_str(&created_raw).unwrap();
+        let handle = created["ok"]["handle"].as_u64().unwrap() as u32;
+
+        let too_many_metrics = serde_json::json!(
+            (0..=MAX_METRICS_ENTRIES)
+                .map(|i| serde_json::json!({
+                    "latex": format!("x_{i}"),
+                    "font_size": 12.0,
+                    "width": 10.0,
+                    "ascent": 8.0,
+                    "descent": 2.0
+                }))
+                .collect::<Vec<_>>()
+        )
+        .to_string();
+        let metrics_err = session_set_metrics_json(handle, &too_many_metrics);
+        assert!(metrics_err.contains(r#""error":"#));
+
+        // 3. Oversized viewport
+        let vp_err = session_set_viewport_json(
+            handle,
+            r#"{"width":10000,"height":10000,"x_range":[-2,2],"y_range":[-2,2]}"#,
+        );
+        assert!(vp_err.contains(r#""error":"#));
+        session_destroy(handle);
+
+        // 4. Active session cap in an isolated SessionStore
+        let scene = figra_scene::Scene::from_json_str(&scene_json).unwrap();
+        let compiled = CompiledScene::compile(scene).unwrap();
+        let mut isolated_store = SessionStore::default();
+        for _ in 0..MAX_ACTIVE_SESSIONS {
+            isolated_store
+                .insert(SessionEntry {
+                    session: SceneSession::new(compiled.clone()),
+                    measurer: MapLabelMeasurer::new(),
+                })
+                .expect("within MAX_ACTIVE_SESSIONS");
+        }
+        let overflow = isolated_store.insert(SessionEntry {
+            session: SceneSession::new(compiled),
+            measurer: MapLabelMeasurer::new(),
+        });
+        assert!(overflow.is_err());
     }
 }

@@ -29,9 +29,9 @@ use crate::scene3d::{
 };
 use crate::viewport::ViewportTransform;
 use figra_expr::{
-    CompiledExpr, SamplePoint, SamplerConfig, clip_polygon_half_plane, find_extremum_jet,
-    find_roots, minimize_1d, sample_function, sample_implicit_with_grad, sample_inequality_regions,
-    sample_parametric, sample_polar,
+    CompiledExpr, SampleOutput, SamplePoint, SamplerConfig, clip_polygon_half_plane,
+    find_extremum_jet, find_roots, minimize_1d, sample_function_counted, sample_implicit_with_grad,
+    sample_inequality_regions, sample_parametric_counted, sample_polar_counted,
 };
 use figra_scene::{
     AngleMarkKind, AsymptoteKind, AxesConfig, AxesMode, BandSpan, BraceEndpoint, BraceSide,
@@ -43,6 +43,35 @@ use figra_scene::{
     TangentAtTagged, ThemeMode, TickSpec, VecEndpoint2d, VecEndpoint3d, Viewport, WorldPoint,
 };
 use std::collections::{HashMap, HashSet, VecDeque};
+
+pub const MAX_DISPLAY_ITEMS: usize = 16_384;
+pub const MAX_PATH_COMMANDS: usize = 120_000;
+pub const MAX_PENDING_LABELS: usize = 256;
+pub const MAX_SCENE_CURVE_EVALS: usize = 200_000;
+
+fn check_render_budget(items: &[DisplayItem]) -> Result<(), CoreError> {
+    if items.len() > MAX_DISPLAY_ITEMS {
+        return Err(CoreError::ResourceLimitExceeded(format!(
+            "display item count {} exceeds limit ({MAX_DISPLAY_ITEMS})",
+            items.len()
+        )));
+    }
+    let path_cmds: usize = items
+        .iter()
+        .map(|it| match it {
+            DisplayItem::Path { commands, .. } | DisplayItem::Fill { commands, .. } => {
+                commands.len()
+            }
+            _ => 0,
+        })
+        .fold(0usize, usize::saturating_add);
+    if path_cmds > MAX_PATH_COMMANDS {
+        return Err(CoreError::ResourceLimitExceeded(format!(
+            "path command count {path_cmds} exceeds limit ({MAX_PATH_COMMANDS})"
+        )));
+    }
+    Ok(())
+}
 
 #[derive(Debug, Clone)]
 pub struct EvaluatedPiecewiseBranch {
@@ -508,6 +537,7 @@ impl SceneSession {
         include_axis_labels: bool,
         include_node_labels: bool,
     ) -> Result<RenderWithQuality, CoreError> {
+        figra_scene::validate_viewport(&self.viewport)?;
         let tf = ViewportTransform::from_viewport(&self.viewport);
         self.evaluate_dirty_nodes(&tf)?;
 
@@ -516,6 +546,7 @@ impl SceneSession {
         let mut obstacles = ObstacleField::new(tf.canvas_width, tf.canvas_height);
         let mut pending_labels: Vec<PendingLabel> = Vec::new();
         let mut hit_index = HitIndex::default();
+        let mut remaining_curve_evals = MAX_SCENE_CURVE_EVALS;
 
         if let Some(axes) = self.compiled.scene.axes.clone() {
             self.emit_axes(
@@ -527,6 +558,7 @@ impl SceneSession {
                 &mut obstacles,
                 &mut pending_labels,
             )?;
+            check_render_budget(&items)?;
         }
 
         let mut ordered_nodes: Vec<(usize, &SceneNode)> =
@@ -539,6 +571,7 @@ impl SceneSession {
                 continue;
             }
             self.emit_node_fills(node, &tf, &mut items);
+            check_render_budget(&items)?;
         }
 
         for (_, node) in &ordered_nodes {
@@ -554,7 +587,9 @@ impl SceneSession {
                 &mut obstacles,
                 &mut pending_labels,
                 &mut hit_index,
+                &mut remaining_curve_evals,
             )?;
+            check_render_budget(&items)?;
         }
 
         for (_, node) in &ordered_nodes {
@@ -570,6 +605,7 @@ impl SceneSession {
                 &mut pending_labels,
                 &mut hit_index,
             )?;
+            check_render_budget(&items)?;
         }
 
         self.emit_3d_scene(
@@ -580,6 +616,7 @@ impl SceneSession {
             &mut obstacles,
             &mut pending_labels,
         )?;
+        check_render_budget(&items)?;
 
         pending_labels.retain(|lbl| {
             if lbl.source.is_some() {
@@ -588,6 +625,12 @@ impl SceneSession {
                 include_axis_labels
             }
         });
+        if pending_labels.len() > MAX_PENDING_LABELS {
+            return Err(CoreError::ResourceLimitExceeded(format!(
+                "pending label count {} exceeds limit ({MAX_PENDING_LABELS})",
+                pending_labels.len()
+            )));
+        }
         let placed = obstacles.place_all(pending_labels);
         for p in placed {
             if let Some(id) = &p.source
@@ -675,6 +718,7 @@ impl SceneSession {
                 color: p.color,
             });
         }
+        check_render_budget(&items)?;
         self.hit_index = hit_index;
 
         let display_list = DisplayList {

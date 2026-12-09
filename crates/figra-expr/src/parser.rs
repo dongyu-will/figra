@@ -5,6 +5,8 @@ struct Parser {
     tokens: Vec<Token>,
     cursor: usize,
     abs_depth: usize,
+    depth: usize,
+    node_count: usize,
 }
 
 impl Parser {
@@ -13,7 +15,37 @@ impl Parser {
             tokens,
             cursor: 0,
             abs_depth: 0,
+            depth: 0,
+            node_count: 0,
         }
+    }
+
+    fn alloc_node(&mut self) -> Result<(), ExprError> {
+        self.node_count += 1;
+        if self.node_count > crate::MAX_AST_NODES {
+            return Err(ExprError::LimitExceeded(format!(
+                "expression AST node count exceeds limit ({})",
+                crate::MAX_AST_NODES
+            )));
+        }
+        Ok(())
+    }
+
+    fn with_depth<T>(
+        &mut self,
+        f: impl FnOnce(&mut Self) -> Result<T, ExprError>,
+    ) -> Result<T, ExprError> {
+        self.depth += 1;
+        if self.depth > crate::MAX_EXPR_DEPTH {
+            self.depth -= 1;
+            return Err(ExprError::LimitExceeded(format!(
+                "expression nesting depth exceeds limit ({})",
+                crate::MAX_EXPR_DEPTH
+            )));
+        }
+        let res = f(self);
+        self.depth -= 1;
+        res
     }
 
     fn peek(&self) -> &Token {
@@ -29,12 +61,17 @@ impl Parser {
     }
 
     fn parse_expr(&mut self, min_bp: u8) -> Result<Expr, ExprError> {
+        self.with_depth(|this| this.parse_expr_inner(min_bp))
+    }
+
+    fn parse_expr_inner(&mut self, min_bp: u8) -> Result<Expr, ExprError> {
         let mut lhs = self.parse_prefix()?;
 
         loop {
             // Check implicit multiplication: e.g. `2x`, `2pi`, `2(x+1)`, `(x+1)(x-1)`, `x sin(x)`
             if min_bp < 20 && self.starts_implicit_mul_rhs() {
                 let rhs = self.parse_expr(21)?;
+                self.alloc_node()?;
                 lhs = Expr::Binary(BinaryOp::Mul, Box::new(lhs), Box::new(rhs));
                 continue;
             }
@@ -47,6 +84,7 @@ impl Parser {
             }
             self.advance();
             let rhs = self.parse_expr(r_bp)?;
+            self.alloc_node()?;
             lhs = Expr::Binary(op, Box::new(lhs), Box::new(rhs));
         }
 
@@ -63,11 +101,15 @@ impl Parser {
     fn parse_prefix(&mut self) -> Result<Expr, ExprError> {
         let tok = self.advance().clone();
         match tok.kind {
-            TokenKind::Number(n) => Ok(Expr::Number(n)),
+            TokenKind::Number(n) => {
+                self.alloc_node()?;
+                Ok(Expr::Number(n))
+            }
             TokenKind::Plus => self.parse_expr(25),
             TokenKind::Minus => {
                 // Binding power 25 < power(30), so `-x^2` parses as `-(x^2)`.
                 let rhs = self.parse_expr(25)?;
+                self.alloc_node()?;
                 Ok(Expr::Unary(UnaryOp::Neg, Box::new(rhs)))
             }
             TokenKind::LParen => {
@@ -91,6 +133,7 @@ impl Parser {
                 match &self.peek().kind {
                     TokenKind::Pipe => {
                         self.advance();
+                        self.alloc_node()?;
                         Ok(Expr::Call(BuiltinFunc::Abs, vec![inner]))
                     }
                     _ => Err(ExprError::ParseError {
@@ -130,6 +173,7 @@ impl Parser {
                             actual: args.len(),
                         });
                     }
+                    self.alloc_node()?;
                     Ok(Expr::Call(func, args))
                 } else if let Some((func, 1)) = BuiltinFunc::from_name(&name)
                     && (matches!(self.peek().kind, TokenKind::Caret)
@@ -143,7 +187,7 @@ impl Parser {
                 {
                     if matches!(self.peek().kind, TokenKind::Caret) {
                         self.advance();
-                        let exp = self.parse_prefix()?;
+                        let exp = self.with_depth(|this| this.parse_prefix())?;
                         let arg = if matches!(self.peek().kind, TokenKind::LParen) {
                             self.advance();
                             let inner = self.parse_expr(0)?;
@@ -166,6 +210,8 @@ impl Parser {
                                 message: format!("expected argument after `{name}^...`"),
                             });
                         };
+                        self.alloc_node()?;
+                        self.alloc_node()?;
                         Ok(Expr::Binary(
                             BinaryOp::Pow,
                             Box::new(Expr::Call(func, vec![arg])),
@@ -173,9 +219,11 @@ impl Parser {
                         ))
                     } else {
                         let arg = self.parse_expr(21)?;
+                        self.alloc_node()?;
                         Ok(Expr::Call(func, vec![arg]))
                     }
                 } else {
+                    self.alloc_node()?;
                     match name.as_str() {
                         "pi" => Ok(Expr::ConstPi),
                         "e" => Ok(Expr::ConstE),
@@ -211,7 +259,7 @@ pub fn parse_expr(src: &str) -> Result<Expr, ExprError> {
     if src.trim().is_empty() {
         return Err(ExprError::Empty);
     }
-    let normalized = crate::normalize::normalize_expr(src);
+    let normalized = crate::normalize::normalize_expr_checked(src)?;
     let tokens = tokenize(&normalized)?;
     let mut parser = Parser::new(tokens);
     let expr = parser.parse_expr(0)?;

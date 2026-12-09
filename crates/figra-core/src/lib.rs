@@ -17,10 +17,14 @@ pub use display::{
     DisplayItem, DisplayList, FillPaint, HitIndex, HitKind, HitResult, PathCommand, StrokePaint,
 };
 pub use label::{
-    HeuristicLabelMeasurer, LabelError, LabelMeasurer, LabelMetrics, LabelRequest, MapLabelMeasurer,
+    HeuristicLabelMeasurer, LabelError, LabelMeasurer, LabelMetrics, LabelRequest,
+    MAX_CACHED_METRICS, MapLabelMeasurer,
 };
 pub use quality::{
     QualityIssue, QualityMetrics, QualityReport, QualitySeverity, QualityStatus, RenderWithQuality,
 };
-pub use session::{EvaluatedNode, SceneSession};
+pub use session::{
+    EvaluatedNode, MAX_DISPLAY_ITEMS, MAX_PATH_COMMANDS, MAX_PENDING_LABELS, MAX_SCENE_CURVE_EVALS,
+    SceneSession,
+};
 pub use viewport::ViewportTransform;

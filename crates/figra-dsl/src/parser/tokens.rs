@@ -25,8 +25,9 @@ pub(super) fn strip_comment(line: &str) -> &str {
     line
 }
 
-pub(super) fn brace_delta(s: &str) -> i32 {
-    let mut delta = 0_i32;
+pub const MAX_BRACE_DEPTH: i32 = 16;
+
+fn update_brace_depth(s: &str, depth: &mut i32, line_no: usize) -> Result<(), DslError> {
     let mut in_quotes = false;
     let mut escaped = false;
     for ch in s.chars() {
@@ -44,13 +45,25 @@ pub(super) fn brace_delta(s: &str) -> i32 {
         }
         if !in_quotes {
             if ch == '{' {
-                delta += 1;
+                *depth += 1;
+                if *depth > MAX_BRACE_DEPTH {
+                    return Err(DslError::new(
+                        line_no,
+                        1,
+                        format!("brace nesting depth exceeds limit ({MAX_BRACE_DEPTH})"),
+                    )
+                    .with_code("E_RESOURCE_LIMIT")
+                    .with_hint("simplify nested brace blocks"));
+                }
             } else if ch == '}' {
-                delta -= 1;
+                *depth -= 1;
+                if *depth < 0 {
+                    return Err(DslError::new(line_no, 1, "unexpected closing `}`"));
+                }
             }
         }
     }
-    delta
+    Ok(())
 }
 
 pub(super) fn preprocess_statements(source: &str) -> Result<Vec<(usize, String)>, DslError> {
@@ -71,10 +84,7 @@ pub(super) fn preprocess_statements(source: &str) -> Result<Vec<(usize, String)>
             buf.push(' ');
         }
         buf.push_str(clean);
-        depth += brace_delta(clean);
-        if depth < 0 {
-            return Err(DslError::new(line_no, 1, "unexpected closing `}`"));
-        }
+        update_brace_depth(clean, &mut depth, line_no)?;
         if depth == 0 && !buf.trim().is_empty() {
             stmts.push((start_line, std::mem::take(&mut buf)));
         }
@@ -344,11 +354,18 @@ pub(super) fn parse_const_expr_f64(s: &str, line: usize, field: &str) -> Result<
         return Ok(v);
     }
     let compiled = figra_expr::CompiledExpr::parse(t).map_err(|e| {
-        DslError::new(
+        let is_limit = matches!(e, figra_expr::ExprError::LimitExceeded(_));
+        let err = DslError::new(
             line,
             1,
             format!("invalid constant expression `{t}` for `{field}`: {e}"),
-        )
+        );
+        if is_limit {
+            err.with_code("E_RESOURCE_LIMIT")
+                .with_hint("simplify or shorten the mathematical expression")
+        } else {
+            err.with_code("E_INVALID_EXPR")
+        }
     })?;
     let val = compiled.eval(&figra_expr::EvalEnv::new());
     if !val.is_finite() {

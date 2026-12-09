@@ -1,6 +1,15 @@
 use crate::{
-    Camera3D, ColorSpec, FillPattern, FillStyle, NodeId, NodeKind, Projection3D, Scene, SceneNode,
-    Solid3dDef, Viewport,
+    Camera3D, ColorSpec, DashPattern, FillPattern, FillStyle, NodeId, NodeKind, Projection3D,
+    Scene, SceneNode, Solid3dDef, StrokeStyle, Viewport,
+    limits::{
+        MAX_3D_MESH_TRIANGLES, MAX_CENTROID_POINTS, MAX_CUSTOM_DASH_LEN, MAX_DISCRETE_POINTS,
+        MAX_EXPLICIT_TICKS, MAX_INEQUALITY_CONSTRAINTS, MAX_LABEL_BYTES, MAX_NODES,
+        MAX_PIECEWISE_BRANCHES, MAX_POLYGON_VERTICES, MAX_POLYGON3D_VERTICES,
+        MAX_POLYHEDRON_FACE_VERTICES, MAX_POLYHEDRON_FACES, MAX_POLYHEDRON_VERTICES,
+        MAX_PROJECTION_DROP_LINES, MAX_SCENE_WORK_UNITS, MAX_SOLID3D_BASE_VERTICES,
+        MAX_VIEWPORT_HEIGHT, MAX_VIEWPORT_PIXELS, MAX_VIEWPORT_WIDTH, estimate_node_3d_triangles,
+        estimate_node_work_units,
+    },
 };
 use std::collections::HashSet;
 use thiserror::Error;
@@ -38,6 +47,8 @@ pub enum SceneError {
     InvalidAxes(String),
     #[error("cyclic dependency involving node `{0}`")]
     CyclicDependency(String),
+    #[error("resource limit exceeded: {0}")]
+    LimitExceeded(String),
 }
 
 pub fn validate_scene(scene: &Scene) -> Result<(), SceneError> {
@@ -69,24 +80,65 @@ pub fn validate_scene_all(scene: &Scene) -> Vec<SceneError> {
                 "font_size must be positive and finite".to_owned(),
             ));
         }
-        if let crate::TickSpec::Step(step) = axes.x_ticks
-            && (!step.is_finite() || step <= 0.0)
-        {
-            errors.push(SceneError::InvalidAxes(
-                "x_ticks step must be positive and finite".to_owned(),
-            ));
+        for (field, lbl) in [
+            ("x_label", &axes.x_label),
+            ("y_label", &axes.y_label),
+            ("origin_label", &axes.origin_label),
+        ] {
+            if let Some(text) = lbl
+                && text.len() > MAX_LABEL_BYTES
+            {
+                errors.push(SceneError::LimitExceeded(format!(
+                    "axes {field} length {} bytes exceeds limit ({MAX_LABEL_BYTES})",
+                    text.len()
+                )));
+            }
         }
-        if let crate::TickSpec::Step(step) = axes.y_ticks
-            && (!step.is_finite() || step <= 0.0)
-        {
-            errors.push(SceneError::InvalidAxes(
-                "y_ticks step must be positive and finite".to_owned(),
-            ));
-        }
+        let check_ticks = |field: &str, spec: &crate::TickSpec, errors: &mut Vec<SceneError>| {
+            match spec {
+                crate::TickSpec::Step(step) if !step.is_finite() || *step <= 0.0 => {
+                    errors.push(SceneError::InvalidAxes(format!(
+                        "{field} step must be positive and finite"
+                    )));
+                }
+                crate::TickSpec::Explicit(marks) => {
+                    if marks.len() > MAX_EXPLICIT_TICKS {
+                        errors.push(SceneError::LimitExceeded(format!(
+                            "axes {field} count {} exceeds limit ({MAX_EXPLICIT_TICKS})",
+                            marks.len()
+                        )));
+                    }
+                    for mark in marks {
+                        if let Some(lbl) = &mark.label
+                            && lbl.len() > MAX_LABEL_BYTES
+                        {
+                            errors.push(SceneError::LimitExceeded(format!(
+                                "axes {field} tick label length {} bytes exceeds limit ({MAX_LABEL_BYTES})",
+                                lbl.len()
+                            )));
+                            break;
+                        }
+                    }
+                }
+                _ => {}
+            }
+        };
+        check_ticks("x_ticks", &axes.x_ticks, &mut errors);
+        check_ticks("y_ticks", &axes.y_ticks, &mut errors);
+    }
+
+    if scene.nodes.len() > MAX_NODES {
+        errors.push(SceneError::LimitExceeded(format!(
+            "scene node count {} exceeds limit ({MAX_NODES})",
+            scene.nodes.len()
+        )));
+        return errors;
     }
 
     let mut seen_ids = HashSet::with_capacity(scene.nodes.len());
     let mut node_kinds = std::collections::HashMap::with_capacity(scene.nodes.len());
+    let mut total_work = 0usize;
+    let mut total_3d_tris = 0usize;
     for node in &scene.nodes {
         if !node.id.is_valid() {
             errors.push(SceneError::InvalidNodeId(node.id.0.clone()));
@@ -103,6 +155,18 @@ pub fn validate_scene_all(scene: &Scene) -> Vec<SceneError> {
         if let Err(e) = validate_node_fields(node) {
             errors.push(e);
         }
+        total_work = total_work.saturating_add(estimate_node_work_units(node));
+        total_3d_tris = total_3d_tris.saturating_add(estimate_node_3d_triangles(node));
+    }
+    if total_work > MAX_SCENE_WORK_UNITS {
+        errors.push(SceneError::LimitExceeded(format!(
+            "scene cumulative work estimate {total_work} exceeds limit ({MAX_SCENE_WORK_UNITS})"
+        )));
+    }
+    if total_3d_tris > MAX_3D_MESH_TRIANGLES {
+        errors.push(SceneError::LimitExceeded(format!(
+            "scene cumulative 3D mesh triangles {total_3d_tris} exceeds limit ({MAX_3D_MESH_TRIANGLES})"
+        )));
     }
 
     for node in &scene.nodes {
@@ -240,7 +304,7 @@ pub fn validate_scene_all(scene: &Scene) -> Vec<SceneError> {
     errors
 }
 
-fn validate_viewport(vp: &Viewport) -> Result<(), SceneError> {
+pub fn validate_viewport(vp: &Viewport) -> Result<(), SceneError> {
     let vals = [
         vp.width,
         vp.height,
@@ -257,6 +321,15 @@ fn validate_viewport(vp: &Viewport) -> Result<(), SceneError> {
         return Err(SceneError::InvalidViewport(
             "viewport dimensions and ranges must be finite".to_owned(),
         ));
+    }
+    if vp.width > MAX_VIEWPORT_WIDTH
+        || vp.height > MAX_VIEWPORT_HEIGHT
+        || vp.width * vp.height > MAX_VIEWPORT_PIXELS
+    {
+        return Err(SceneError::LimitExceeded(format!(
+            "viewport {}x{} exceeds limit ({MAX_VIEWPORT_WIDTH}x{MAX_VIEWPORT_HEIGHT})",
+            vp.width, vp.height
+        )));
     }
     if vp.width <= vp.padding.left + vp.padding.right + 8.0 {
         return Err(SceneError::InvalidViewport(
@@ -400,9 +473,34 @@ fn validate_fill(id: &str, fill: &FillStyle) -> Result<(), SceneError> {
     Ok(())
 }
 
+fn validate_stroke(id: &str, style: &StrokeStyle) -> Result<(), SceneError> {
+    validate_color(&style.color)?;
+    if let DashPattern::Custom(segs) = &style.dash {
+        if segs.len() > MAX_CUSTOM_DASH_LEN {
+            return Err(SceneError::LimitExceeded(format!(
+                "node `{id}` custom dash pattern length {} exceeds limit ({MAX_CUSTOM_DASH_LEN})",
+                segs.len()
+            )));
+        }
+        if segs.iter().any(|v| !v.is_finite() || *v <= 0.0) {
+            return Err(SceneError::InvalidNode {
+                node: id.to_owned(),
+                reason: "custom dash pattern entries must be positive and finite".to_owned(),
+            });
+        }
+    }
+    Ok(())
+}
+
 fn validate_node_fields(node: &SceneNode) -> Result<(), SceneError> {
     let id = &node.id.0;
     if let Some(lbl) = &node.label {
+        if lbl.latex.len() > MAX_LABEL_BYTES {
+            return Err(SceneError::LimitExceeded(format!(
+                "node `{id}` label length {} bytes exceeds limit ({MAX_LABEL_BYTES})",
+                lbl.latex.len()
+            )));
+        }
         if let Some(c) = &lbl.color {
             validate_color(c)?;
         }
@@ -453,7 +551,7 @@ fn validate_node_fields(node: &SceneNode) -> Result<(), SceneError> {
         | NodeKind::TangentLine { style, .. }
         | NodeKind::Asymptote { style, .. }
         | NodeKind::Line { style, .. } => {
-            validate_color(&style.color)?;
+            validate_stroke(id, style)?;
         }
         NodeKind::Arc {
             radius,
@@ -481,7 +579,7 @@ fn validate_node_fields(node: &SceneNode) -> Result<(), SceneError> {
                     reason: "arc arrow_size_px must be positive and finite".to_owned(),
                 });
             }
-            validate_color(&style.color)?;
+            validate_stroke(id, style)?;
             if let Some(f) = fill {
                 validate_fill(id, f)?;
             }
@@ -513,7 +611,7 @@ fn validate_node_fields(node: &SceneNode) -> Result<(), SceneError> {
                     reason: "ellipse ry must be positive".to_owned(),
                 });
             }
-            validate_color(&style.color)?;
+            validate_stroke(id, style)?;
             if let Some(f) = fill {
                 validate_fill(id, f)?;
             }
@@ -521,7 +619,7 @@ fn validate_node_fields(node: &SceneNode) -> Result<(), SceneError> {
         NodeKind::Band { fill, border, .. } => {
             validate_fill(id, fill)?;
             if let Some(b) = border {
-                validate_color(&b.color)?;
+                validate_stroke(id, b)?;
             }
         }
         NodeKind::Segment {
@@ -539,7 +637,7 @@ fn validate_node_fields(node: &SceneNode) -> Result<(), SceneError> {
                     validate_finite_expr_or_num(id, y, end_name)?;
                 }
             }
-            validate_color(&style.color)?;
+            validate_stroke(id, style)?;
             if !arrow_size_px.is_finite() || *arrow_size_px <= 0.0 {
                 return Err(SceneError::InvalidNode {
                     node: id.clone(),
@@ -562,7 +660,7 @@ fn validate_node_fields(node: &SceneNode) -> Result<(), SceneError> {
         NodeKind::AreaBetween { style, stroke, .. } | NodeKind::PolarArea { style, stroke, .. } => {
             validate_fill(id, style)?;
             if let Some(s) = stroke {
-                validate_color(&s.color)?;
+                validate_stroke(id, s)?;
             }
         }
         NodeKind::Point { style, .. } => {
@@ -582,25 +680,38 @@ fn validate_node_fields(node: &SceneNode) -> Result<(), SceneError> {
                     reason: "polygon requires at least 3 vertices".to_owned(),
                 });
             }
+            if vertices.len() > MAX_POLYGON_VERTICES {
+                return Err(SceneError::LimitExceeded(format!(
+                    "node `{id}` polygon vertex count {} exceeds limit ({MAX_POLYGON_VERTICES})",
+                    vertices.len()
+                )));
+            }
             if let Some(s) = stroke {
-                validate_color(&s.color)?;
+                validate_stroke(id, s)?;
             }
             if let Some(f) = fill {
                 validate_fill(id, f)?;
             }
         }
         NodeKind::Circle { style, fill, .. } | NodeKind::AngleMark { style, fill, .. } => {
-            validate_color(&style.color)?;
+            validate_stroke(id, style)?;
             if let Some(f) = fill {
                 validate_fill(id, f)?;
             }
         }
         NodeKind::Label {
+            latex,
             color,
             font_size,
             callout,
             ..
         } => {
+            if latex.len() > MAX_LABEL_BYTES {
+                return Err(SceneError::LimitExceeded(format!(
+                    "node `{id}` label length {} bytes exceeds limit ({MAX_LABEL_BYTES})",
+                    latex.len()
+                )));
+            }
             if let Some(c) = color {
                 validate_color(c)?;
             }
@@ -613,7 +724,7 @@ fn validate_node_fields(node: &SceneNode) -> Result<(), SceneError> {
                 });
             }
             if let Some(cs) = callout {
-                validate_color(&cs.stroke.color)?;
+                validate_stroke(id, &cs.stroke)?;
                 if !cs.arrow_size_px.is_finite() || cs.arrow_size_px <= 0.0 {
                     return Err(SceneError::InvalidNode {
                         node: id.clone(),
@@ -634,7 +745,7 @@ fn validate_node_fields(node: &SceneNode) -> Result<(), SceneError> {
                     reason: "brace amplitude_px must be positive and offset_px finite".to_owned(),
                 });
             }
-            validate_color(&style.color)?;
+            validate_stroke(id, style)?;
         }
         NodeKind::PiecewisePlot {
             branches, style, ..
@@ -645,7 +756,13 @@ fn validate_node_fields(node: &SceneNode) -> Result<(), SceneError> {
                     reason: "piecewise_plot requires at least one branch".to_owned(),
                 });
             }
-            validate_color(&style.color)?;
+            if branches.len() > MAX_PIECEWISE_BRANCHES {
+                return Err(SceneError::LimitExceeded(format!(
+                    "node `{id}` piecewise branch count {} exceeds limit ({MAX_PIECEWISE_BRANCHES})",
+                    branches.len()
+                )));
+            }
+            validate_stroke(id, style)?;
         }
         NodeKind::Interval {
             level, style, fill, ..
@@ -656,7 +773,7 @@ fn validate_node_fields(node: &SceneNode) -> Result<(), SceneError> {
                     reason: "interval level must be positive and finite".to_owned(),
                 });
             }
-            validate_color(&style.color)?;
+            validate_stroke(id, style)?;
             if let Some(f) = fill {
                 validate_fill(id, f)?;
             }
@@ -673,6 +790,12 @@ fn validate_node_fields(node: &SceneNode) -> Result<(), SceneError> {
                     reason: "inequality_region requires at least one constraint".to_owned(),
                 });
             }
+            if constraints.len() > MAX_INEQUALITY_CONSTRAINTS {
+                return Err(SceneError::LimitExceeded(format!(
+                    "node `{id}` inequality constraint count {} exceeds limit ({MAX_INEQUALITY_CONSTRAINTS})",
+                    constraints.len()
+                )));
+            }
             if !(8..=256).contains(resolution) {
                 return Err(SceneError::InvalidNode {
                     node: id.clone(),
@@ -681,7 +804,7 @@ fn validate_node_fields(node: &SceneNode) -> Result<(), SceneError> {
             }
             validate_fill(id, style)?;
             if let Some(b) = border {
-                validate_color(&b.color)?;
+                validate_stroke(id, b)?;
             }
         }
         NodeKind::SlopeField {
@@ -703,7 +826,7 @@ fn validate_node_fields(node: &SceneNode) -> Result<(), SceneError> {
                     reason: "slope_field length_factor must be positive and finite".to_owned(),
                 });
             }
-            validate_color(&style.color)?;
+            validate_stroke(id, style)?;
         }
         NodeKind::RiemannSum {
             n, style, stroke, ..
@@ -716,7 +839,7 @@ fn validate_node_fields(node: &SceneNode) -> Result<(), SceneError> {
             }
             validate_fill(id, style)?;
             if let Some(s) = stroke {
-                validate_color(&s.color)?;
+                validate_stroke(id, s)?;
             }
         }
         NodeKind::VectorField {
@@ -745,7 +868,7 @@ fn validate_node_fields(node: &SceneNode) -> Result<(), SceneError> {
                     reason: "vector_field arrow_size_px must be positive and finite".to_owned(),
                 });
             }
-            validate_color(&style.color)?;
+            validate_stroke(id, style)?;
         }
         NodeKind::RightAngle3d {
             size,
@@ -765,22 +888,28 @@ fn validate_node_fields(node: &SceneNode) -> Result<(), SceneError> {
                     });
                 }
             }
-            validate_color(&style.color)?;
+            validate_stroke(id, style)?;
             if let Some(f) = fill {
                 validate_fill(id, f)?;
             }
             if let Some(hs) = hidden_style {
-                validate_color(&hs.color)?;
+                validate_stroke(id, hs)?;
             }
         }
         NodeKind::Point3d { def, style, .. } => {
-            if let crate::Point3dDef::Centroid { points } = def
-                && points.is_empty()
-            {
-                return Err(SceneError::InvalidNode {
-                    node: id.clone(),
-                    reason: "point3d centroid requires at least one point".to_owned(),
-                });
+            if let crate::Point3dDef::Centroid { points } = def {
+                if points.is_empty() {
+                    return Err(SceneError::InvalidNode {
+                        node: id.clone(),
+                        reason: "point3d centroid requires at least one point".to_owned(),
+                    });
+                }
+                if points.len() > MAX_CENTROID_POINTS {
+                    return Err(SceneError::LimitExceeded(format!(
+                        "node `{id}` point3d centroid count {} exceeds limit ({MAX_CENTROID_POINTS})",
+                        points.len()
+                    )));
+                }
             }
             validate_color(&style.color)?;
             if let Some(sc) = &style.stroke_color {
@@ -808,9 +937,9 @@ fn validate_node_fields(node: &SceneNode) -> Result<(), SceneError> {
                     reason: "segment3d arrow_size_px must be positive and finite".to_owned(),
                 });
             }
-            validate_color(&style.color)?;
+            validate_stroke(id, style)?;
             if let Some(hs) = hidden_style {
-                validate_color(&hs.color)?;
+                validate_stroke(id, hs)?;
             }
         }
         NodeKind::Polygon3d {
@@ -826,14 +955,20 @@ fn validate_node_fields(node: &SceneNode) -> Result<(), SceneError> {
                     reason: "polygon3d requires at least 3 vertices".to_owned(),
                 });
             }
+            if vertices.len() > MAX_POLYGON3D_VERTICES {
+                return Err(SceneError::LimitExceeded(format!(
+                    "node `{id}` polygon3d vertex count {} exceeds limit ({MAX_POLYGON3D_VERTICES})",
+                    vertices.len()
+                )));
+            }
             if let Some(f) = fill {
                 validate_fill(id, f)?;
             }
             if let Some(s) = stroke {
-                validate_color(&s.color)?;
+                validate_stroke(id, s)?;
             }
             if let Some(hs) = hidden_stroke {
-                validate_color(&hs.color)?;
+                validate_stroke(id, hs)?;
             }
         }
         NodeKind::Solid3d {
@@ -846,9 +981,9 @@ fn validate_node_fields(node: &SceneNode) -> Result<(), SceneError> {
             if let Some(f) = fill {
                 validate_fill(id, f)?;
             }
-            validate_color(&stroke.color)?;
+            validate_stroke(id, stroke)?;
             if let Some(hs) = hidden_style {
-                validate_color(&hs.color)?;
+                validate_stroke(id, hs)?;
             }
             match solid {
                 Solid3dDef::Box { .. } => {}
@@ -858,6 +993,12 @@ fn validate_node_fields(node: &SceneNode) -> Result<(), SceneError> {
                             node: id.clone(),
                             reason: "prism base requires at least 3 vertices".to_owned(),
                         });
+                    }
+                    if base.len() > MAX_SOLID3D_BASE_VERTICES {
+                        return Err(SceneError::LimitExceeded(format!(
+                            "node `{id}` prism base vertex count {} exceeds limit ({MAX_SOLID3D_BASE_VERTICES})",
+                            base.len()
+                        )));
                     }
                     for ep in base {
                         if let crate::VecEndpoint3d::World([x, y, z]) = ep {
@@ -873,6 +1014,12 @@ fn validate_node_fields(node: &SceneNode) -> Result<(), SceneError> {
                             node: id.clone(),
                             reason: "pyramid base requires at least 3 vertices".to_owned(),
                         });
+                    }
+                    if base.len() > MAX_SOLID3D_BASE_VERTICES {
+                        return Err(SceneError::LimitExceeded(format!(
+                            "node `{id}` pyramid base vertex count {} exceeds limit ({MAX_SOLID3D_BASE_VERTICES})",
+                            base.len()
+                        )));
                     }
                     for ep in base {
                         if let crate::VecEndpoint3d::World([x, y, z]) = ep {
@@ -904,12 +1051,30 @@ fn validate_node_fields(node: &SceneNode) -> Result<(), SceneError> {
                             reason: "polyhedron requires >= 4 vertices and >= 1 face".to_owned(),
                         });
                     }
+                    if vertices.len() > MAX_POLYHEDRON_VERTICES {
+                        return Err(SceneError::LimitExceeded(format!(
+                            "node `{id}` polyhedron vertex count {} exceeds limit ({MAX_POLYHEDRON_VERTICES})",
+                            vertices.len()
+                        )));
+                    }
+                    if faces.len() > MAX_POLYHEDRON_FACES {
+                        return Err(SceneError::LimitExceeded(format!(
+                            "node `{id}` polyhedron face count {} exceeds limit ({MAX_POLYHEDRON_FACES})",
+                            faces.len()
+                        )));
+                    }
                     for face in faces {
                         if face.len() < 3 {
                             return Err(SceneError::InvalidNode {
                                 node: id.clone(),
                                 reason: "polyhedron face requires >= 3 vertex indices".to_owned(),
                             });
+                        }
+                        if face.len() > MAX_POLYHEDRON_FACE_VERTICES {
+                            return Err(SceneError::LimitExceeded(format!(
+                                "node `{id}` polyhedron face vertex count {} exceeds limit ({MAX_POLYHEDRON_FACE_VERTICES})",
+                                face.len()
+                            )));
                         }
                         if face.iter().any(|&idx| idx >= vertices.len()) {
                             return Err(SceneError::InvalidNode {
@@ -937,7 +1102,7 @@ fn validate_node_fields(node: &SceneNode) -> Result<(), SceneError> {
             if let Some(f) = fill {
                 validate_fill(id, f)?;
             }
-            validate_color(&stroke.color)?;
+            validate_stroke(id, stroke)?;
         }
         NodeKind::Revolve3d {
             u_steps,
@@ -955,7 +1120,7 @@ fn validate_node_fields(node: &SceneNode) -> Result<(), SceneError> {
             if let Some(f) = fill {
                 validate_fill(id, f)?;
             }
-            validate_color(&stroke.color)?;
+            validate_stroke(id, stroke)?;
         }
         NodeKind::Curve3d {
             steps,
@@ -976,23 +1141,29 @@ fn validate_node_fields(node: &SceneNode) -> Result<(), SceneError> {
                     reason: "curve3d arrow_size_px must be positive and finite".to_owned(),
                 });
             }
-            validate_color(&style.color)?;
+            validate_stroke(id, style)?;
             if let Some(hs) = hidden_style {
-                validate_color(&hs.color)?;
+                validate_stroke(id, hs)?;
             }
         }
         NodeKind::Projection3d {
+            drop_lines,
             fill,
             stroke,
             drop_style,
             ..
         } => {
+            if *drop_lines > MAX_PROJECTION_DROP_LINES {
+                return Err(SceneError::LimitExceeded(format!(
+                    "node `{id}` projection3d drop_lines {drop_lines} exceeds limit ({MAX_PROJECTION_DROP_LINES})"
+                )));
+            }
             if let Some(f) = fill {
                 validate_fill(id, f)?;
             }
-            validate_color(&stroke.color)?;
+            validate_stroke(id, stroke)?;
             if let Some(ds) = drop_style {
-                validate_color(&ds.color)?;
+                validate_stroke(id, ds)?;
             }
         }
         NodeKind::ScanArrow {
@@ -1006,7 +1177,7 @@ fn validate_node_fields(node: &SceneNode) -> Result<(), SceneError> {
                     reason: "scan_arrow arrow_size_px must be positive and finite".to_owned(),
                 });
             }
-            validate_color(&style.color)?;
+            validate_stroke(id, style)?;
         }
         NodeKind::StemPlot {
             points,
@@ -1019,13 +1190,19 @@ fn validate_node_fields(node: &SceneNode) -> Result<(), SceneError> {
                     reason: "stem_plot requires at least one point".to_owned(),
                 });
             }
+            if points.len() > MAX_DISCRETE_POINTS {
+                return Err(SceneError::LimitExceeded(format!(
+                    "node `{id}` stem_plot point count {} exceeds limit ({MAX_DISCRETE_POINTS})",
+                    points.len()
+                )));
+            }
             if !dot_radius_px.is_finite() || *dot_radius_px <= 0.0 {
                 return Err(SceneError::InvalidNode {
                     node: id.clone(),
                     reason: "stem_plot dot_radius_px must be positive and finite".to_owned(),
                 });
             }
-            validate_color(&style.color)?;
+            validate_stroke(id, style)?;
         }
         NodeKind::StepPlot { points, style, .. } => {
             if points.is_empty() {
@@ -1034,7 +1211,13 @@ fn validate_node_fields(node: &SceneNode) -> Result<(), SceneError> {
                     reason: "step_plot requires at least one point".to_owned(),
                 });
             }
-            validate_color(&style.color)?;
+            if points.len() > MAX_DISCRETE_POINTS {
+                return Err(SceneError::LimitExceeded(format!(
+                    "node `{id}` step_plot point count {} exceeds limit ({MAX_DISCRETE_POINTS})",
+                    points.len()
+                )));
+            }
+            validate_stroke(id, style)?;
         }
     }
 
