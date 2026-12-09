@@ -145,10 +145,12 @@ pub struct HitResult {
     pub interactive: bool,
 }
 
+pub type HitPolylineEntry = (NodeId, HitKind, Vec<(ScreenPoint, WorldPoint)>);
+
 #[derive(Debug, Clone, Default)]
 pub struct HitIndex {
     pub points: Vec<(NodeId, ScreenPoint, WorldPoint, f64, bool)>,
-    pub polylines: Vec<(NodeId, HitKind, Vec<(ScreenPoint, WorldPoint)>)>,
+    pub polylines: Vec<HitPolylineEntry>,
     pub labels: Vec<(NodeId, ScreenRect, WorldPoint)>,
 }
 

@@ -625,7 +625,7 @@ impl SceneSession {
                         drops,
                     },
                 ) => {
-                    let dp = drop_style.clone().unwrap_or_else(|| StrokeStyle {
+                    let dp = drop_style.clone().unwrap_or(StrokeStyle {
                         color: ColorSpec::Role(ColorRole::Auxiliary),
                         width: 1.2,
                         dash: DashPattern::Dashed,

@@ -147,7 +147,7 @@ pub(super) fn parse_function_shorthand(stmt: &str, line: usize) -> Result<SceneN
         }
     };
     let (expr, domain) = split_on_domain(rhs, line)?;
-    let style = attrs.into_stroke(ColorRole::PrimaryCurve);
+    let style = attrs.to_stroke(ColorRole::PrimaryCurve);
     Ok(make_node(
         id,
         NodeKind::FunctionPlot {
@@ -183,7 +183,7 @@ pub(super) fn parse_parametric_stmt(rest: &str, line: usize) -> Result<SceneNode
             "expected 2 expressions `(x_expr, y_expr)`",
         ));
     }
-    let style = attrs.into_stroke(ColorRole::PrimaryCurve);
+    let style = attrs.to_stroke(ColorRole::PrimaryCurve);
     Ok(make_node(
         id,
         NodeKind::ParametricPlot {
@@ -206,7 +206,7 @@ pub(super) fn parse_polar_stmt(rest: &str, line: usize) -> Result<SceneNode, Dsl
     let (r_expr, domain_opt) = split_on_domain(rhs, line)?;
     let domain =
         domain_opt.ok_or_else(|| DslError::new(line, 1, "polar curve requires `on <lo>..<hi>`"))?;
-    let style = attrs.into_stroke(ColorRole::PrimaryCurve);
+    let style = attrs.to_stroke(ColorRole::PrimaryCurve);
     Ok(make_node(
         id,
         NodeKind::PolarPlot {
@@ -274,7 +274,7 @@ pub(super) fn parse_piecewise_stmt(rest: &str, line: usize) -> Result<SceneNode,
         });
     }
 
-    let style = attrs.into_stroke(ColorRole::PrimaryCurve);
+    let style = attrs.to_stroke(ColorRole::PrimaryCurve);
     let show_endpoints = attrs.show_endpoints.unwrap_or(true);
     Ok(make_node(
         id,
@@ -305,7 +305,7 @@ pub(super) fn parse_implicit_stmt(rest: &str, line: usize) -> Result<SceneNode, 
     } else {
         rhs.trim().to_owned()
     };
-    let style = attrs.into_stroke(ColorRole::PrimaryCurve);
+    let style = attrs.to_stroke(ColorRole::PrimaryCurve);
     Ok(make_node(id, NodeKind::ImplicitPlot { expr, style }, attrs))
 }
 
@@ -324,7 +324,7 @@ pub(super) fn parse_slope_field_stmt(rest: &str, line: usize) -> Result<SceneNod
         .to_owned();
     let (grid_x, grid_y) = attrs.grid.unwrap_or((15, 13));
     let length_factor = attrs.length.unwrap_or(0.6);
-    let style = attrs.into_stroke(ColorRole::Auxiliary);
+    let style = attrs.to_stroke(ColorRole::Auxiliary);
     Ok(make_node(
         id,
         NodeKind::SlopeField {
@@ -392,7 +392,7 @@ pub(super) fn parse_area_stmt(
     let rng = after_and[idx_on + " on ".len()..].trim();
     let (a, b) = split_range_op(rng)
         .ok_or_else(|| DslError::new(line, 1, format!("invalid range `{rng}` in `area`")))?;
-    let style = attrs.into_fill(ColorRole::ShadedFill, 0.25);
+    let style = attrs.to_fill(ColorRole::ShadedFill, 0.25);
     Ok(make_node(
         id,
         NodeKind::AreaBetween {
@@ -445,7 +445,7 @@ pub(super) fn parse_polar_area_stmt(
             PolarBound::Expr(t.to_owned())
         }
     };
-    let style = attrs.into_fill(ColorRole::ShadedFill, 0.25);
+    let style = attrs.to_fill(ColorRole::ShadedFill, 0.25);
     Ok(make_node(
         id,
         NodeKind::PolarArea {
@@ -506,7 +506,7 @@ pub(super) fn parse_region_stmt(rest: &str, line: usize) -> Result<SceneNode, Ds
             constraints.push(parse_ineq_constraint(part, line)?);
         }
     }
-    let style = attrs.into_fill(ColorRole::ShadedFill, 0.35);
+    let style = attrs.to_fill(ColorRole::ShadedFill, 0.35);
     let border = attrs.border.clone().map(|c| StrokeStyle {
         color: c,
         width: attrs.border_width.unwrap_or(1.6),
@@ -554,7 +554,7 @@ pub(super) fn parse_band_stmt(rest: &str, line: usize) -> Result<SceneNode, DslE
             ));
         }
     };
-    let fill = attrs.into_fill(ColorRole::ShadedFill, 0.22);
+    let fill = attrs.to_fill(ColorRole::ShadedFill, 0.22);
     let border = attrs.border.clone().map(|c| StrokeStyle {
         color: c,
         width: attrs.border_width.unwrap_or(1.4),
@@ -602,7 +602,7 @@ pub(super) fn parse_interval_stmt(rest: &str, line: usize) -> Result<SceneNode, 
     };
     let (a, b) = split_range_op(inner)
         .ok_or_else(|| DslError::new(line, 1, format!("invalid interval range `{dom}`")))?;
-    let style = attrs.into_stroke(ColorRole::PrimaryCurve);
+    let style = attrs.to_stroke(ColorRole::PrimaryCurve);
     let fill = attrs.optional_fill();
     let level = attrs.level.unwrap_or(0.5);
     Ok(make_node(
@@ -654,7 +654,7 @@ pub(super) fn parse_asymptote_stmt(rest: &str, line: usize) -> Result<SceneNode,
     } else {
         return Err(DslError::new(line, 1, "invalid asymptote syntax"));
     };
-    let mut style = attrs.into_stroke(ColorRole::Auxiliary);
+    let mut style = attrs.to_stroke(ColorRole::Auxiliary);
     if attrs.dash.is_none() {
         style.dash = DashPattern::Dashed;
     }
@@ -867,7 +867,7 @@ pub(super) fn parse_tangent_stmt(rest: &str, line: usize) -> Result<SceneNode, D
         TangentAt::Tagged(TangentAtTagged::Param(parse_expr_or_num(at_raw)))
     };
 
-    let style = attrs.into_stroke(ColorRole::Accent);
+    let style = attrs.to_stroke(ColorRole::Accent);
     let normal = attrs.normal;
     let span = attrs.span.clone().unwrap_or_default();
     Ok(make_node(
@@ -904,7 +904,7 @@ pub(super) fn parse_segment_stmt(rest: &str, line: usize) -> Result<SceneNode, D
             "expected `--`, `->`, `<-`, or `<->` in segment",
         ));
     };
-    let style = attrs.into_stroke(ColorRole::PrimaryCurve);
+    let style = attrs.to_stroke(ColorRole::PrimaryCurve);
     let arrow_size_px = attrs.arrow.unwrap_or(7.5);
     Ok(make_node(
         id,
@@ -981,7 +981,7 @@ pub(super) fn parse_line_stmt(rest: &str, line: usize) -> Result<SceneNode, DslE
     } else {
         return Err(DslError::new(line, 1, format!("unknown line def `{rhs}`")));
     };
-    let style = attrs.into_stroke(ColorRole::Auxiliary);
+    let style = attrs.to_stroke(ColorRole::Auxiliary);
     Ok(make_node(id, NodeKind::Line { def, style }, attrs))
 }
 
@@ -1042,7 +1042,7 @@ pub(super) fn parse_circle_stmt(rest: &str, line: usize) -> Result<SceneNode, Ds
             format!("unknown circle def `{rhs}`"),
         ));
     };
-    let style = attrs.into_stroke(ColorRole::SecondaryCurve);
+    let style = attrs.to_stroke(ColorRole::SecondaryCurve);
     let fill = attrs.optional_fill();
     Ok(make_node(id, NodeKind::Circle { def, style, fill }, attrs))
 }
@@ -1061,7 +1061,7 @@ pub(super) fn parse_polygon_stmt(rest: &str, line: usize) -> Result<SceneNode, D
         .map(|s| NodeId(s.to_owned()))
         .collect();
     let fill = attrs.optional_fill();
-    let stroke = Some(attrs.into_stroke(ColorRole::PrimaryCurve));
+    let stroke = Some(attrs.to_stroke(ColorRole::PrimaryCurve));
     Ok(make_node(
         id,
         NodeKind::Polygon {
@@ -1100,7 +1100,7 @@ pub(super) fn parse_angle_stmt(
             count: 1,
         }
     };
-    let style = attrs.into_stroke(ColorRole::Accent);
+    let style = attrs.to_stroke(ColorRole::Accent);
     let fill = attrs.optional_fill();
     Ok(make_node(
         id,
@@ -1151,7 +1151,7 @@ pub(super) fn parse_brace_stmt(rest: &str, line: usize) -> Result<SceneNode, Dsl
             "brace requires 2 endpoints `(a, b)`",
         ));
     }
-    let style = attrs.into_stroke(ColorRole::Axis);
+    let style = attrs.to_stroke(ColorRole::Axis);
     let side = attrs.side.unwrap_or(BraceSide::Left);
     let amplitude_px = attrs.amp.unwrap_or(10.0);
     let offset_px = attrs.offset.unwrap_or(4.0);
@@ -1247,7 +1247,7 @@ pub(super) fn parse_scan_arrow_stmt(rest: &str, line: usize) -> Result<SceneNode
         .ok_or_else(|| DslError::new(line, 1, "scan_arrow requires `at=<expr>`"))?;
     let arrow_size_px = attrs.arrow.unwrap_or(7.5);
     let show_endpoints = attrs.show_endpoints.unwrap_or(true);
-    let style = attrs.into_stroke(ColorRole::Accent);
+    let style = attrs.to_stroke(ColorRole::Accent);
 
     Ok(make_node(
         id,
@@ -1309,7 +1309,7 @@ pub(super) fn parse_slice_stmt(
     };
     let (a, b) = split_range_op(rng)
         .ok_or_else(|| DslError::new(line, 1, format!("invalid range `{rng}` in `slice`")))?;
-    let fill = attrs.into_fill(ColorRole::Accent, 0.35);
+    let fill = attrs.to_fill(ColorRole::Accent, 0.35);
     let stroke = Some(StrokeStyle {
         color: attrs
             .border
@@ -1388,7 +1388,7 @@ pub(super) fn parse_polar_slice_stmt(
     };
     let (a, b) = split_range_op(rng)
         .ok_or_else(|| DslError::new(line, 1, format!("invalid range `{rng}` in `polar_slice`")))?;
-    let fill = attrs.into_fill(ColorRole::Accent, 0.35);
+    let fill = attrs.to_fill(ColorRole::Accent, 0.35);
     let stroke = Some(StrokeStyle {
         color: attrs
             .border
@@ -1448,7 +1448,7 @@ pub(super) fn parse_pmf_stmt(rest: &str, line: usize) -> Result<SceneNode, DslEr
     let id = id_part.trim();
     let points = parse_point2d_list(rhs, line)?;
     let dot_radius_px = attrs.dot_radius.unwrap_or(4.0);
-    let style = attrs.into_stroke(ColorRole::PrimaryCurve);
+    let style = attrs.to_stroke(ColorRole::PrimaryCurve);
     Ok(make_node(
         id,
         NodeKind::StemPlot {
@@ -1469,7 +1469,7 @@ pub(super) fn parse_cdf_stmt(rest: &str, line: usize) -> Result<SceneNode, DslEr
     let (list_s, domain) = split_on_domain(rhs, line)?;
     let points = parse_point2d_list(list_s, line)?;
     let show_jumps = attrs.show_jumps.unwrap_or(true);
-    let style = attrs.into_stroke(ColorRole::SecondaryCurve);
+    let style = attrs.to_stroke(ColorRole::SecondaryCurve);
     Ok(make_node(
         id,
         NodeKind::StepPlot {
@@ -1521,7 +1521,7 @@ pub(super) fn parse_vector2d_stmt(rest: &str, line: usize) -> Result<SceneNode, 
         )
     };
     let arrow_size_px = attrs.arrow.unwrap_or(7.5);
-    let style = attrs.into_stroke(ColorRole::Accent);
+    let style = attrs.to_stroke(ColorRole::Accent);
     Ok(make_node(
         id,
         NodeKind::Segment {

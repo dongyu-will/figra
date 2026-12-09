@@ -219,18 +219,17 @@ pub(crate) fn audit_render(
                     });
                 }
             }
-            Some(EvaluatedNode::Polygon(pts)) => {
+            Some(EvaluatedNode::Polygon(pts))
                 if matches!(&node.kind, NodeKind::Polygon { fill: Some(_), .. })
-                    && (pts.len() < 3 || polygon_area(pts) < 1e-9)
-                {
-                    issues.push(QualityIssue {
-                        code: "Q_DEGENERATE_AREA".to_owned(),
-                        severity: QualitySeverity::Error,
-                        node_id: Some(node.id.0.clone()),
-                        message: format!("filled polygon `{}` is degenerate", node.id.0),
-                        suggestion: Some("verify polygon vertex coordinates".to_owned()),
-                    });
-                }
+                    && (pts.len() < 3 || polygon_area(pts) < 1e-9) =>
+            {
+                issues.push(QualityIssue {
+                    code: "Q_DEGENERATE_AREA".to_owned(),
+                    severity: QualitySeverity::Error,
+                    node_id: Some(node.id.0.clone()),
+                    message: format!("filled polygon `{}` is degenerate", node.id.0),
+                    suggestion: Some("verify polygon vertex coordinates".to_owned()),
+                });
             }
             _ => {}
         }

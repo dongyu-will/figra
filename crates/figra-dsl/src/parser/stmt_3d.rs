@@ -145,8 +145,8 @@ pub(super) fn parse_segment3d_stmt(rest: &str, line: usize) -> Result<SceneNode,
     } else {
         return Err(DslError::new(line, 1, "expected `--` or `->` in segment3d"));
     };
-    let style = attrs.into_stroke(ColorRole::PrimaryCurve);
-    let hidden_style = attrs.into_hidden_stroke();
+    let style = attrs.to_stroke(ColorRole::PrimaryCurve);
+    let hidden_style = attrs.to_hidden_stroke();
     let arrow_size_px = attrs.arrow.unwrap_or(7.5);
     Ok(make_node(
         id,
@@ -176,8 +176,8 @@ pub(super) fn parse_polygon3d_stmt(rest: &str, line: usize) -> Result<SceneNode,
         .map(|s| NodeId(s.to_owned()))
         .collect();
     let fill = attrs.optional_fill();
-    let stroke = Some(attrs.into_stroke(ColorRole::Accent));
-    let hidden_stroke = attrs.into_hidden_stroke();
+    let stroke = Some(attrs.to_stroke(ColorRole::Accent));
+    let hidden_stroke = attrs.to_hidden_stroke();
     let occludes = attrs.occludes.unwrap_or(true);
     Ok(make_node(
         id,
@@ -303,8 +303,8 @@ pub(super) fn parse_solid3d_stmt(rest: &str, line: usize) -> Result<SceneNode, D
     };
 
     let fill = attrs.optional_fill();
-    let stroke = attrs.into_stroke(ColorRole::PrimaryCurve);
-    let hidden_style = attrs.into_hidden_stroke();
+    let stroke = attrs.to_stroke(ColorRole::PrimaryCurve);
+    let hidden_style = attrs.to_hidden_stroke();
     let occludes = attrs.occludes.unwrap_or(true);
     Ok(make_node(
         id,
@@ -409,7 +409,7 @@ pub(super) fn parse_surface3d_stmt(rest: &str, line: usize) -> Result<SceneNode,
     let fill = if attrs.fill_opacity == Some(0.0) {
         None
     } else {
-        Some(attrs.into_fill(ColorRole::PrimaryCurve, 0.16))
+        Some(attrs.to_fill(ColorRole::PrimaryCurve, 0.16))
     };
 
     Ok(make_node(
@@ -477,7 +477,7 @@ pub(super) fn parse_revolve3d_stmt(rest: &str, line: usize) -> Result<SceneNode,
     let fill = if attrs.fill_opacity == Some(0.0) {
         None
     } else {
-        Some(attrs.into_fill(ColorRole::PrimaryCurve, 0.18))
+        Some(attrs.to_fill(ColorRole::PrimaryCurve, 0.18))
     };
 
     Ok(make_node(
@@ -526,8 +526,8 @@ pub(super) fn parse_curve3d_stmt(rest: &str, line: usize) -> Result<SceneNode, D
     let steps = attrs.res.unwrap_or(80);
     let arrow_end = attrs.arrow.is_some();
     let arrow_size_px = attrs.arrow.unwrap_or(7.5);
-    let style = attrs.into_stroke(ColorRole::PrimaryCurve);
-    let hidden_style = attrs.into_hidden_stroke();
+    let style = attrs.to_stroke(ColorRole::PrimaryCurve);
+    let hidden_style = attrs.to_hidden_stroke();
     Ok(make_node(
         id,
         NodeKind::Curve3d {
@@ -582,7 +582,7 @@ pub(super) fn parse_projection3d_stmt(rest: &str, line: usize) -> Result<SceneNo
     let fill = if attrs.fill_opacity == Some(0.0) {
         None
     } else {
-        Some(attrs.into_fill(ColorRole::ShadedFill, 0.22))
+        Some(attrs.to_fill(ColorRole::ShadedFill, 0.22))
     };
     let stroke = StrokeStyle {
         color: attrs
@@ -654,8 +654,8 @@ pub(super) fn parse_vector3d_stmt(rest: &str, line: usize) -> Result<SceneNode, 
         )
     };
     let arrow_size_px = attrs.arrow.unwrap_or(7.5);
-    let style = attrs.into_stroke(ColorRole::Accent);
-    let hidden_style = attrs.into_hidden_stroke();
+    let style = attrs.to_stroke(ColorRole::Accent);
+    let hidden_style = attrs.to_hidden_stroke();
     Ok(make_node(
         id,
         NodeKind::Segment3d {

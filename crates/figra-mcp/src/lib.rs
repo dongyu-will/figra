@@ -310,10 +310,7 @@ pub fn handle_jsonrpc_line(line: &str) -> Option<String> {
         ));
     };
 
-    let id = match obj.get("id") {
-        Some(v) => v.clone(),
-        None => return None, // JSON-RPC notification
-    };
+    let id = obj.get("id")?.clone(); // JSON-RPC notification
 
     if obj.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
         return Some(jsonrpc_err(

@@ -172,6 +172,8 @@ enum GridEdge {
     V(usize, usize),
 }
 
+type EdgePoint = (GridEdge, [f64; 2]);
+
 /// Samples closed polygon loops for the feasible region `eval_max(x, y) <= 0`
 /// over `x_range x y_range` using padded Marching Squares so contours close cleanly
 /// along the viewport boundary.
@@ -218,7 +220,7 @@ pub fn sample_inequality_regions(
         }
     }
 
-    let mut segments: Vec<((GridEdge, [f64; 2]), (GridEdge, [f64; 2]))> = Vec::new();
+    let mut segments: Vec<(EdgePoint, EdgePoint)> = Vec::new();
     let mut edge_to_segs: HashMap<GridEdge, [Option<usize>; 2]> = HashMap::new();
 
     for j in 0..gh {

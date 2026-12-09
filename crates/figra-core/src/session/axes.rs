@@ -1,6 +1,7 @@
 use super::*;
 
 impl SceneSession {
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn emit_axes(
         &self,
         axes: &AxesConfig,

@@ -24,10 +24,10 @@ fn main() -> ExitCode {
         let Ok(line) = line_res else {
             break;
         };
-        if let Some(resp) = handle_jsonrpc_line(&line) {
-            if writeln!(out, "{resp}").is_err() || out.flush().is_err() {
-                break;
-            }
+        if let Some(resp) = handle_jsonrpc_line(&line)
+            && (writeln!(out, "{resp}").is_err() || out.flush().is_err())
+        {
+            break;
         }
     }
 

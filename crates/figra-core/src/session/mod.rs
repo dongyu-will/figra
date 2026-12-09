@@ -707,6 +707,7 @@ impl SceneSession {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn queue_node_label(
         &self,
         id: &NodeId,

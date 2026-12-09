@@ -1169,7 +1169,7 @@ pub(super) fn compute_scan_segments(
                     }
                 }
                 ys.sort_by(|a, b| a.total_cmp(b));
-                for pair in ys.chunks_exact(2) {
+                for pair in ys.as_chunks::<2>().0 {
                     if pair[1] - pair[0] > 1e-7 {
                         out.push((WorldPoint::new(at, pair[0]), WorldPoint::new(at, pair[1])));
                     }
@@ -1186,7 +1186,7 @@ pub(super) fn compute_scan_segments(
                     }
                 }
                 xs.sort_by(|a, b| a.total_cmp(b));
-                for pair in xs.chunks_exact(2) {
+                for pair in xs.as_chunks::<2>().0 {
                     if pair[1] - pair[0] > 1e-7 {
                         out.push((WorldPoint::new(pair[0], at), WorldPoint::new(pair[1], at)));
                     }
@@ -1215,7 +1215,7 @@ pub(super) fn compute_scan_segments(
                 if rs.len() % 2 == 1 {
                     rs.insert(0, 0.0);
                 }
-                for pair in rs.chunks_exact(2) {
+                for pair in rs.as_chunks::<2>().0 {
                     if pair[1] - pair[0] > 1e-7 {
                         out.push((
                             WorldPoint::new(pair[0] * dx, pair[0] * dy),

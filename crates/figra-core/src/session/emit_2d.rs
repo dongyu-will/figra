@@ -1132,108 +1132,105 @@ impl SceneSession {
                     show_jumps, style, ..
                 },
                 EvaluatedNode::StepPlot { points, domain },
-            ) => {
-                if domain[1] > domain[0] + 1e-9 && !points.is_empty() {
-                    let mut cmds = Vec::new();
-                    let mut jump_cmds = Vec::new();
-                    let mut prev_y = 0.0_f64;
-                    let mut prev_x = domain[0];
-                    let mut in_domain_anchor: Option<WorldPoint> = None;
+            ) if domain[1] > domain[0] + 1e-9 && !points.is_empty() => {
+                let mut cmds = Vec::new();
+                let mut jump_cmds = Vec::new();
+                let mut prev_y = 0.0_f64;
+                let mut prev_x = domain[0];
+                let mut in_domain_anchor: Option<WorldPoint> = None;
 
-                    for wp in &points {
-                        if wp.x < domain[0] - 1e-9 {
-                            prev_y = wp.y;
-                            continue;
-                        }
-                        if wp.x > domain[1] + 1e-9 {
-                            break;
-                        }
-                        if wp.x > prev_x + 1e-9 {
-                            let s0 = tf.world_to_screen(WorldPoint::new(prev_x, prev_y));
-                            let s1 = tf.world_to_screen(WorldPoint::new(wp.x, prev_y));
-                            obstacles.add_polyline(&[s0, s1]);
-                            cmds.push(PathCommand::MoveTo { x: s0.x, y: s0.y });
-                            cmds.push(PathCommand::LineTo { x: s1.x, y: s1.y });
-                        }
-                        if (wp.y - prev_y).abs() > 1e-9 {
-                            let s_open = tf.world_to_screen(WorldPoint::new(wp.x, prev_y));
-                            let s_closed = tf.world_to_screen(*wp);
-                            if *show_jumps {
-                                jump_cmds.push(PathCommand::MoveTo {
-                                    x: s_open.x,
-                                    y: s_open.y,
-                                });
-                                jump_cmds.push(PathCommand::LineTo {
-                                    x: s_closed.x,
-                                    y: s_closed.y,
-                                });
-                            }
-                            items.push(DisplayItem::PointMarker {
-                                source: Some(node.id.clone()),
-                                center: s_open,
-                                radius_px: 3.0,
-                                shape: PointMarker::Hollow,
-                                fill: ColorSpec::Role(ColorRole::CanvasBg),
-                                stroke: Some(StrokePaint::from(style)),
-                            });
-                            items.push(DisplayItem::PointMarker {
-                                source: Some(node.id.clone()),
-                                center: s_closed,
-                                radius_px: 3.2,
-                                shape: PointMarker::Solid,
-                                fill: style.color.clone(),
-                                stroke: None,
-                            });
-                        }
-                        if in_domain_anchor.is_none() {
-                            in_domain_anchor = Some(*wp);
-                        }
-                        prev_x = wp.x;
+                for wp in &points {
+                    if wp.x < domain[0] - 1e-9 {
                         prev_y = wp.y;
+                        continue;
                     }
-                    if domain[1] > prev_x + 1e-9 {
+                    if wp.x > domain[1] + 1e-9 {
+                        break;
+                    }
+                    if wp.x > prev_x + 1e-9 {
                         let s0 = tf.world_to_screen(WorldPoint::new(prev_x, prev_y));
-                        let s1 = tf.world_to_screen(WorldPoint::new(domain[1], prev_y));
+                        let s1 = tf.world_to_screen(WorldPoint::new(wp.x, prev_y));
                         obstacles.add_polyline(&[s0, s1]);
                         cmds.push(PathCommand::MoveTo { x: s0.x, y: s0.y });
                         cmds.push(PathCommand::LineTo { x: s1.x, y: s1.y });
                     }
-                    if !jump_cmds.is_empty() {
-                        items.push(DisplayItem::Path {
+                    if (wp.y - prev_y).abs() > 1e-9 {
+                        let s_open = tf.world_to_screen(WorldPoint::new(wp.x, prev_y));
+                        let s_closed = tf.world_to_screen(*wp);
+                        if *show_jumps {
+                            jump_cmds.push(PathCommand::MoveTo {
+                                x: s_open.x,
+                                y: s_open.y,
+                            });
+                            jump_cmds.push(PathCommand::LineTo {
+                                x: s_closed.x,
+                                y: s_closed.y,
+                            });
+                        }
+                        items.push(DisplayItem::PointMarker {
                             source: Some(node.id.clone()),
-                            commands: jump_cmds,
-                            stroke: StrokePaint {
-                                color: style.color.clone(),
-                                width: (style.width * 0.7).max(1.0),
-                                dash: DashPattern::Dotted,
-                                opacity: 0.55,
-                            },
-                            clipped: true,
+                            center: s_open,
+                            radius_px: 3.0,
+                            shape: PointMarker::Hollow,
+                            fill: ColorSpec::Role(ColorRole::CanvasBg),
+                            stroke: Some(StrokePaint::from(style)),
                         });
-                    }
-                    if !cmds.is_empty() {
-                        items.push(DisplayItem::Path {
+                        items.push(DisplayItem::PointMarker {
                             source: Some(node.id.clone()),
-                            commands: cmds,
-                            stroke: StrokePaint::from(style),
-                            clipped: true,
+                            center: s_closed,
+                            radius_px: 3.2,
+                            shape: PointMarker::Solid,
+                            fill: style.color.clone(),
+                            stroke: None,
                         });
                     }
-                    if let Some(lbl) = &node.label {
-                        let mid_wp = in_domain_anchor.unwrap_or_else(|| {
-                            WorldPoint::new(0.5 * (domain[0] + domain[1]), prev_y)
-                        });
-                        let sp = tf.world_to_screen(mid_wp);
-                        self.queue_node_label(
-                            &node.id,
-                            lbl,
-                            sp,
-                            LabelPriority::CurveOrRegion,
-                            false,
-                            measurer,
-                            pending_labels,
-                        )?;
+                    if in_domain_anchor.is_none() {
+                        in_domain_anchor = Some(*wp);
                     }
+                    prev_x = wp.x;
+                    prev_y = wp.y;
+                }
+                if domain[1] > prev_x + 1e-9 {
+                    let s0 = tf.world_to_screen(WorldPoint::new(prev_x, prev_y));
+                    let s1 = tf.world_to_screen(WorldPoint::new(domain[1], prev_y));
+                    obstacles.add_polyline(&[s0, s1]);
+                    cmds.push(PathCommand::MoveTo { x: s0.x, y: s0.y });
+                    cmds.push(PathCommand::LineTo { x: s1.x, y: s1.y });
+                }
+                if !jump_cmds.is_empty() {
+                    items.push(DisplayItem::Path {
+                        source: Some(node.id.clone()),
+                        commands: jump_cmds,
+                        stroke: StrokePaint {
+                            color: style.color.clone(),
+                            width: (style.width * 0.7).max(1.0),
+                            dash: DashPattern::Dotted,
+                            opacity: 0.55,
+                        },
+                        clipped: true,
+                    });
+                }
+                if !cmds.is_empty() {
+                    items.push(DisplayItem::Path {
+                        source: Some(node.id.clone()),
+                        commands: cmds,
+                        stroke: StrokePaint::from(style),
+                        clipped: true,
+                    });
+                }
+                if let Some(lbl) = &node.label {
+                    let mid_wp = in_domain_anchor
+                        .unwrap_or_else(|| WorldPoint::new(0.5 * (domain[0] + domain[1]), prev_y));
+                    let sp = tf.world_to_screen(mid_wp);
+                    self.queue_node_label(
+                        &node.id,
+                        lbl,
+                        sp,
+                        LabelPriority::CurveOrRegion,
+                        false,
+                        measurer,
+                        pending_labels,
+                    )?;
                 }
             }
             _ => {}

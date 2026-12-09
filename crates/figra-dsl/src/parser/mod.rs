@@ -421,7 +421,7 @@ fn make_node(id: &str, kind: NodeKind, attrs: ParsedAttrs) -> SceneNode {
         visible: true,
         interactive: attrs.interactive,
         z_index: attrs.z_index,
-        label: attrs.into_node_label(),
+        label: attrs.to_node_label(),
         kind,
     }
 }

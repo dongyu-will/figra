@@ -187,7 +187,7 @@ fn refine_fn_segment(
     }
 
     // Check screen-space perpendicular flatness of midpoint `(xm, ym)` to `(x0, y0)-(x1, y1)`
-    let err_px = point_segment_dist_px(x0, y0, x1, y1, xm, ym, cfg.scale_x, cfg.scale_y);
+    let err_px = point_segment_dist_px((x0, y0), (x1, y1), (xm, ym), (cfg.scale_x, cfg.scale_y));
     let needs_subdivide = opposite_far
         || dy_px > 48.0
         || err_px > cfg.flatness_px
@@ -322,8 +322,7 @@ fn refine_param_segment(
         return;
     }
 
-    let err_px =
-        point_segment_dist_px(p0.0, p0.1, p1.0, p1.1, pm.0, pm.1, cfg.scale_x, cfg.scale_y);
+    let err_px = point_segment_dist_px(p0, p1, pm, (cfg.scale_x, cfg.scale_y));
     if err_px > cfg.flatness_px || seg_px > 40.0 {
         refine_param_segment(f, t0, p0, tm, pm, cfg, depth + 1, polylines, current);
         refine_param_segment(f, tm, pm, t1, p1, cfg, depth + 1, polylines, current);
@@ -349,20 +348,11 @@ pub fn sample_polar(
     )
 }
 
-fn point_segment_dist_px(
-    x0: f64,
-    y0: f64,
-    x1: f64,
-    y1: f64,
-    xm: f64,
-    ym: f64,
-    sx: f64,
-    sy: f64,
-) -> f64 {
-    let ax = (x1 - x0) * sx;
-    let ay = (y1 - y0) * sy;
-    let bx = (xm - x0) * sx;
-    let by = (ym - y0) * sy;
+fn point_segment_dist_px(p0: (f64, f64), p1: (f64, f64), pm: (f64, f64), scale: (f64, f64)) -> f64 {
+    let ax = (p1.0 - p0.0) * scale.0;
+    let ay = (p1.1 - p0.1) * scale.1;
+    let bx = (pm.0 - p0.0) * scale.0;
+    let by = (pm.1 - p0.1) * scale.1;
     let len2 = ax * ax + ay * ay;
     if len2 < 1e-12 {
         return (bx * bx + by * by).sqrt();

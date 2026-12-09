@@ -109,7 +109,7 @@ pub(super) struct ParsedAttrs {
 }
 
 impl ParsedAttrs {
-    pub(super) fn into_stroke(&self, default_color: ColorRole) -> StrokeStyle {
+    pub(super) fn to_stroke(&self, default_color: ColorRole) -> StrokeStyle {
         StrokeStyle {
             color: self.color.clone().unwrap_or(ColorSpec::Role(default_color)),
             width: self.width.unwrap_or(2.0),
@@ -118,7 +118,7 @@ impl ParsedAttrs {
         }
     }
 
-    pub(super) fn into_fill(&self, default_color: ColorRole, default_opacity: f64) -> FillStyle {
+    pub(super) fn to_fill(&self, default_color: ColorRole, default_opacity: f64) -> FillStyle {
         FillStyle {
             color: self
                 .fill_color
@@ -133,13 +133,13 @@ impl ParsedAttrs {
 
     pub(super) fn optional_fill(&self) -> Option<FillStyle> {
         if self.fill_color.is_some() || self.fill_opacity.is_some() || self.fill_pattern.is_some() {
-            Some(self.into_fill(ColorRole::ShadedFill, 0.25))
+            Some(self.to_fill(ColorRole::ShadedFill, 0.25))
         } else {
             None
         }
     }
 
-    pub(super) fn into_hidden_stroke(&self) -> Option<StrokeStyle> {
+    pub(super) fn to_hidden_stroke(&self) -> Option<StrokeStyle> {
         if self.hidden_dash.is_none() && self.hidden_color.is_none() {
             return None;
         }
@@ -154,7 +154,7 @@ impl ParsedAttrs {
         })
     }
 
-    pub(super) fn into_node_label(&self) -> Option<NodeLabel> {
+    pub(super) fn to_node_label(&self) -> Option<NodeLabel> {
         self.label.as_ref().map(|latex| NodeLabel {
             latex: latex.clone(),
             font_size: self.font_size,
