@@ -1,4 +1,15 @@
 export type ThemeMode = 'light' | 'dark';
+export type ThemePreference = ThemeMode | 'auto';
+export type SvgLabelMode = 'foreignObject' | 'text';
+
+export interface ExportSvgOptions {
+  labelMode?: SvgLabelMode;
+  title?: string;
+}
+
+export interface ExportPngOptions {
+  scale?: number;
+}
 
 export type ColorRole =
   | 'canvas_bg'

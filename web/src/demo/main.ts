@@ -245,6 +245,7 @@ async function bootstrap(): Promise<void> {
       diagramEl.theme = currentTheme;
       diagramEl.width = currentWidth;
       diagramEl.interactive = Boolean(fig.interactive);
+      diagramEl.lightbox = true;
       diagramEl.scene = fig.scene;
 
       let pendingScene: SceneJson = fig.scene;

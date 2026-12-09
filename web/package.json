@@ -1,16 +1,59 @@
 {
-  "name": "figra-web",
+  "name": "figra",
   "version": "0.1.0",
-  "private": true,
+  "license": "MIT OR Apache-2.0",
+  "description": "AI-native declarative math diagram language and pure Rust/WASM engine",
   "type": "module",
+  "engines": {
+    "node": "^20.19.0 || >=22.12.0"
+  },
+  "sideEffects": false,
+  "files": [
+    "dist",
+    "wasm"
+  ],
+  "main": "./dist/index.js",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./markdown": {
+      "types": "./dist/markdown.d.ts",
+      "import": "./dist/markdown.js"
+    },
+    "./solid": {
+      "types": "./dist/solid.d.ts",
+      "import": "./dist/solid.js"
+    },
+    "./wasm": {
+      "types": "./dist/wasm.d.ts",
+      "import": "./dist/wasm.js"
+    },
+    "./wasm/figra_wasm_slim.wasm": "./wasm/figra_wasm_slim.wasm",
+    "./wasm/figra_wasm.wasm": "./wasm/figra_wasm.wasm"
+  },
+  "peerDependencies": {
+    "solid-js": ">=1.8.0 || >=2.0.0-alpha.0"
+  },
+  "peerDependenciesMeta": {
+    "solid-js": {
+      "optional": true
+    }
+  },
   "scripts": {
-    "build:wasm": "cargo build --profile wasm-release --target wasm32-unknown-unknown -p figra-wasm && mkdir -p public && cp ../target/wasm32-unknown-unknown/wasm-release/figra_wasm.wasm public/figra_wasm.wasm && (command -v wasm-opt >/dev/null 2>&1 && wasm-opt -Oz --enable-bulk-memory --enable-nontrapping-float-to-int --enable-sign-ext --enable-mutable-globals public/figra_wasm.wasm -o public/figra_wasm.wasm || true)",
-    "build:wasm:slim": "cargo build --profile wasm-release --target wasm32-unknown-unknown -p figra-wasm --no-default-features --features dsl && mkdir -p public && cp ../target/wasm32-unknown-unknown/wasm-release/figra_wasm.wasm public/figra_wasm_slim.wasm && (command -v wasm-opt >/dev/null 2>&1 && wasm-opt -Oz --enable-bulk-memory --enable-nontrapping-float-to-int --enable-sign-ext --enable-mutable-globals public/figra_wasm_slim.wasm -o public/figra_wasm_slim.wasm || true)",
+    "build:wasm": "cargo build --profile wasm-release --target wasm32-unknown-unknown -p figra-wasm && mkdir -p public wasm && cp ../target/wasm32-unknown-unknown/wasm-release/figra_wasm.wasm public/figra_wasm.wasm && (command -v wasm-opt >/dev/null 2>&1 && wasm-opt -Oz --enable-bulk-memory --enable-nontrapping-float-to-int --enable-sign-ext --enable-mutable-globals public/figra_wasm.wasm -o public/figra_wasm.wasm || true) && cp public/figra_wasm.wasm wasm/figra_wasm.wasm",
+    "build:wasm:slim": "cargo build --profile wasm-release --target wasm32-unknown-unknown -p figra-wasm --no-default-features --features dsl && mkdir -p public wasm && cp ../target/wasm32-unknown-unknown/wasm-release/figra_wasm.wasm public/figra_wasm_slim.wasm && (command -v wasm-opt >/dev/null 2>&1 && wasm-opt -Oz --enable-bulk-memory --enable-nontrapping-float-to-int --enable-sign-ext --enable-mutable-globals public/figra_wasm_slim.wasm -o public/figra_wasm_slim.wasm || true) && cp public/figra_wasm_slim.wasm wasm/figra_wasm_slim.wasm",
     "dev": "vite",
     "typecheck": "tsc --noEmit",
     "audit:unused": "knip",
-    "build": "pnpm build:wasm && vite build",
-    "check": "pnpm typecheck && pnpm audit:unused && pnpm build"
+    "build:lib": "vite build -c vite.lib.config.ts && tsc -p tsconfig.lib.json",
+    "build:demo": "vite build --outDir dist-demo",
+    "build": "pnpm build:wasm && pnpm build:wasm:slim && pnpm build:lib && pnpm build:demo",
+    "test": "node --test tests/*.test.mjs",
+    "check": "pnpm typecheck && pnpm audit:unused && pnpm build && pnpm test"
   },
   "dependencies": {
     "katex": "^0.16.21"

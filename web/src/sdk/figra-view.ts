@@ -1,11 +1,15 @@
 import katex from 'katex';
-import { screenToWorld } from './interaction';
-import type { KatexMeasurer } from './katex-measurer';
-import { resolveColor } from './palette';
+import { displayListToSvg, exportViewToPngBlob } from './export.js';
+import { screenToWorld } from './interaction.js';
+import type { KatexMeasurer } from './katex-measurer.js';
+import { resolveColor } from './palette.js';
+import { ensureFigraBaseStyles } from './styles.js';
 import type {
   DashPattern,
   DisplayItem,
   DisplayList,
+  ExportPngOptions,
+  ExportSvgOptions,
   HitResult,
   LabelRequest,
   ParamDef,
@@ -13,8 +17,8 @@ import type {
   SceneJson,
   ThemeMode,
   ViewportConfig,
-} from './types';
-import type { FigraSession, FigraWasm } from './wasm';
+} from './types.js';
+import type { FigraSession, FigraWasm } from './wasm.js';
 
 export interface FigraViewOptions {
   wasm: FigraWasm;
@@ -25,6 +29,7 @@ export interface FigraViewOptions {
   interactive?: boolean;
   labelDraggable?: boolean;
   panZoomEnabled?: boolean;
+  scrollGuard?: boolean;
 }
 
 function labelKey(latex: string, fontSize: number): string {
@@ -32,9 +37,10 @@ function labelKey(latex: string, fontSize: number): string {
 }
 
 export class FigraView {
-  readonly root: HTMLDivElement;
+  private readonly root: HTMLDivElement;
   private readonly canvas: HTMLCanvasElement;
   private readonly overlay: HTMLDivElement;
+  private readonly hud: HTMLDivElement;
   private readonly wasm: FigraWasm;
   private readonly measurer: KatexMeasurer;
   private scene: SceneJson | null = null;
@@ -48,6 +54,8 @@ export class FigraView {
   private _interactive: boolean;
   private _labelDraggable: boolean;
   private _panZoomEnabled: boolean;
+  private _scrollGuard: boolean;
+  private hudTimer = 0;
   private selectedNodeId: string | null = null;
   private labelMeta = new WeakMap<
     HTMLDivElement,
@@ -99,6 +107,7 @@ export class FigraView {
   private queuedMove: { sx: number; sy: number } | null = null;
 
   constructor(container: HTMLElement, options: FigraViewOptions) {
+    ensureFigraBaseStyles();
     this.wasm = options.wasm;
     this.measurer = options.measurer;
     this.theme = options.theme ?? 'light';
@@ -107,19 +116,22 @@ export class FigraView {
     this._interactive = options.interactive ?? false;
     this._labelDraggable = options.labelDraggable ?? false;
     this._panZoomEnabled = options.panZoomEnabled ?? true;
+    this._scrollGuard = options.scrollGuard ?? false;
 
     this.root = document.createElement('div');
     this.root.className = 'figra-view';
+    this.root.dataset.figraTheme = this.theme;
     this.root.style.position = 'relative';
     this.root.style.display = 'inline-block';
     this.root.style.overflow = 'hidden';
     this.root.style.userSelect = 'none';
+    if (this._interactive) {
+      this.root.tabIndex = 0;
+    }
 
     this.canvas = document.createElement('canvas');
     this.canvas.style.display = 'block';
-    if (this._interactive) {
-      this.canvas.style.touchAction = 'none';
-    }
+    this.syncTouchAction();
 
     this.overlay = document.createElement('div');
     this.overlay.className = 'figra-labels';
@@ -128,22 +140,49 @@ export class FigraView {
     this.overlay.style.pointerEvents = 'none';
     this.overlay.style.overflow = 'hidden';
 
+    this.hud = document.createElement('div');
+    this.hud.className = 'figra-hud';
+
     this.root.appendChild(this.canvas);
     this.root.appendChild(this.overlay);
+    this.root.appendChild(this.hud);
     container.appendChild(this.root);
 
+    this.root.addEventListener('focus', () => this.syncTouchAction());
+    this.root.addEventListener('blur', () => this.syncTouchAction());
+
     this.bindPointerEvents();
+  }
+
+  private isViewFocused(): boolean {
+    return (
+      typeof document !== 'undefined' &&
+      (document.activeElement === this.root || this.root.contains(document.activeElement))
+    );
+  }
+
+  private syncTouchAction(): void {
+    if (!this._interactive) {
+      this.canvas.style.touchAction = 'auto';
+    } else if (this._scrollGuard && !this.isViewFocused()) {
+      this.canvas.style.touchAction = 'pan-y';
+    } else {
+      this.canvas.style.touchAction = 'none';
+    }
   }
 
   setInteractive(interactive: boolean): void {
     if (this._interactive === interactive) return;
     this._interactive = interactive;
-    this.canvas.style.touchAction = interactive ? 'none' : 'auto';
-    if (!interactive) {
+    if (interactive) {
+      this.root.tabIndex = 0;
+    } else {
+      this.root.removeAttribute('tabindex');
       this.hoveredNodeId = null;
       this.dragState = null;
       this.canvas.style.cursor = 'default';
     }
+    this.syncTouchAction();
     if (this.lastDisplayList) {
       this.paintDisplayList(this.lastDisplayList);
     }
@@ -159,6 +198,24 @@ export class FigraView {
 
   setPanZoomEnabled(enabled: boolean): void {
     this._panZoomEnabled = enabled;
+  }
+
+  setScrollGuard(enabled: boolean): void {
+    if (this._scrollGuard === enabled) return;
+    this._scrollGuard = enabled;
+    this.syncTouchAction();
+  }
+
+  private showHud(message: string, durationMs = 1400): void {
+    this.hud.textContent = message;
+    this.hud.dataset.visible = 'true';
+    if (this.hudTimer !== 0) {
+      window.clearTimeout(this.hudTimer);
+    }
+    this.hudTimer = window.setTimeout(() => {
+      this.hudTimer = 0;
+      delete this.hud.dataset.visible;
+    }, durationMs);
   }
 
   setSelectedNode(nodeId: string | null): void {
@@ -222,6 +279,7 @@ export class FigraView {
     this.canvas.addEventListener('pointerdown', (e) => {
       if (!this._interactive || !this.session || !this.lastDisplayList) return;
       if (e.button !== 0) return;
+      this.root.focus({ preventScroll: true });
       this.dragMoved = false;
       const { sx, sy } = localCoords(e);
       const hit = this.session.hitTest(sx, sy, 14);
@@ -370,6 +428,15 @@ export class FigraView {
       (e) => {
         if (!this._interactive || !this.session || !this.lastDisplayList || !this.scene) return;
         if (!this.camera3dState && !this._panZoomEnabled) return;
+        if (this._scrollGuard) {
+          const focused =
+            typeof document !== 'undefined' &&
+            (document.activeElement === this.root || this.root.contains(document.activeElement));
+          if (!e.ctrlKey && !e.metaKey && !focused) {
+            this.showHud('Ctrl/⌘ + 滚轮缩放，或点击画布后缩放');
+            return;
+          }
+        }
         e.preventDefault();
         if (this.camera3dState) {
           const factor = e.deltaY > 0 ? 1 / 1.08 : 1.08;
@@ -731,6 +798,7 @@ export class FigraView {
   }
 
   setTheme(theme: ThemeMode): DisplayList | null {
+    this.root.dataset.figraTheme = theme;
     if (this.theme === theme && this.session) {
       return null;
     }
@@ -790,7 +858,36 @@ export class FigraView {
     return dl;
   }
 
+  refreshMetrics(): DisplayList | null {
+    if (!this.session || !this.scene) return null;
+    this.sentMetricKeys.clear();
+    const vp = this.computeEffectiveViewport() ?? this.scene.viewport;
+    const labels = this.session.setViewport(vp);
+    this.uploadMissingMetrics(labels);
+    const dl = this.session.render();
+    this.paintDisplayList(dl);
+    return dl;
+  }
+
+  exportSvg(options?: ExportSvgOptions): string {
+    if (!this.lastDisplayList) {
+      throw new Error('FigraView: no rendered diagram to export');
+    }
+    return displayListToSvg(this.lastDisplayList, options);
+  }
+
+  exportPng(options?: ExportPngOptions): Promise<Blob> {
+    if (!this.lastDisplayList) {
+      throw new Error('FigraView: no rendered diagram to export');
+    }
+    return exportViewToPngBlob(this.canvas, this.lastDisplayList, options);
+  }
+
   dispose(): void {
+    if (this.hudTimer !== 0) {
+      window.clearTimeout(this.hudTimer);
+      this.hudTimer = 0;
+    }
     if (this.rafPending !== 0) {
       window.cancelAnimationFrame(this.rafPending);
       this.rafPending = 0;

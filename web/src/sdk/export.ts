@@ -1,0 +1,413 @@
+import katex from 'katex';
+import { resolveColor } from './palette.js';
+import type {
+  DashPattern,
+  DisplayItem,
+  DisplayList,
+  ExportPngOptions,
+  ExportSvgOptions,
+  FillPattern,
+  PathCommand,
+} from './types.js';
+
+function escapeXml(text: string): string {
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function fmtNum(n: number): string {
+  if (!Number.isFinite(n)) return '0';
+  const rounded = Math.round(n * 1000) / 1000;
+  return Object.is(rounded, -0) ? '0' : String(rounded);
+}
+
+function commandsToSvgPath(commands: PathCommand[]): string {
+  const parts: string[] = [];
+  for (const cmd of commands) {
+    switch (cmd.op) {
+      case 'move_to':
+        parts.push(`M ${fmtNum(cmd.x)} ${fmtNum(cmd.y)}`);
+        break;
+      case 'line_to':
+        parts.push(`L ${fmtNum(cmd.x)} ${fmtNum(cmd.y)}`);
+        break;
+      case 'quad_to':
+        parts.push(`Q ${fmtNum(cmd.cx)} ${fmtNum(cmd.cy)} ${fmtNum(cmd.x)} ${fmtNum(cmd.y)}`);
+        break;
+      case 'cubic_to':
+        parts.push(
+          `C ${fmtNum(cmd.c1x)} ${fmtNum(cmd.c1y)} ${fmtNum(cmd.c2x)} ${fmtNum(cmd.c2y)} ${fmtNum(cmd.x)} ${fmtNum(cmd.y)}`,
+        );
+        break;
+      case 'close':
+        parts.push('Z');
+        break;
+    }
+  }
+  return parts.join(' ');
+}
+
+function dashArrayAttr(dash: DashPattern): string {
+  if (dash === 'solid') return '';
+  if (dash === 'dashed') return ' stroke-dasharray="6 4"';
+  if (dash === 'dotted') return ' stroke-dasharray="2 3.5"';
+  if (typeof dash === 'object' && 'custom' in dash && dash.custom.length > 0) {
+    return ` stroke-dasharray="${dash.custom.map(fmtNum).join(' ')}"`;
+  }
+  return '';
+}
+
+function latexToReadableUnicode(latex: string): string {
+  let s = latex.trim();
+  s = s.replace(/\\frac\s*\{([^{}]+)\}\s*\{([^{}]+)\}/g, '($1)/($2)');
+  s = s.replace(/\\sqrt\s*\{([^{}]+)\}/g, '√($1)');
+  s = s.replace(/\\vec\s*\{([^{}]+)\}/g, '$1⃗');
+  const replacements: [RegExp, string][] = [
+    [/\\alpha/g, 'α'],
+    [/\\beta/g, 'β'],
+    [/\\gamma/g, 'γ'],
+    [/\\delta/g, 'δ'],
+    [/\\epsilon|\\varepsilon/g, 'ε'],
+    [/\\theta|\\vartheta/g, 'θ'],
+    [/\\lambda/g, 'λ'],
+    [/\\mu/g, 'μ'],
+    [/\\pi/g, 'π'],
+    [/\\sigma/g, 'σ'],
+    [/\\varphi|\\phi/g, 'φ'],
+    [/\\omega/g, 'ω'],
+    [/\\Delta/g, 'Δ'],
+    [/\\Gamma/g, 'Γ'],
+    [/\\Omega/g, 'Ω'],
+    [/\\infty/g, '∞'],
+    [/\\le/g, '≤'],
+    [/\\ge/g, '≥'],
+    [/\\neq/g, '≠'],
+    [/\\approx/g, '≈'],
+    [/\\times/g, '×'],
+    [/\\cdot/g, '·'],
+    [/\\pm/g, '±'],
+    [/\\to|\\rightarrow/g, '→'],
+    [/\\circ/g, '°'],
+    [/\\sin/g, 'sin'],
+    [/\\cos/g, 'cos'],
+    [/\\tan/g, 'tan'],
+    [/\\arcsin/g, 'arcsin'],
+    [/\\arccos/g, 'arccos'],
+    [/\\arctan/g, 'arctan'],
+    [/\\ln/g, 'ln'],
+    [/\\log/g, 'log'],
+    [/\\exp/g, 'exp'],
+    [/\\mathrm\s*\{([^{}]*)\}/g, '$1'],
+    [/\\text\s*\{([^{}]*)\}/g, '$1'],
+    [/\\left|\\right/g, ''],
+  ];
+  for (const [re, rep] of replacements) {
+    s = s.replace(re, rep);
+  }
+  s = s.replace(/\\([a-zA-Z]+)/g, '$1').replace(/[{}]/g, '');
+  return s.replace(/\s+/g, ' ').trim();
+}
+
+function buildPatternDef(
+  id: string,
+  pattern: Exclude<FillPattern, 'solid'>,
+  color: string,
+  opacity: number,
+): string {
+  if ('dots' in pattern) {
+    const sp = Math.max(pattern.dots.spacing_px, 2);
+    const r = Math.max(pattern.dots.radius_px, 0.5);
+    const c = fmtNum(sp / 2);
+    return (
+      `<pattern id="${id}" width="${fmtNum(sp)}" height="${fmtNum(sp)}" patternUnits="userSpaceOnUse">` +
+      `<circle cx="${c}" cy="${c}" r="${fmtNum(r)}" fill="${escapeXml(color)}" fill-opacity="${fmtNum(opacity)}" />` +
+      `</pattern>`
+    );
+  }
+
+  const spec = 'hatch' in pattern ? pattern.hatch : pattern.crosshatch;
+  const sp = Math.max(spec.spacing_px, 2);
+  const sw = Math.max(spec.stroke_width, 0.5);
+  const angle = -spec.angle_deg;
+  const cross =
+    'crosshatch' in pattern
+      ? `<line x1="0" y1="0" x2="0" y2="${fmtNum(sp)}" stroke="${escapeXml(color)}" stroke-width="${fmtNum(sw)}" stroke-opacity="${fmtNum(opacity)}" />`
+      : '';
+  return (
+    `<pattern id="${id}" width="${fmtNum(sp)}" height="${fmtNum(sp)}" patternUnits="userSpaceOnUse" patternTransform="rotate(${fmtNum(angle)})">` +
+    `<line x1="0" y1="0" x2="${fmtNum(sp)}" y2="0" stroke="${escapeXml(color)}" stroke-width="${fmtNum(sw)}" stroke-opacity="${fmtNum(opacity)}" />` +
+    cross +
+    `</pattern>`
+  );
+}
+
+function renderSvgLabel(
+  item: Extract<DisplayItem, { kind: 'math_label' }>,
+  dl: DisplayList,
+  labelMode: 'foreignObject' | 'text',
+): string {
+  const color = resolveColor(item.color, dl.theme);
+  if (labelMode === 'text') {
+    const txt = latexToReadableUnicode(item.latex);
+    return (
+      `<text x="${fmtNum(item.box_rect.x)}" y="${fmtNum(item.baseline_y)}" ` +
+      `fill="${escapeXml(color)}" font-size="${fmtNum(item.font_size)}" ` +
+      `font-family="KaTeX_Math, Times New Roman, serif">${escapeXml(txt)}</text>`
+    );
+  }
+
+  const padX = 4;
+  const padY = 4;
+  const w = Math.max(12, Math.ceil(item.box_rect.width + padX * 2));
+  const h = Math.max(12, Math.ceil(item.box_rect.height + padY * 2));
+  const mathHtml = katex.renderToString(item.latex, {
+    throwOnError: false,
+    displayMode: false,
+    output: 'mathml',
+  });
+  return (
+    `<foreignObject x="${fmtNum(item.box_rect.x)}" y="${fmtNum(item.box_rect.y)}" ` +
+    `width="${fmtNum(w)}" height="${fmtNum(h)}">` +
+    `<div xmlns="http://www.w3.org/1999/xhtml" style="display:inline-block;color:${escapeXml(color)};font-size:${fmtNum(item.font_size)}px;line-height:1;white-space:nowrap;font-family:KaTeX_Main,Times New Roman,serif;">` +
+    mathHtml +
+    `</div></foreignObject>`
+  );
+}
+
+export function displayListToSvg(dl: DisplayList, options?: ExportSvgOptions): string {
+  const labelMode = options?.labelMode ?? 'foreignObject';
+  const defs: string[] = [];
+  const clipId = 'figra-plot-clip';
+  if (dl.plot_clip_rect) {
+    const r = dl.plot_clip_rect;
+    defs.push(
+      `<clipPath id="${clipId}"><rect x="${fmtNum(r.x)}" y="${fmtNum(r.y)}" width="${fmtNum(r.width)}" height="${fmtNum(r.height)}" /></clipPath>`,
+    );
+  }
+
+  const patternIds = new Map<string, string>();
+  let patSeq = 0;
+
+  const body: string[] = [];
+  const bg = resolveColor(dl.background, dl.theme);
+  body.push(
+    `<rect x="0" y="0" width="${fmtNum(dl.width)}" height="${fmtNum(dl.height)}" fill="${escapeXml(bg)}" />`,
+  );
+
+  for (const item of dl.items) {
+    const clipAttr =
+      (item.kind === 'path' || item.kind === 'fill') && item.clipped && dl.plot_clip_rect
+        ? ` clip-path="url(#${clipId})"`
+        : '';
+
+    switch (item.kind) {
+      case 'fill': {
+        const d = commandsToSvgPath(item.commands);
+        if (!d) break;
+        const fillColor = resolveColor(item.fill.color, dl.theme);
+        const pat = item.fill.pattern;
+        if (!pat || pat === 'solid') {
+          body.push(
+            `<path d="${d}" fill="${escapeXml(fillColor)}" fill-opacity="${fmtNum(item.fill.opacity)}" fill-rule="evenodd"${clipAttr} />`,
+          );
+        } else {
+          if ((item.fill.background_opacity ?? 0) > 0) {
+            body.push(
+              `<path d="${d}" fill="${escapeXml(fillColor)}" fill-opacity="${fmtNum(item.fill.background_opacity!)}" fill-rule="evenodd"${clipAttr} />`,
+            );
+          }
+          const key = `${fillColor}|${fmtNum(item.fill.opacity)}|${JSON.stringify(pat)}`;
+          let patId = patternIds.get(key);
+          if (!patId) {
+            patSeq += 1;
+            patId = `figra-pat-${patSeq}`;
+            patternIds.set(key, patId);
+            defs.push(buildPatternDef(patId, pat, fillColor, item.fill.opacity));
+          }
+          body.push(`<path d="${d}" fill="url(#${patId})" fill-rule="evenodd"${clipAttr} />`);
+        }
+        break;
+      }
+      case 'path': {
+        const d = commandsToSvgPath(item.commands);
+        if (!d) break;
+        const color = resolveColor(item.stroke.color, dl.theme);
+        body.push(
+          `<path d="${d}" fill="none" stroke="${escapeXml(color)}" stroke-width="${fmtNum(item.stroke.width)}" stroke-opacity="${fmtNum(item.stroke.opacity)}" stroke-linecap="round" stroke-linejoin="round"${dashArrayAttr(item.stroke.dash)}${clipAttr} />`,
+        );
+        break;
+      }
+      case 'point_marker': {
+        if (item.shape === 'none') break;
+        const fill =
+          item.shape === 'solid'
+            ? resolveColor(item.fill, dl.theme)
+            : resolveColor(dl.background, dl.theme);
+        let strokeAttr = '';
+        if (item.stroke) {
+          const sColor = resolveColor(item.stroke.color, dl.theme);
+          strokeAttr = ` stroke="${escapeXml(sColor)}" stroke-width="${fmtNum(item.stroke.width)}" stroke-opacity="${fmtNum(item.stroke.opacity)}"`;
+        } else if (item.shape === 'hollow') {
+          strokeAttr = ` stroke="${escapeXml(resolveColor(item.fill, dl.theme))}" stroke-width="1.8"`;
+        }
+        body.push(
+          `<circle cx="${fmtNum(item.center.x)}" cy="${fmtNum(item.center.y)}" r="${fmtNum(item.radius_px)}" fill="${escapeXml(fill)}"${strokeAttr} />`,
+        );
+        break;
+      }
+      case 'arrow_head': {
+        const [ux, uy] = item.dir;
+        const px = -uy;
+        const py = ux;
+        const len = item.size_px;
+        const halfW = item.size_px * 0.42;
+        const bx = item.tip.x - ux * len;
+        const by = item.tip.y - uy * len;
+        const pts = [
+          `${fmtNum(item.tip.x)},${fmtNum(item.tip.y)}`,
+          `${fmtNum(bx + px * halfW)},${fmtNum(by + py * halfW)}`,
+          `${fmtNum(bx - px * halfW)},${fmtNum(by - py * halfW)}`,
+        ].join(' ');
+        body.push(
+          `<polygon points="${pts}" fill="${escapeXml(resolveColor(item.color, dl.theme))}" />`,
+        );
+        break;
+      }
+      case 'math_label': {
+        body.push(renderSvgLabel(item, dl, labelMode));
+        break;
+      }
+    }
+  }
+
+  const titleEl = options?.title ? `<title>${escapeXml(options.title)}</title>` : '';
+  const defsBlock = defs.length > 0 ? `<defs>${defs.join('')}</defs>` : '';
+  return (
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${fmtNum(dl.width)}" height="${fmtNum(dl.height)}" ` +
+    `viewBox="0 0 ${fmtNum(dl.width)} ${fmtNum(dl.height)}">` +
+    titleEl +
+    defsBlock +
+    body.join('') +
+    `</svg>`
+  );
+}
+
+function drawFallbackCanvasLabels(
+  ctx: CanvasRenderingContext2D,
+  dl: DisplayList,
+): void {
+  for (const item of dl.items) {
+    if (item.kind !== 'math_label') continue;
+    ctx.save();
+    ctx.fillStyle = resolveColor(item.color, dl.theme);
+    ctx.font = `${item.font_size}px "Times New Roman", serif`;
+    ctx.textBaseline = 'alphabetic';
+    ctx.fillText(latexToReadableUnicode(item.latex), item.box_rect.x, item.baseline_y);
+    ctx.restore();
+  }
+}
+
+function buildLabelsOnlySvg(dl: DisplayList): string {
+  const labels = dl.items
+    .filter((it): it is Extract<DisplayItem, { kind: 'math_label' }> => it.kind === 'math_label')
+    .map((it) => renderSvgLabel(it, dl, 'foreignObject'))
+    .join('');
+  return (
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${fmtNum(dl.width)}" height="${fmtNum(dl.height)}" ` +
+    `viewBox="0 0 ${fmtNum(dl.width)} ${fmtNum(dl.height)}">${labels}</svg>`
+  );
+}
+
+async function loadSvgDataImage(svg: string): Promise<HTMLImageElement> {
+  const dataUrl = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+  const img = new Image();
+  img.src = dataUrl;
+  if (typeof img.decode === 'function') {
+    await img.decode();
+    return img;
+  }
+  await new Promise<void>((resolve, reject) => {
+    img.onload = () => resolve();
+    img.onerror = () => reject(new Error('Failed to decode label SVG'));
+  });
+  return img;
+}
+
+export async function exportViewToPngBlob(
+  canvas: HTMLCanvasElement,
+  dl: DisplayList,
+  options?: ExportPngOptions,
+): Promise<Blob> {
+  const dpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
+  const scale = Math.max(options?.scale ?? Math.max(dpr, 2), 1);
+
+  const out = document.createElement('canvas');
+  out.width = Math.max(1, Math.round(dl.width * scale));
+  out.height = Math.max(1, Math.round(dl.height * scale));
+  const ctx = out.getContext('2d');
+  if (!ctx) {
+    throw new Error('Failed to acquire 2D canvas context for PNG export');
+  }
+
+  ctx.save();
+  ctx.scale(scale, scale);
+  ctx.drawImage(canvas, 0, 0, dl.width, dl.height);
+
+  const hasLabels = dl.items.some((it) => it.kind === 'math_label');
+  if (hasLabels) {
+    try {
+      const labelImg = await loadSvgDataImage(buildLabelsOnlySvg(dl));
+      ctx.drawImage(labelImg, 0, 0, dl.width, dl.height);
+    } catch {
+      drawFallbackCanvasLabels(ctx, dl);
+    }
+  }
+  ctx.restore();
+
+  const exportBlob = (target: HTMLCanvasElement): Promise<Blob> =>
+    new Promise((resolve, reject) => {
+      target.toBlob((blob) => {
+        if (blob) resolve(blob);
+        else reject(new Error('Failed to encode PNG blob'));
+      }, 'image/png');
+    });
+
+  try {
+    return await exportBlob(out);
+  } catch {
+    // Re-render onto a fresh canvas with pure fillText labels if SVG foreignObject tainted canvas
+    const fallback = document.createElement('canvas');
+    fallback.width = out.width;
+    fallback.height = out.height;
+    const fctx = fallback.getContext('2d');
+    if (!fctx) {
+      throw new Error('Failed to acquire 2D canvas context for PNG fallback');
+    }
+    fctx.scale(scale, scale);
+    fctx.drawImage(canvas, 0, 0, dl.width, dl.height);
+    drawFallbackCanvasLabels(fctx, dl);
+    return exportBlob(fallback);
+  }
+}
+
+export function triggerBlobDownload(blob: Blob, filename: string): void {
+  if (typeof document === 'undefined' || typeof URL === 'undefined') return;
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+export function triggerSvgDownload(svg: string, filename: string): void {
+  if (typeof Blob === 'undefined') return;
+  const blob = new Blob([svg], { type: 'image/svg+xml;charset=utf-8' });
+  triggerBlobDownload(blob, filename);
+}

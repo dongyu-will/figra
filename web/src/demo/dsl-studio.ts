@@ -63,7 +63,17 @@ export function renderDslStudio(options: {
   toggleJsonBtn.className = 'card-btn';
   toggleJsonBtn.textContent = '查看编译 JSON';
 
-  actions.append(copyDslBtn, copyJsonBtn, toggleJsonBtn);
+  const exportSvgBtn = document.createElement('button');
+  exportSvgBtn.type = 'button';
+  exportSvgBtn.className = 'card-btn';
+  exportSvgBtn.textContent = '导出 SVG';
+
+  const exportPngBtn = document.createElement('button');
+  exportPngBtn.type = 'button';
+  exportPngBtn.className = 'card-btn';
+  exportPngBtn.textContent = '导出 PNG';
+
+  actions.append(copyDslBtn, copyJsonBtn, toggleJsonBtn, exportSvgBtn, exportPngBtn);
   toolbar.append(presetSelect, actions);
 
   const presetDesc = document.createElement('p');
@@ -94,6 +104,7 @@ export function renderDslStudio(options: {
   diagramEl.theme = options.theme;
   diagramEl.width = options.width;
   diagramEl.interactive = true;
+  diagramEl.lightbox = true;
   stage.appendChild(diagramEl);
   activeElements.push(diagramEl);
 
@@ -175,6 +186,14 @@ export function renderDslStudio(options: {
     toggleJsonBtn.textContent = jsonDrawer.classList.contains('open')
       ? '收起编译 JSON'
       : '查看编译 JSON';
+  });
+
+  exportSvgBtn.addEventListener('click', () => {
+    diagramEl.downloadSvg(`${selectedPresetId || 'figra-diagram'}.svg`);
+  });
+
+  exportPngBtn.addEventListener('click', () => {
+    void diagramEl.downloadPng(`${selectedPresetId || 'figra-diagram'}.png`);
   });
 
   studio.append(leftPane, rightPane);

@@ -63,6 +63,176 @@ const FIGRA_BASE_STYLE_CSS = `
   outline: 1px dashed var(--accent, #2563eb);
   background: rgba(59, 130, 246, 0.08);
 }
+
+.figra-expand-btn {
+  position: absolute;
+  right: 8px;
+  bottom: 8px;
+  z-index: 3;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border-radius: 6px;
+  border: 1px solid rgba(148, 163, 184, 0.45);
+  background: rgba(255, 255, 255, 0.88);
+  color: #1e293b;
+  font: 500 14px/1 system-ui, -apple-system, sans-serif;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 120ms ease, background-color 120ms ease, border-color 120ms ease;
+}
+
+.figra-view:hover .figra-expand-btn,
+.figra-view:focus-within .figra-expand-btn,
+.figra-expand-btn:focus-visible {
+  opacity: 1;
+}
+
+@media (hover: none) {
+  .figra-expand-btn {
+    opacity: 0.92;
+  }
+}
+
+.figra-view[data-figra-theme="dark"] .figra-expand-btn {
+  background: rgba(15, 23, 42, 0.88);
+  border-color: rgba(148, 163, 184, 0.35);
+  color: #f1f5f9;
+}
+
+.figra-expand-btn:hover {
+  border-color: #2563eb;
+}
+
+dialog.figra-lightbox {
+  border: 1px solid #cbd5e1;
+  border-radius: 12px;
+  padding: 0;
+  margin: auto;
+  max-width: min(94vw, 980px);
+  max-height: 92vh;
+  background: #ffffff;
+  color: #0f172a;
+  box-shadow: 0 24px 60px rgba(15, 23, 42, 0.28);
+}
+
+dialog.figra-lightbox[data-figra-theme="dark"] {
+  background: #0f172a;
+  border-color: #334155;
+  color: #f1f5f9;
+  color-scheme: dark;
+}
+
+dialog.figra-lightbox[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+dialog.figra-lightbox:modal {
+  overscroll-behavior: contain;
+}
+
+dialog.figra-lightbox::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
+  background: rgba(15, 23, 42, 0.62);
+  backdrop-filter: blur(3px);
+}
+
+.figra-lightbox-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.25);
+}
+
+.figra-lightbox-title {
+  margin: 0;
+  font: 600 14px/1.3 system-ui, -apple-system, sans-serif;
+}
+
+.figra-lightbox-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.figra-lightbox-btn {
+  appearance: none;
+  border: 1px solid rgba(148, 163, 184, 0.45);
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  padding: 4px 10px;
+  font: 500 12px/1.3 system-ui, -apple-system, sans-serif;
+  cursor: pointer;
+}
+
+.figra-lightbox-btn:hover {
+  border-color: #2563eb;
+}
+
+.figra-lightbox-close {
+  font-size: 16px;
+  line-height: 1;
+  padding: 4px 8px;
+}
+
+.figra-lightbox-stage {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 12px;
+  overflow: auto;
+}
+
+.figra-lightbox-sliders {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 8px 14px 12px;
+  border-top: 1px solid rgba(148, 163, 184, 0.25);
+}
+
+.figra-lightbox-slider {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font: 500 12px/1.2 ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.figra-lightbox-slider-val {
+  min-width: 44px;
+  text-align: right;
+  opacity: 0.8;
+}
+
+.figra-streaming-placeholder {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 14px;
+  border: 1px dashed rgba(148, 163, 184, 0.55);
+  border-radius: 8px;
+  font: 500 12px/1.4 system-ui, -apple-system, sans-serif;
+  color: #64748b;
+  background: rgba(148, 163, 184, 0.08);
+}
+
+.figra-inline-error {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid rgba(239, 68, 68, 0.35);
+  background: rgba(239, 68, 68, 0.06);
+  font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace;
+  overflow-x: auto;
+}
 `.trim();
 
 export function ensureFigraBaseStyles(): void {

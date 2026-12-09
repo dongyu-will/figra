@@ -1,0 +1,21 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "noEmit": false,
+    "declaration": true,
+    "emitDeclarationOnly": true,
+    "outDir": "dist",
+    "rootDir": "src"
+  },
+  "include": [
+    "src/index.ts",
+    "src/markdown.ts",
+    "src/solid.ts",
+    "src/wasm.ts",
+    "src/sdk/**/*.ts",
+    "src/sdk/**/*.d.ts",
+    "types/solid-js.d.ts"
+  ]
+}

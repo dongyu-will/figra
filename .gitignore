@@ -1,5 +1,7 @@
 target/
 web/node_modules/
 web/dist/
+web/dist-demo/
 web/public/*.wasm
+web/wasm/*.wasm
 .DS_Store

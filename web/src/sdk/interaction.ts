@@ -1,4 +1,4 @@
-import type { DisplayList, ScreenRect, WorldPoint } from './types';
+import type { DisplayList, ScreenRect, WorldPoint } from './types.js';
 
 function getPlotRect(dl: Pick<DisplayList, 'width' | 'height' | 'plot_clip_rect'>): ScreenRect {
   return dl.plot_clip_rect ?? { x: 0, y: 0, width: dl.width, height: dl.height };

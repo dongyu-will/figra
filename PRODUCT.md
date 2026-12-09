@@ -34,12 +34,12 @@
 - 启用 `MIT OR Apache-2.0` 双许可，补齐英文主版 `README.md`、`README.zh-CN.md` 与 `llms.txt`；
 - 清理涉版权题干与内部来源编号，保留全部 42 组基准与 21 组场景夹具并通过全量门禁。
 
-### Phase 2：单包多入口 SDK 生产化 + `daguan-2.0` 接入（🎯 下一阶段）
-- **生产化 npm 包 `figra`**：提供多入口导出（`figra`、`figra/markdown`、`figra/solid`、`figra/wasm`），将 `workbench/` 与 `demo/` 彻底隔离在发布产物之外；
-- **`<figra-diagram>` 生产特性**：原生直吃 `dsl` 属性、共享 WASM 与 KaTeX 测量缓存、`ResizeObserver` 自适应、`theme="light|dark|auto"`、默认防滚动劫持（按需开启交互 / Lightbox 放大）、浏览器端导出 PNG / SVG；
-- **多宿主包装**：SolidJS 2.0 `<FigraDiagram />`（零 reactivity diagnostics 警告）与 Markdown ```` ```figra ```` 插件（支持 AI 流式未闭合占位与静默降级），正式接入 `daguan-2.0`。
+### Phase 2：单包多入口 SDK 生产化 + `daguan-2.0` 接入（✅ 已完成）
+- **生产化 npm 包 `figra`**：提供多入口导出（`figra`、`figra/markdown`、`figra/solid`、`figra/wasm` 与 `./wasm/*.wasm`），将 `workbench/` 与 `demo/` 彻底隔离在发布产物之外；
+- **`<figra-diagram>` 生产特性**：原生直吃 `dsl` 属性、共享 WASM 与 KaTeX 测量缓存、`ResizeObserver` 自适应、`theme="light|dark|auto"`、默认防滚动劫持（`scroll-guard` + 按需交互 / 原生 `<dialog>` Lightbox 放大）、浏览器端导出 PNG / SVG；
+- **多宿主包装**：SolidJS 2.0 `<FigraDiagram />`（compute/apply 分离 + `onSettled` 清理返回值，零 reactivity diagnostics 警告）与 Markdown ```` ```figra ```` 插件（`markdownItFigra` / `remarkFigra` / `hydrateFigraMarkdown`，支持 AI 流式未闭合占位与错误降级）。
 
-### Phase 3：无头矢量导出 + 公开在线 Playground
+### Phase 3：无头矢量导出 + 公开在线 Playground（🎯 下一阶段）
 - **Rust 原生无头渲染（`figra-svg` + `figra-cli render`）**：消费平台无关 `DisplayList` 直接输出干净 SVG，打通 SSG 博客、GitHub README、LaTeX/Typst 与服务端批量出图；
 - **公开 Playground & Gallery**：升级在线演练场，支持 URL 分享、实时质检反馈、2D/3D/参数滑块精选画廊及一键复制 Markdown/SVG/PNG。
 

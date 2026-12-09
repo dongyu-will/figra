@@ -1,6 +1,6 @@
 import katex from 'katex';
-import { ensureFigraBaseStyles } from './styles';
-import type { LabelRequest, MeasuredLabelInput } from './types';
+import { ensureFigraBaseStyles } from './styles.js';
+import type { LabelRequest, MeasuredLabelInput } from './types.js';
 
 function quantizeSize(fontSize: number): number {
   return Math.round(fontSize * 10);

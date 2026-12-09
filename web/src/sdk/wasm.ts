@@ -7,7 +7,7 @@ import type {
   SceneJson,
   ThemeMode,
   ViewportConfig,
-} from './types';
+} from './types.js';
 
 interface FigraWasmExports {
   memory: WebAssembly.Memory;

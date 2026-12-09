@@ -1,4 +1,4 @@
-import type { ColorRole, ColorSpec, ThemeMode } from './types';
+import type { ColorRole, ColorSpec, ThemeMode } from './types.js';
 
 export type PaletteOverrides = Partial<Record<ColorRole, string>>;
 

@@ -1,7 +1,18 @@
-import { FigraView } from './figra-view';
-import { KatexMeasurer } from './katex-measurer';
-import type { DisplayList, ParamDef, SceneJson, ThemeMode } from './types';
-import { FigraWasm } from './wasm';
+import { triggerBlobDownload, triggerSvgDownload } from './export.js';
+import { FigraView } from './figra-view.js';
+import { KatexMeasurer } from './katex-measurer.js';
+import { openFigraLightbox, type FigraLightboxHandle } from './lightbox.js';
+import { observeHostTheme, resolveHostTheme } from './theme.js';
+import type {
+  DisplayList,
+  ExportPngOptions,
+  ExportSvgOptions,
+  ParamDef,
+  SceneJson,
+  ThemeMode,
+  ThemePreference,
+} from './types.js';
+import { FigraWasm } from './wasm.js';
 
 export interface FigraRuntime {
   wasm: FigraWasm;
@@ -10,8 +21,19 @@ export interface FigraRuntime {
 
 const runtimeCache = new Map<string, Promise<FigraRuntime>>();
 let sharedMeasurer: KatexMeasurer | null = null;
+let defaultWasmUrl = '/figra_wasm.wasm';
 
-export function getSharedFigraRuntime(wasmUrl = '/figra_wasm.wasm'): Promise<FigraRuntime> {
+export function configureFigraRuntime(options: { wasmUrl?: string }): void {
+  if (typeof options.wasmUrl === 'string' && options.wasmUrl.trim().length > 0) {
+    defaultWasmUrl = options.wasmUrl.trim();
+  }
+}
+
+export function getDefaultWasmUrl(): string {
+  return defaultWasmUrl;
+}
+
+export function getSharedFigraRuntime(wasmUrl = defaultWasmUrl): Promise<FigraRuntime> {
   let pending = runtimeCache.get(wasmUrl);
   if (!pending) {
     pending = FigraWasm.load(wasmUrl).then((wasm) => {
@@ -25,7 +47,11 @@ export function getSharedFigraRuntime(wasmUrl = '/figra_wasm.wasm'): Promise<Fig
   return pending;
 }
 
-export class FigraDiagramElement extends HTMLElement {
+const BaseHTMLElement = (
+  typeof HTMLElement !== 'undefined' ? HTMLElement : class {}
+) as typeof HTMLElement;
+
+export class FigraDiagramElement extends BaseHTMLElement {
   static get observedAttributes(): string[] {
     return [
       'theme',
@@ -33,25 +59,45 @@ export class FigraDiagramElement extends HTMLElement {
       'height',
       'wasm-url',
       'scene',
+      'dsl',
       'interactive',
       'label-draggable',
       'pan-zoom-enabled',
+      'responsive',
+      'lightbox',
+      'scroll-guard',
     ];
   }
 
   private view: FigraView | null = null;
   private viewWasmUrl: string | null = null;
   private viewScene: SceneJson | null = null;
+  private activeRuntime: FigraRuntime | null = null;
+  private resolvedScene: SceneJson | null = null;
+  private compiledDslCache: { wasmUrl: string; dsl: string; scene: SceneJson } | null = null;
+
   private _scene: SceneJson | null = null;
-  private _theme: ThemeMode = 'light';
+  private _dsl: string | null = null;
+  private _theme: ThemePreference = 'light';
   private _width: number | null = null;
   private _height: number | null = null;
-  private _wasmUrl = '/figra_wasm.wasm';
+  private _wasmUrl: string | null = null;
   private _interactive = false;
   private _labelDraggable = false;
   private _panZoomEnabled = true;
+  private _responsive = true;
+  private _lightbox = false;
+  private _scrollGuard = false;
   private _selectedNode: string | null = null;
+
   private renderSeq = 0;
+  private containerMeasuredWidth: number | null = null;
+  private resizeObserver: ResizeObserver | null = null;
+  private resizeRaf = 0;
+  private stopThemeObserver: (() => void) | null = null;
+  private stopFontListener: (() => void) | null = null;
+  private expandBtn: HTMLButtonElement | null = null;
+  private activeLightbox: FigraLightboxHandle | null = null;
 
   get scene(): SceneJson | null {
     return this._scene;
@@ -68,17 +114,36 @@ export class FigraDiagramElement extends HTMLElement {
     } else {
       this._scene = value;
     }
+    if (this._scene !== null) {
+      this._dsl = null;
+    }
     void this.scheduleRender();
   }
 
-  get theme(): ThemeMode {
+  get dsl(): string | null {
+    return this._dsl;
+  }
+
+  set dsl(value: string | null) {
+    const next = value === null ? null : String(value);
+    if (this._dsl === next && this._scene === null) return;
+    this._dsl = next;
+    if (next !== null) {
+      this._scene = null;
+    }
+    void this.scheduleRender();
+  }
+
+  get theme(): ThemePreference {
     return this._theme;
   }
 
-  set theme(value: ThemeMode) {
-    const normalized: ThemeMode = value === 'dark' ? 'dark' : 'light';
+  set theme(value: ThemePreference) {
+    const normalized: ThemePreference =
+      value === 'dark' ? 'dark' : value === 'auto' ? 'auto' : 'light';
     if (this._theme !== normalized) {
       this._theme = normalized;
+      this.syncThemeObserver();
       void this.scheduleRender();
     }
   }
@@ -91,6 +156,7 @@ export class FigraDiagramElement extends HTMLElement {
     const next = value !== null && Number.isFinite(value) && value > 0 ? value : null;
     if (this._width !== next) {
       this._width = next;
+      this.syncResizeObserver();
       void this.scheduleRender();
     }
   }
@@ -115,9 +181,7 @@ export class FigraDiagramElement extends HTMLElement {
     const next = Boolean(value);
     if (this._interactive !== next) {
       this._interactive = next;
-      if (this.view) {
-        this.view.setInteractive(next);
-      }
+      this.view?.setInteractive(next);
     }
   }
 
@@ -129,9 +193,7 @@ export class FigraDiagramElement extends HTMLElement {
     const next = Boolean(value);
     if (this._labelDraggable !== next) {
       this._labelDraggable = next;
-      if (this.view) {
-        this.view.setLabelDraggable(next);
-      }
+      this.view?.setLabelDraggable(next);
     }
   }
 
@@ -143,9 +205,44 @@ export class FigraDiagramElement extends HTMLElement {
     const next = Boolean(value);
     if (this._panZoomEnabled !== next) {
       this._panZoomEnabled = next;
-      if (this.view) {
-        this.view.setPanZoomEnabled(next);
-      }
+      this.view?.setPanZoomEnabled(next);
+    }
+  }
+
+  get responsive(): boolean {
+    return this._responsive;
+  }
+
+  set responsive(value: boolean) {
+    const next = Boolean(value);
+    if (this._responsive !== next) {
+      this._responsive = next;
+      this.syncResizeObserver();
+      void this.scheduleRender();
+    }
+  }
+
+  get lightbox(): boolean {
+    return this._lightbox;
+  }
+
+  set lightbox(value: boolean) {
+    const next = Boolean(value);
+    if (this._lightbox !== next) {
+      this._lightbox = next;
+      this.syncLightboxButton();
+    }
+  }
+
+  get scrollGuard(): boolean {
+    return this._scrollGuard;
+  }
+
+  set scrollGuard(value: boolean) {
+    const next = Boolean(value);
+    if (this._scrollGuard !== next) {
+      this._scrollGuard = next;
+      this.view?.setScrollGuard(next);
     }
   }
 
@@ -158,29 +255,27 @@ export class FigraDiagramElement extends HTMLElement {
     this.view?.setSelectedNode(nodeId);
   }
 
+  get wasmUrl(): string {
+    return this._wasmUrl ?? defaultWasmUrl;
+  }
+
+  set wasmUrl(value: string) {
+    const trimmed = value ? value.trim() : '';
+    const next = trimmed.length > 0 ? trimmed : null;
+    if (this._wasmUrl !== next) {
+      this._wasmUrl = next;
+      this.compiledDslCache = null;
+      this.resetViewDom();
+      void this.scheduleRender();
+    }
+  }
+
   getLastDisplayList(): DisplayList | null {
     return this.view?.getLastDisplayList() ?? null;
   }
 
   setCamera3DPreview(yawDeg: number, pitchDeg: number, zoom: number): DisplayList | null {
     return this.view?.setCamera3DPreview(yawDeg, pitchDeg, zoom) ?? null;
-  }
-
-  get wasmUrl(): string {
-    return this._wasmUrl;
-  }
-
-  set wasmUrl(value: string) {
-    const next = value || '/figra_wasm.wasm';
-    if (this._wasmUrl !== next) {
-      this._wasmUrl = next;
-      this.view?.dispose();
-      this.view = null;
-      this.viewWasmUrl = null;
-      this.viewScene = null;
-      this.innerHTML = '';
-      void this.scheduleRender();
-    }
   }
 
   setParam(id: string, value: number): DisplayList | null {
@@ -205,24 +300,73 @@ export class FigraDiagramElement extends HTMLElement {
     return this.view?.getParamDefs() ?? [];
   }
 
+  openLightbox(): void {
+    if (!this.activeRuntime || !this.resolvedScene) return;
+    this.activeLightbox?.close();
+    const handle = openFigraLightbox({
+      runtime: this.activeRuntime,
+      scene: this.resolvedScene,
+      theme: this.getResolvedTheme(),
+      onClose: () => {
+        if (this.activeLightbox === handle) {
+          this.activeLightbox = null;
+        }
+      },
+    });
+    this.activeLightbox = handle;
+  }
+
+  exportSvg(options?: ExportSvgOptions): string | null {
+    return this.view ? this.view.exportSvg(options) : null;
+  }
+
+  exportPng(options?: ExportPngOptions): Promise<Blob | null> {
+    return this.view ? this.view.exportPng(options) : Promise.resolve(null);
+  }
+
+  downloadSvg(filename = 'figra-diagram.svg', options?: ExportSvgOptions): void {
+    const svg = this.exportSvg(options);
+    if (svg) {
+      triggerSvgDownload(svg, filename);
+    }
+  }
+
+  async downloadPng(filename = 'figra-diagram.png', options?: ExportPngOptions): Promise<void> {
+    const blob = await this.exportPng(options);
+    if (blob) {
+      triggerBlobDownload(blob, filename);
+    }
+  }
+
   connectedCallback(): void {
     this.style.display = 'inline-block';
+    this.style.maxWidth = '100%';
+    this.syncThemeObserver();
+    this.syncResizeObserver();
     void this.scheduleRender();
   }
 
   disconnectedCallback(): void {
     this.renderSeq += 1;
-    this.view?.dispose();
-    this.view = null;
-    this.viewWasmUrl = null;
-    this.viewScene = null;
-    this.innerHTML = '';
+    if (this.resizeRaf !== 0) {
+      window.cancelAnimationFrame(this.resizeRaf);
+      this.resizeRaf = 0;
+    }
+    this.resizeObserver?.disconnect();
+    this.resizeObserver = null;
+    this.stopThemeObserver?.();
+    this.stopThemeObserver = null;
+    this.stopFontListener?.();
+    this.stopFontListener = null;
+    this.activeLightbox?.close();
+    this.activeLightbox = null;
+    this.resetViewDom();
   }
 
   attributeChangedCallback(name: string, _oldVal: string | null, newVal: string | null): void {
     switch (name) {
       case 'theme':
-        this.theme = newVal === 'dark' ? 'dark' : 'light';
+        this.theme = newVal === 'dark' ? 'dark' : newVal === 'auto' ? 'auto' : 'light';
         break;
       case 'width': {
         const parsed = newVal ? Number(newVal) : NaN;
@@ -235,10 +379,13 @@ export class FigraDiagramElement extends HTMLElement {
         break;
       }
       case 'wasm-url':
-        this.wasmUrl = newVal ?? '/figra_wasm.wasm';
+        this.wasmUrl = newVal ?? '';
         break;
       case 'scene':
         this.scene = newVal;
+        break;
+      case 'dsl':
+        this.dsl = newVal;
         break;
       case 'interactive':
         this.interactive = newVal !== null && newVal !== 'false';
@@ -249,64 +396,231 @@ export class FigraDiagramElement extends HTMLElement {
       case 'pan-zoom-enabled':
         this.panZoomEnabled = newVal === null || newVal !== 'false';
         break;
+      case 'responsive':
+        this.responsive = newVal === null || newVal !== 'false';
+        break;
+      case 'lightbox':
+        this.lightbox = newVal !== null && newVal !== 'false';
+        break;
+      case 'scroll-guard':
+        this.scrollGuard = newVal !== null && newVal !== 'false';
+        break;
+    }
+  }
+
+  private resetViewDom(): void {
+    this.expandBtn?.remove();
+    this.expandBtn = null;
+    this.view?.dispose();
+    this.view = null;
+    this.viewWasmUrl = null;
+    this.viewScene = null;
+    this.innerHTML = '';
+  }
+
+  private getResolvedTheme(): ThemeMode {
+    if (this._theme === 'auto') {
+      return resolveHostTheme(this);
+    }
+    return this._theme;
+  }
+
+  private syncThemeObserver(): void {
+    this.stopThemeObserver?.();
+    this.stopThemeObserver = null;
+    if (this._theme === 'auto' && this.isConnected) {
+      this.stopThemeObserver = observeHostTheme(this, (resolved) => {
+        if (!this.view) return;
+        const dl = this.view.setTheme(resolved);
+        if (dl) {
+          this.dispatchEvent(new CustomEvent<DisplayList>('figra-rendered', { detail: dl }));
+        }
+      });
+    }
+  }
+
+  private syncResizeObserver(): void {
+    this.resizeObserver?.disconnect();
+    this.resizeObserver = null;
+    if (
+      !this.isConnected ||
+      !this._responsive ||
+      this._width !== null ||
+      typeof ResizeObserver === 'undefined'
+    ) {
+      return;
+    }
+    const target = this.parentElement ?? this;
+    const measureInitial = target.getBoundingClientRect().width;
+    if (Number.isFinite(measureInitial) && measureInitial >= 180) {
+      this.containerMeasuredWidth = Math.floor(measureInitial);
+    }
+    this.resizeObserver = new ResizeObserver((entries) => {
+      const entry = entries[0];
+      if (!entry) return;
+      const w = Math.floor(entry.contentRect.width);
+      if (!Number.isFinite(w) || w < 180) return;
+      if (
+        this.containerMeasuredWidth !== null &&
+        Math.abs(w - this.containerMeasuredWidth) < 2
+      ) {
+        return;
+      }
+      this.containerMeasuredWidth = w;
+      if (this.resizeRaf !== 0) {
+        window.cancelAnimationFrame(this.resizeRaf);
+      }
+      this.resizeRaf = window.requestAnimationFrame(() => {
+        this.resizeRaf = 0;
+        if (!this.view || !this.resolvedScene) {
+          void this.scheduleRender();
+          return;
+        }
+        const effectiveW = this.computeEffectiveWidth(this.resolvedScene);
+        const dl = this.view.setSize(effectiveW, this._height);
+        if (dl) {
+          this.dispatchEvent(new CustomEvent<DisplayList>('figra-rendered', { detail: dl }));
+        }
+      });
+    });
+    this.resizeObserver.observe(target);
+  }
+
+  private computeEffectiveWidth(scene: SceneJson): number | null {
+    if (this._width !== null) return this._width;
+    if (!this._responsive || this.containerMeasuredWidth === null) return null;
+    const baseW = scene.viewport?.width ?? this.containerMeasuredWidth;
+    if (this.containerMeasuredWidth < baseW) {
+      return Math.max(180, this.containerMeasuredWidth);
+    }
+    return null;
+  }
+
+  private syncLightboxButton(): void {
+    const viewRoot = this.querySelector('.figra-view');
+    if (!viewRoot) {
+      this.expandBtn?.remove();
+      this.expandBtn = null;
+      return;
+    }
+    if (!this._lightbox) {
+      this.expandBtn?.remove();
+      this.expandBtn = null;
+      return;
+    }
+    if (!this.expandBtn) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'figra-expand-btn';
+      btn.setAttribute('aria-label', 'Expand diagram');
+      btn.title = 'Expand interactive diagram';
+      btn.textContent = '⤢';
+      btn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        this.openLightbox();
+      });
+      this.expandBtn = btn;
+    }
+    if (this.expandBtn.parentElement !== viewRoot) {
+      viewRoot.appendChild(this.expandBtn);
     }
   }
 
   private async scheduleRender(): Promise<void> {
-    if (!this._scene) {
+    if (!this._scene && this._dsl === null) {
       this.renderSeq += 1;
-      this.view?.dispose();
-      this.view = null;
-      this.viewWasmUrl = null;
-      this.viewScene = null;
-      this.innerHTML = '';
+      this.resolvedScene = null;
+      this.resetViewDom();
       return;
     }
     if (!this.isConnected) {
       return;
     }
     const seq = ++this.renderSeq;
-    const wasmUrl = this._wasmUrl;
+    const wasmUrl = this.wasmUrl;
+    const targetDsl = this._dsl;
+    const targetScene = this._scene;
+
     try {
       const runtime = await getSharedFigraRuntime(wasmUrl);
-      if (!this.isConnected || seq !== this.renderSeq || !this._scene) {
+      if (!this.isConnected || seq !== this.renderSeq) {
         return;
       }
+      this.activeRuntime = runtime;
+
+      if (!this.stopFontListener) {
+        this.stopFontListener = runtime.measurer.onFontsReady(() => {
+          if (!this.isConnected) return;
+          if (this.view && this.resolvedScene) {
+            const dl = this.view.refreshMetrics();
+            if (dl) {
+              this.dispatchEvent(new CustomEvent<DisplayList>('figra-rendered', { detail: dl }));
+              return;
+            }
+          }
+          if (this.resolvedScene) {
+            void this.scheduleRender();
+          }
+        });
+      }
+
+      let scene: SceneJson | null = targetScene;
+      if (!scene && targetDsl !== null) {
+        if (
+          this.compiledDslCache &&
+          this.compiledDslCache.wasmUrl === wasmUrl &&
+          this.compiledDslCache.dsl === targetDsl
+        ) {
+          scene = this.compiledDslCache.scene;
+        } else {
+          scene = runtime.wasm.compileDsl(targetDsl);
+          this.compiledDslCache = { wasmUrl, dsl: targetDsl, scene };
+        }
+      }
+      if (!scene) {
+        return;
+      }
+      this.resolvedScene = scene;
+
+      const resolvedTheme = this.getResolvedTheme();
+      const effectiveWidth = this.computeEffectiveWidth(scene);
+
       let dl: DisplayList;
       if (!this.view || this.viewWasmUrl !== wasmUrl) {
-        this.view?.dispose();
-        this.innerHTML = '';
+        this.resetViewDom();
         this.view = new FigraView(this, {
           wasm: runtime.wasm,
           measurer: runtime.measurer,
-          theme: this._theme,
-          width: this._width ?? undefined,
+          theme: resolvedTheme,
+          width: effectiveWidth ?? undefined,
           height: this._height ?? undefined,
           interactive: this._interactive,
           labelDraggable: this._labelDraggable,
           panZoomEnabled: this._panZoomEnabled,
+          scrollGuard: this._scrollGuard,
         });
         this.viewWasmUrl = wasmUrl;
         this.view.setSelectedNode(this._selectedNode);
-        dl = this.view.setScene(this._scene);
+        dl = this.view.setScene(scene);
       } else {
         this.view.setInteractive(this._interactive);
         this.view.setLabelDraggable(this._labelDraggable);
         this.view.setPanZoomEnabled(this._panZoomEnabled);
+        this.view.setScrollGuard(this._scrollGuard);
         this.view.setSelectedNode(this._selectedNode);
-        const sceneChanged = this.viewScene !== this._scene;
-        this.viewScene = this._scene;
+        const sceneChanged = this.viewScene !== scene;
         if (sceneChanged) {
-          this.view.setTheme(this._theme);
-          this.view.setSize(this._width, this._height);
-          dl = this.view.setScene(this._scene);
+          this.view.setTheme(resolvedTheme);
+          this.view.setSize(effectiveWidth, this._height);
+          dl = this.view.setScene(scene);
         } else {
-          const dlTheme = this.view.setTheme(this._theme);
-          const dlSize = this.view.setSize(this._width, this._height);
+          const dlTheme = this.view.setTheme(resolvedTheme);
+          const dlSize = this.view.setSize(effectiveWidth, this._height);
           dl = dlSize ?? dlTheme ?? this.view.redraw();
         }
       }
-      this.viewScene = this._scene;
+      this.viewScene = scene;
+      this.syncLightboxButton();
 
       this.dispatchEvent(new CustomEvent<DisplayList>('figra-rendered', { detail: dl }));
     } catch (err) {
@@ -323,7 +637,7 @@ export class FigraDiagramElement extends HTMLElement {
 }
 
 export function registerFigraElement(tagName = 'figra-diagram'): typeof FigraDiagramElement {
-  if (!customElements.get(tagName)) {
+  if (typeof customElements !== 'undefined' && !customElements.get(tagName)) {
     customElements.define(tagName, FigraDiagramElement);
   }
   return FigraDiagramElement;

@@ -69,10 +69,14 @@ projection3d Dxy of par onto xy, coord=0, drops=4, color=secondary_curve, fill=s
 
 ## Distribution & Roadmap
 
-- **Web Distribution (Next Phase)**: Publishing as a single multi-entry npm package (`figra`, `figra/markdown`, `figra/solid`, `figra/wasm`) with native `<figra-diagram dsl="...">`, `ResizeObserver`, dark/light themes, scroll-hijack protection, and client-side PNG/SVG export.
-- **Dual Ecosystem Tracks**:
-  - **AI Agents**: `llms.txt`, MCP Server (`figra-mcp`), Agent Skill, and a public LLM Math-Diagram Benchmark.
-  - **Technical Writing**: Rust headless SVG renderer (`figra-svg` + `figra-cli render`), public online Playground, and `obsidian-figra`.
+- **Single-Package Multi-Entry Web SDK (`figra`)**:
+  - `figra` — `<figra-diagram>` Custom Element (`dsl`, `theme="light|dark|auto"`, `responsive`, `lightbox`, `scroll-guard`, `exportSvg()`, `exportPng()`) + `FigraView` + `displayListToSvg`.
+  - `figra/markdown` — `markdownItFigra`, `remarkFigra`, `renderFigraBlockHtml`, `detectStreamingFigraFence`, `hydrateFigraMarkdown`.
+  - `figra/solid` — `<FigraDiagram />` wrapper compatible with both SolidJS 2.0 (`createEffect` compute/apply + `onSettled`) and Solid 1.x.
+  - `figra/wasm` & `figra/wasm/figra_wasm_slim.wasm` — Shared WASM loader and slim runtime (`~`dsl-only build).
+- **Upcoming Tracks**:
+  - **Phase 3**: Rust headless SVG renderer (`figra-svg` + `figra-cli render`) + public online Playground.
+  - **Phase 4**: AI Agents (`llms.txt`, `figra-mcp`, Agent Skill, public LLM Benchmark) + `obsidian-figra`.
 
 See [`PRODUCT.md`](./PRODUCT.md) for full milestone details.
 
