@@ -1,9 +1,7 @@
 use figra_core::{
-    CompiledScene, LabelMeasurer, LabelMetrics, LabelRequest, MapLabelMeasurer, SceneSession,
+    CompiledScene, DisplayList, LabelMeasurer, LabelMetrics, LabelRequest, MapLabelMeasurer,
+    QualityReport, SceneSession,
 };
-#[cfg(feature = "audit")]
-use figra_core::{DisplayList, QualityReport};
-#[cfg(feature = "audit")]
 use figra_dsl::DslCompileReport;
 use figra_scene::{NodeId, Scene, ScreenPoint, ThemeMode, Viewport, WorldPoint};
 use serde::{Deserialize, Serialize};
@@ -50,7 +48,6 @@ pub struct SetCamera3dReq {
     pub zoom: f64,
 }
 
-#[cfg(feature = "audit")]
 #[derive(Debug, Deserialize)]
 pub struct AuditDslReq {
     pub dsl: String,
@@ -60,7 +57,6 @@ pub struct AuditDslReq {
     pub metrics: Option<Vec<MeasuredLabelInput>>,
 }
 
-#[cfg(feature = "audit")]
 #[derive(Debug, Serialize)]
 pub struct AuditDslResult {
     pub compile: DslCompileReport,
@@ -303,7 +299,6 @@ pub fn session_destroy(handle: u32) {
     store.entries.remove(&handle);
 }
 
-#[cfg(feature = "dsl")]
 pub fn compile_dsl_json(dsl_source: &str) -> String {
     match figra_dsl::compile_dsl(dsl_source) {
         Ok(scene) => serialize_ok(scene),
@@ -311,7 +306,6 @@ pub fn compile_dsl_json(dsl_source: &str) -> String {
     }
 }
 
-#[cfg(feature = "audit")]
 pub fn audit_dsl_json(req_json: &str) -> String {
     let req: AuditDslReq = match serde_json::from_str(req_json) {
         Ok(r) => r,
@@ -446,14 +440,8 @@ wasm_handle_str_export!(figra_session_set_param => session_set_param_json);
 wasm_handle_str_export!(figra_session_set_free_point => session_set_free_point_json);
 wasm_handle_str_export!(figra_session_set_camera3d => session_set_camera3d_json);
 
-wasm_str_export!(
-    #[cfg(feature = "dsl")]
-    figra_compile_dsl => compile_dsl_json
-);
-wasm_str_export!(
-    #[cfg(feature = "audit")]
-    figra_audit_dsl => audit_dsl_json
-);
+wasm_str_export!(figra_compile_dsl => compile_dsl_json);
+wasm_str_export!(figra_audit_dsl => audit_dsl_json);
 
 #[unsafe(no_mangle)]
 pub extern "C" fn figra_session_set_theme(handle: u32, theme_code: u32) -> u32 {
@@ -578,7 +566,6 @@ mod tests {
         assert!(dead_render.contains(r#""error":"#));
     }
 
-    #[cfg(feature = "dsl")]
     #[test]
     fn wasm_compile_dsl_and_camera3d_endpoints_work() {
         let dsl = r#"
@@ -608,7 +595,6 @@ mod tests {
         assert!(bad_dsl.contains(r#""error":"#));
     }
 
-    #[cfg(feature = "audit")]
     #[test]
     fn wasm_audit_dsl_endpoint_works() {
         let diag_raw = audit_dsl_json(

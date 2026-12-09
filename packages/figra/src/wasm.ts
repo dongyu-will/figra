@@ -1,0 +1,276 @@
+import type {
+  AuditDslResult,
+  DisplayList,
+  HitResult,
+  LabelRequest,
+  MeasuredLabelInput,
+  SceneJson,
+  ThemeMode,
+  ViewportConfig,
+} from './types.js';
+
+interface FigraWasmExports {
+  memory: WebAssembly.Memory;
+  alloc(len: number): number;
+  dealloc(ptr: number, len: number): void;
+  figra_session_create(ptr: number, len: number): bigint;
+  figra_session_set_metrics(handle: number, ptr: number, len: number): bigint;
+  figra_session_set_viewport(handle: number, ptr: number, len: number): bigint;
+  figra_session_set_theme(handle: number, themeCode: number): number;
+  figra_session_set_param(handle: number, ptr: number, len: number): bigint;
+  figra_session_set_free_point(handle: number, ptr: number, len: number): bigint;
+  figra_session_render(handle: number): bigint;
+  figra_session_hit_test(handle: number, x: number, y: number, radiusPx: number): bigint;
+  figra_session_hit_test_filtered?(
+    handle: number,
+    x: number,
+    y: number,
+    radiusPx: number,
+    includeLabels: number,
+  ): bigint;
+  figra_session_destroy(handle: number): void;
+  figra_session_set_camera3d(handle: number, ptr: number, len: number): bigint;
+  figra_compile_dsl?(ptr: number, len: number): bigint;
+  figra_audit_dsl?(ptr: number, len: number): bigint;
+  figra_free_result(packed: bigint): void;
+}
+
+type Envelope<T> = { ok: T } | { error: string };
+
+const encoder = new TextEncoder();
+const decoder = new TextDecoder();
+
+export class FigraSession {
+  private readonly wasm: FigraWasm;
+  private handle: number;
+  private disposed = false;
+
+  constructor(wasm: FigraWasm, handle: number) {
+    this.wasm = wasm;
+    this.handle = handle;
+  }
+
+  private ensureActive(): number {
+    if (this.disposed || this.handle === 0) {
+      throw new Error('FigraSession has been disposed');
+    }
+    return this.handle;
+  }
+
+  setMetrics(metrics: MeasuredLabelInput[]): void {
+    if (metrics.length === 0) return;
+    const h = this.ensureActive();
+    this.wasm._callJsonWithBytes<boolean>(
+      (p, l) => this.wasm._exports.figra_session_set_metrics(h, p, l),
+      metrics,
+    );
+  }
+
+  setViewport(viewport: ViewportConfig): LabelRequest[] {
+    const h = this.ensureActive();
+    return this.wasm._callJsonWithBytes<LabelRequest[]>(
+      (p, l) => this.wasm._exports.figra_session_set_viewport(h, p, l),
+      viewport,
+    );
+  }
+
+  setTheme(theme: ThemeMode): void {
+    const h = this.ensureActive();
+    const ok = this.wasm._exports.figra_session_set_theme(h, theme === 'dark' ? 1 : 0);
+    if (ok === 0) {
+      throw new Error(`Invalid session handle ${h}`);
+    }
+  }
+
+  setParam(id: string, value: number): void {
+    const h = this.ensureActive();
+    this.wasm._callJsonWithBytes<boolean>(
+      (p, l) => this.wasm._exports.figra_session_set_param(h, p, l),
+      { id, value },
+    );
+  }
+
+  setFreePoint(id: string, x: number, y: number): void {
+    const h = this.ensureActive();
+    this.wasm._callJsonWithBytes<boolean>(
+      (p, l) => this.wasm._exports.figra_session_set_free_point(h, p, l),
+      { id, x, y },
+    );
+  }
+
+  setCamera3D(yawDeg: number, pitchDeg: number, zoom: number): void {
+    const h = this.ensureActive();
+    this.wasm._callJsonWithBytes<boolean>(
+      (p, l) => this.wasm._exports.figra_session_set_camera3d(h, p, l),
+      { yaw_deg: yawDeg, pitch_deg: pitchDeg, zoom },
+    );
+  }
+
+  render(): DisplayList {
+    const h = this.ensureActive();
+    return this.wasm._decodePacked<DisplayList>(this.wasm._exports.figra_session_render(h));
+  }
+
+  hitTest(x: number, y: number, radiusPx = 10, includeLabels = true): HitResult | null {
+    const h = this.ensureActive();
+    const packed =
+      !includeLabels && this.wasm._exports.figra_session_hit_test_filtered
+        ? this.wasm._exports.figra_session_hit_test_filtered(h, x, y, radiusPx, 0)
+        : this.wasm._exports.figra_session_hit_test(h, x, y, radiusPx);
+    const hit = this.wasm._decodePacked<HitResult | null>(packed);
+    if (!includeLabels && hit?.kind === 'label') {
+      return null;
+    }
+    return hit;
+  }
+
+  dispose(): void {
+    if (!this.disposed && this.handle !== 0) {
+      this.disposed = true;
+      const h = this.handle;
+      this.handle = 0;
+      this.wasm._exports.figra_session_destroy(h);
+    }
+  }
+}
+
+export type FigraWasmSource = string | URL | ArrayBuffer | ArrayBufferView | WebAssembly.Module;
+
+export class FigraWasm {
+  readonly _exports: FigraWasmExports;
+
+  private constructor(exports: FigraWasmExports) {
+    this._exports = exports;
+  }
+
+  static async load(source: FigraWasmSource = '/figra.wasm'): Promise<FigraWasm> {
+    let instance: WebAssembly.Instance;
+    if (source instanceof WebAssembly.Module) {
+      instance = await WebAssembly.instantiate(source, {});
+    } else if (source instanceof ArrayBuffer) {
+      const res = await WebAssembly.instantiate(source, {});
+      instance = res.instance;
+    } else if (ArrayBuffer.isView(source)) {
+      const view = new Uint8Array(source.buffer, source.byteOffset, source.byteLength);
+      const copy = new Uint8Array(view.byteLength);
+      copy.set(view);
+      const res = await WebAssembly.instantiate(copy, {});
+      instance = res.instance;
+    } else {
+      const urlStr = typeof source === 'string' ? source : source.toString();
+      const resp = await fetch(source);
+      if (!resp.ok) {
+        throw new Error(`Failed to fetch ${urlStr}: ${resp.status} ${resp.statusText}`);
+      }
+      if ('instantiateStreaming' in WebAssembly) {
+        try {
+          const res = await WebAssembly.instantiateStreaming(resp.clone(), {});
+          instance = res.instance;
+        } catch {
+          const bytes = await resp.arrayBuffer();
+          const res = await WebAssembly.instantiate(bytes, {});
+          instance = res.instance;
+        }
+      } else {
+        const bytes = await resp.arrayBuffer();
+        const res = await WebAssembly.instantiate(bytes, {});
+        instance = res.instance;
+      }
+    }
+    return new FigraWasm(instance.exports as unknown as FigraWasmExports);
+  }
+
+  _decodePacked<T>(packed: bigint): T {
+    try {
+      const resPtr = Number(packed >> 32n);
+      const resLen = Number(packed & 0xffff_ffffn);
+      const slice = new Uint8Array(this._exports.memory.buffer, resPtr, resLen);
+      const parsed = JSON.parse(decoder.decode(slice)) as Envelope<T>;
+      if ('error' in parsed) {
+        throw new Error(parsed.error);
+      }
+      return parsed.ok;
+    } finally {
+      this._exports.figra_free_result(packed);
+    }
+  }
+
+  _callJsonWithBytes<T>(fn: (ptr: number, len: number) => bigint, payload: unknown): T {
+    const bytes = encoder.encode(JSON.stringify(payload));
+    const ptr = bytes.length > 0 ? this._exports.alloc(bytes.length) : 0;
+    try {
+      if (bytes.length > 0) {
+        new Uint8Array(this._exports.memory.buffer, ptr, bytes.length).set(bytes);
+      }
+      return this._decodePacked<T>(fn(ptr, bytes.length));
+    } finally {
+      if (bytes.length > 0 && ptr !== 0) {
+        this._exports.dealloc(ptr, bytes.length);
+      }
+    }
+  }
+
+  _callRawText<T>(fn: (ptr: number, len: number) => bigint, text: string): T {
+    const bytes = encoder.encode(text);
+    const ptr = bytes.length > 0 ? this._exports.alloc(bytes.length) : 0;
+    try {
+      if (bytes.length > 0) {
+        new Uint8Array(this._exports.memory.buffer, ptr, bytes.length).set(bytes);
+      }
+      return this._decodePacked<T>(fn(ptr, bytes.length));
+    } finally {
+      if (bytes.length > 0 && ptr !== 0) {
+        this._exports.dealloc(ptr, bytes.length);
+      }
+    }
+  }
+
+  compileDsl(source: string): SceneJson {
+    const fn = this._exports.figra_compile_dsl;
+    if (!fn) {
+      throw new Error('This WASM build does not include the `dsl` feature');
+    }
+    return this._callRawText<SceneJson>((p, l) => fn(p, l), source);
+  }
+
+  auditDsl(
+    dsl: string,
+    options?: {
+      theme?: ThemeMode;
+      metrics?: MeasuredLabelInput[];
+    },
+  ): AuditDslResult {
+    const fn = this._exports.figra_audit_dsl;
+    if (!fn) {
+      throw new Error('This WASM build does not include the `audit` feature');
+    }
+    return this._callJsonWithBytes<AuditDslResult>((p, l) => fn(p, l), {
+      dsl,
+      theme: options?.theme,
+      metrics: options?.metrics,
+    });
+  }
+
+  createSession(
+    scene: SceneJson,
+    options?: {
+      viewport?: ViewportConfig;
+      theme?: ThemeMode;
+      metrics?: MeasuredLabelInput[];
+    },
+  ): { session: FigraSession; labels: LabelRequest[] } {
+    const created = this._callJsonWithBytes<{ handle: number; labels: LabelRequest[] }>(
+      (p, l) => this._exports.figra_session_create(p, l),
+      {
+        scene,
+        viewport: options?.viewport,
+        theme: options?.theme,
+        metrics: options?.metrics,
+      },
+    );
+    return {
+      session: new FigraSession(this, created.handle),
+      labels: created.labels,
+    };
+  }
+}

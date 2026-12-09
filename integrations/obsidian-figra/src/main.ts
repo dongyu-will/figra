@@ -72,12 +72,12 @@ export default class FigraObsidianPlugin extends Plugin {
 
     const pluginDir =
       this.manifest.dir ?? `${this.app.vault.configDir}/plugins/${this.manifest.id}`;
-    const wasmPath = `${pluginDir}/figra_wasm_slim.wasm`;
+    const wasmPath = `${pluginDir}/figra.wasm`;
     try {
       const bytes = await this.app.vault.adapter.readBinary(wasmPath);
       configureFigraRuntime({ wasmSource: new Uint8Array(bytes) });
     } catch (err) {
-      console.error('[figra] failed to load local figra_wasm_slim.wasm:', err);
+      console.error('[figra] failed to load local figra.wasm:', err);
     }
 
     registerFigraElement();

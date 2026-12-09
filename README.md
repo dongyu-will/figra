@@ -55,33 +55,33 @@ projection3d Dxy of par onto xy, coord=0, drops=4, color=secondary_curve, fill=s
 | [`crates/figra-expr`](./crates/figra-expr) | LLM-tolerant math normalization, AST evaluation, derivatives/integrals, asymptote-safe sampling |
 | [`crates/figra-core`](./crates/figra-core) | Topological DAG engine, auto-viewport, 8-dir label placement, 3D projection, `DisplayList`, `QualityReport` |
 | [`crates/figra-dsl`](./crates/figra-dsl) | Line-level DSL compiler, syntax desugaring, multi-error diagnostics & suggestions |
-| [`crates/figra-wasm`](./crates/figra-wasm) | WASM FFI adapter (`default = ["dsl", "audit"]`, slim `dsl`, and runtime-only builds) |
+| [`crates/figra-wasm`](./crates/figra-wasm) | Single-build WASM FFI adapter exposing `SceneSession`, `compile_dsl`, and `audit_dsl` |
 | [`crates/figra-svg`](./crates/figra-svg) | Pure Rust headless SVG renderer over `DisplayList` / `Scene` (themes, patterns, Unicode/LaTeX labels) |
 | [`crates/figra-cli`](./crates/figra-cli) | Headless `figra-cli audit`, `eval`, and `render` CLI with `self_correction_prompt` & SVG output |
 | [`crates/figra-mcp`](./crates/figra-mcp) | Pure Rust stdio MCP server (`figra_compile`, `figra_audit`, `figra_render_svg`, `figra_dsl_spec`) |
-| [`web/`](./web) | `<figra-diagram>` Web SDK (`src/sdk/`), visual batch review workbench (`src/workbench/`), Playground (`src/demo/`) |
-| [`integrations/obsidian-figra/`](./integrations/obsidian-figra) | Offline Obsidian plugin rendering ```` ```figra ```` blocks with `figra_wasm_slim.wasm` |
+| [`packages/figra/`](./packages/figra) | Publishable `<figra-diagram>` Web SDK (`figra`, `figra/markdown`, `wasm/figra.wasm`) |
+| [`apps/playground/`](./apps/playground) | Interactive Playground & benchmark gallery app consuming `figra` |
+| [`integrations/obsidian-figra/`](./integrations/obsidian-figra) | Offline Obsidian plugin rendering ```` ```figra ```` blocks with `figra.wasm` |
 | [`skills/figra/`](./skills/figra/SKILL.md) & [`benchmarks/`](./benchmarks/README.md) | Official Agent Skill & public LLM Math-Diagram Benchmark harness |
 
 ## Distribution & Roadmap
 
-- **Single-Package Multi-Entry Web SDK (`figra`)**:
-  - `figra` — `<figra-diagram>` Custom Element (`dsl`, `theme="light|dark|auto"`, `transparent`, `labels="all|axes|none"`, `responsive`, `lightbox`, `scroll-guard`, `exportSvg()`, `exportPng()`) + `FigraView` + `displayListToSvg`.
+- **npm Package (`figra`)**:
+  - `figra` — `<figra-diagram>` Custom Element (`dsl`, `theme="light|dark|auto"`, `transparent`, `labels="all|axes|none"`, `responsive`, `lightbox`, `scroll-guard`, `exportSvg()`, `exportPng()`), `FigraView`, `displayListToSvg`, and `FigraWasm` / `configureFigraRuntime`.
   - `figra/markdown` — `markdownItFigra`, `remarkFigra`, `renderFigraBlockHtml`, `detectStreamingFigraFence`, `hydrateFigraMarkdown`.
-  - `figra/solid` — `<FigraDiagram />` wrapper compatible with both SolidJS 2.0 (`createEffect` compute/apply + `onSettled`) and Solid 1.x.
-  - `figra/wasm` & `figra/wasm/figra_wasm_slim.wasm` — Shared WASM loader and slim runtime (DSL-only build).
+  - `figra/wasm/figra.wasm` — Single self-contained Rust/WASM runtime (`~360 KB` gzipped).
 - **AI Agent & Notes Ecosystem**:
   - Pure Rust `figra-mcp` stdio server, official Agent Skill (`skills/figra/SKILL.md`), and public LLM Math-Diagram Benchmark (`benchmarks/`).
-  - Offline `integrations/obsidian-figra` plugin and VitePress / Astro / SolidJS 2.0 guides (`docs/INTEGRATIONS.md`).
+  - Offline `integrations/obsidian-figra` plugin and VitePress / Astro / Web integration guides (`docs/INTEGRATIONS.md`).
 - **Roadmap (toward v1.0)**:
-  - Real-world host validation (`daguan-2.0`), expanded Euclidean geometry & 3D occlusion polish, optional thin node-`id` highlight/visibility hooks (keeping the DSL purely declarative), and DSL Spec v1.0 freeze with public multi-model benchmark results.
+  - Expanded Euclidean geometry & 3D occlusion polish, optional thin node-`id` highlight/visibility runtime hooks (keeping the DSL purely declarative), and DSL Spec v1.0 freeze with public multi-model benchmark results.
 
 See [`PRODUCT.md`](./PRODUCT.md) for full details.
 
 ## Local Development & Verification
 
 ```bash
-# Run full quality gate (cargo fmt, clippy/-D warnings, wasm feature matrix, workspace tests, web check + knip + Vite)
+# Run full quality gate (cargo fmt, clippy/-D warnings, workspace tests, wasm + sdk + playground + obsidian + knip)
 ./scripts/check.sh
 
 # Run headless benchmark evaluation
@@ -94,8 +94,8 @@ cargo run -p figra-cli -- audit - --json < my_diagram.figra
 # Render a .figra or .json scene to headless SVG
 cargo run -p figra-cli -- render - -o diagram.svg --theme dark --strict < my_diagram.figra
 
-# Start local Web gallery, workbench & DSL studio
-pnpm --dir web dev
+# Start local Playground & benchmark gallery
+pnpm dev
 ```
 
 ## License

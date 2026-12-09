@@ -1,16 +1,21 @@
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, '../..');
+const requireFromPkg = createRequire(path.resolve(repoRoot, 'packages/figra/package.json'));
+const katexCssPath = requireFromPkg.resolve('katex/dist/katex.min.css');
+const katexDistDir = path.dirname(katexCssPath);
+const katexPkgDir = path.dirname(katexDistDir);
 
 export default {
   publicDir: false,
   resolve: {
     alias: {
-      figra: path.resolve(repoRoot, 'web/dist/index.js'),
-      katex: path.resolve(repoRoot, 'web/node_modules/katex'),
+      figra: path.resolve(repoRoot, 'packages/figra/dist/index.js'),
+      katex: katexPkgDir,
     },
   },
   build: {
@@ -27,7 +32,7 @@ export default {
   },
   plugins: [
     {
-      name: 'copy-figra-slim-wasm-and-manifest',
+      name: 'copy-figra-wasm-and-manifest',
       closeBundle() {
         const outDir = path.resolve(__dirname, 'dist');
         fs.mkdirSync(outDir, { recursive: true });
@@ -36,11 +41,6 @@ export default {
           path.join(outDir, 'manifest.json'),
         );
 
-        const katexDistDir = path.resolve(repoRoot, 'web/node_modules/katex/dist');
-        const katexCssPath = path.join(katexDistDir, 'katex.min.css');
-        if (!fs.existsSync(katexCssPath)) {
-          throw new Error(`Missing KaTeX stylesheet at ${katexCssPath}`);
-        }
         let katexCss = fs.readFileSync(katexCssPath, 'utf8');
         katexCss = katexCss.replace(
           /url\((fonts\/[^)]+\.woff2)\)\s*format\(["']woff2["']\)(?:,\s*url\([^)]+\)\s*format\(["'][^"']+["']\))*/g,
@@ -56,13 +56,13 @@ export default {
         const pluginCss = fs.readFileSync(path.resolve(__dirname, 'styles.css'), 'utf8');
         fs.writeFileSync(path.join(outDir, 'styles.css'), `${katexCss}\n\n${pluginCss}`, 'utf8');
 
-        const slimWasm = path.resolve(repoRoot, 'web/wasm/figra_wasm_slim.wasm');
-        if (!fs.existsSync(slimWasm)) {
+        const wasmFile = path.resolve(repoRoot, 'packages/figra/wasm/figra.wasm');
+        if (!fs.existsSync(wasmFile)) {
           throw new Error(
-            `Missing offline WASM binary at ${slimWasm}. Run \`pnpm --dir web build:wasm:slim\` first.`,
+            `Missing offline WASM binary at ${wasmFile}. Run \`pnpm build:wasm\` first.`,
           );
         }
-        fs.copyFileSync(slimWasm, path.join(outDir, 'figra_wasm_slim.wasm'));
+        fs.copyFileSync(wasmFile, path.join(outDir, 'figra.wasm'));
       },
     },
   ],

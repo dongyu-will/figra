@@ -1,8 +1,7 @@
 target/
-web/node_modules/
-web/dist/
-web/dist-demo/
-web/public/*.wasm
-web/wasm/*.wasm
+node_modules/
+packages/*/dist/
+packages/*/wasm/*.wasm
+apps/*/dist/
 integrations/*/dist/
 .DS_Store

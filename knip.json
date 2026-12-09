@@ -1,0 +1,19 @@
+{
+  "workspaces": {
+    ".": {
+      "entry": ["benchmarks/run_benchmark.mjs"]
+    },
+    "packages/figra": {
+      "project": ["src/**/*.{ts,d.ts}"],
+      "ignoreBinaries": ["wasm-opt"]
+    },
+    "apps/playground": {
+      "entry": ["src/main.ts"],
+      "project": ["src/**/*.{ts,d.ts}"]
+    },
+    "integrations/obsidian-figra": {
+      "project": ["src/**/*.ts", "types/**/*.d.ts"],
+      "ignoreDependencies": ["obsidian"]
+    }
+  }
+}

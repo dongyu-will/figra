@@ -52,4 +52,4 @@ cargo run -q -p figra-cli -- render - -o diagram.svg --theme light --strict < di
 ## 4. Embedding in Web / Markdown
 
 - In Markdown (VitePress, Astro, `markdown-it`, `remark`), emit a standard ```` ```figra ```` fenced block; downstream `figra/markdown` plugins render `<figra-diagram>` with automatic theme sync, scroll guard, and Lightbox zoom.
-- In SolidJS 2.0 apps, render `<FigraDiagram dsl={...} theme="auto" lightbox scrollGuard />` from `figra/solid`.
+- In web apps, render the `<figra-diagram dsl="..." theme="auto" lightbox scroll-guard></figra-diagram>` Custom Element after calling `registerFigraElement()`.

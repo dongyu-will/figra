@@ -1,0 +1,19 @@
+{
+  "name": "figra-workspace",
+  "private": true,
+  "scripts": {
+    "build:wasm": "pnpm --filter figra build:wasm",
+    "build:sdk": "pnpm --filter figra build",
+    "build:playground": "pnpm --filter @figra/playground build",
+    "build:obsidian": "pnpm --filter obsidian-figra build",
+    "dev": "pnpm --filter figra build:lib && pnpm --filter @figra/playground dev",
+    "typecheck": "pnpm -r typecheck",
+    "audit:unused": "knip",
+    "test": "pnpm --filter figra test",
+    "check": "pnpm build:wasm && pnpm build:sdk && pnpm build:playground && pnpm build:obsidian && pnpm typecheck && pnpm audit:unused && pnpm test"
+  },
+  "devDependencies": {
+    "knip": "^6.53.0",
+    "typescript": "^5.7.3"
+  }
+}

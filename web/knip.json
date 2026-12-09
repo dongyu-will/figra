@@ -1,9 +1,0 @@
-{
-  "entry": [
-    "src/demo/main.ts",
-    "src/workbench/index.ts"
-  ],
-  "project": ["src/**/*.{ts,tsx,d.ts}"],
-  "ignoreDependencies": ["solid-js"],
-  "ignoreBinaries": ["wasm-opt"]
-}

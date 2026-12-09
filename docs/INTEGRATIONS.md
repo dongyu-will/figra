@@ -1,6 +1,6 @@
 # Figra Ecosystem Integrations
 
-Complete recipes for embedding ```` ```figra ```` math diagrams across static site generators, SolidJS 2.0 apps, Obsidian, and AI agents.
+Complete recipes for embedding ```` ```figra ```` math diagrams across static site generators, web frameworks, Obsidian, and AI agents.
 
 ## 1. VitePress (`figra/markdown`)
 
@@ -31,14 +31,14 @@ import 'katex/dist/katex.min.css';
 import { configureFigraRuntime, registerFigraElement } from 'figra';
 
 if (typeof window !== 'undefined') {
-  configureFigraRuntime({ wasmUrl: '/figra_wasm_slim.wasm' });
+  configureFigraRuntime({ wasmUrl: '/figra.wasm' });
   registerFigraElement();
 }
 
 export default DefaultTheme;
 ```
 
-Copy `node_modules/figra/wasm/figra_wasm_slim.wasm` into `docs/public/figra_wasm_slim.wasm`.
+Copy `node_modules/figra/wasm/figra.wasm` into `docs/public/figra.wasm`.
 
 ## 2. Astro (`remarkFigra` + Client or Headless SVG)
 
@@ -62,7 +62,7 @@ In your base layout `<script>`:
 import 'katex/dist/katex.min.css';
 import { configureFigraRuntime, registerFigraElement } from 'figra';
 
-configureFigraRuntime({ wasmUrl: '/figra_wasm_slim.wasm' });
+configureFigraRuntime({ wasmUrl: '/figra.wasm' });
 registerFigraElement();
 ```
 
@@ -74,33 +74,33 @@ Use `figra-cli render` during build/content generation:
 cargo run -p figra-cli -- render diagram.figra -o public/diagrams/area.svg --theme light --strict
 ```
 
-## 3. SolidJS 2.0 (`figra/solid`)
+## 3. Web Frameworks & Streaming Markdown (`<figra-diagram>` + `hydrateFigraMarkdown`)
 
-`figra/solid` separates `createEffect` compute/apply phases and returns cleanup from `onSettled` to satisfy SolidJS 2.0 reactivity diagnostics (with automatic Solid 1.x fallback):
+`<figra-diagram>` is a standard Custom Element, so React, Vue, SolidJS, Svelte, and vanilla apps can render it directly once `registerFigraElement()` runs:
 
-```tsx
+```ts
 import 'katex/dist/katex.min.css';
-import { FigraDiagram } from 'figra/solid';
+import { configureFigraRuntime, registerFigraElement } from 'figra';
 
-export function MathFigure(props: { dsl: string; streaming?: boolean }) {
-  return (
-    <FigraDiagram
-      dsl={props.dsl}
-      theme="auto"
-      responsive
-      lightbox
-      scrollGuard
-      wasmUrl="/figra_wasm_slim.wasm"
-    />
-  );
-}
+configureFigraRuntime({ wasmUrl: '/figra.wasm' });
+registerFigraElement();
+```
+
+```html
+<figra-diagram
+  dsl="f(x) = x^2 on -2..2&#10;range auto"
+  theme="auto"
+  responsive
+  lightbox
+  scroll-guard
+></figra-diagram>
 ```
 
 For streaming AI Markdown replies, pair `markdownItFigra(md, { isStreaming: () => isStreaming(), theme: 'auto' })` with `hydrateFigraMarkdown(containerEl)` after DOM updates.
 
 ## 4. Obsidian (`integrations/obsidian-figra`)
 
-See [`integrations/obsidian-figra/README.md`](../integrations/obsidian-figra/README.md). The plugin loads `figra_wasm_slim.wasm` directly from local vault binary storage via `configureFigraRuntime({ wasmSource })` with zero network access.
+See [`integrations/obsidian-figra/README.md`](../integrations/obsidian-figra/README.md). The plugin loads `figra.wasm` directly from local vault binary storage via `configureFigraRuntime({ wasmSource })` with zero network access.
 
 ## 5. AI Agents: `figra-mcp` + Agent Skill
 

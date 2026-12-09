@@ -46,33 +46,33 @@ projection3d Dxy of par onto xy, coord=0, drops=4, color=secondary_curve, fill=s
 | [`crates/figra-expr`](./crates/figra-expr) | LLM 容错表达式规范化、AST 求值、导数/积分与渐近线安全采样 |
 | [`crates/figra-core`](./crates/figra-core) | 拓扑 DAG 求值、自动视口、8 方向标注避让、3D 投影、`DisplayList` 与 `QualityReport` |
 | [`crates/figra-dsl`](./crates/figra-dsl) | 行级 DSL 编译器、语法糖脱糖、批量诊断与纠错建议 |
-| [`crates/figra-wasm`](./crates/figra-wasm) | WASM FFI 适配层（支持 `default`、精简 `dsl`、纯运行时 3 档 feature） |
+| [`crates/figra-wasm`](./crates/figra-wasm) | 单包全量 WASM FFI 适配层（暴露 `SceneSession`、`compile_dsl` 与 `audit_dsl`） |
 | [`crates/figra-svg`](./crates/figra-svg) | 纯 Rust 无头 SVG 渲染器（消费 `DisplayList` / `Scene`，支持亮/暗主题与图案填充） |
 | [`crates/figra-cli`](./crates/figra-cli) | 无头命令行 `figra-cli audit` / `eval` / `render` 批量评测、自愈提示与 SVG 导出 |
 | [`crates/figra-mcp`](./crates/figra-mcp) | 纯 Rust 标准输入输出 MCP Server（`figra_compile` / `figra_audit` / `figra_render_svg` / `figra_dsl_spec`） |
-| [`web/`](./web) | `<figra-diagram>` Web SDK（`src/sdk/`）、批量审阅微调台（`src/workbench/`）与 Playground（`src/demo/`） |
+| [`packages/figra/`](./packages/figra) | 独立发布的 `<figra-diagram>` Web SDK（`figra`、`figra/markdown`、`wasm/figra.wasm`） |
+| [`apps/playground/`](./apps/playground) | 在线 Playground 与基准画廊应用 |
 | [`integrations/obsidian-figra/`](./integrations/obsidian-figra) | 离线 WASM 版 Obsidian 插件，在笔记中直接渲染 ```` ```figra ```` 代码块 |
 | [`skills/figra/`](./skills/figra/SKILL.md) & [`benchmarks/`](./benchmarks/README.md) | 官方 Agent Skill 与可复现 LLM 数学出图评测框架 |
 
 ## 分发形态与演进方向
 
-- **单包多入口 Web SDK（`figra`）**：
-  - `figra` — `<figra-diagram>` 自定义元素（原生支持 `dsl`、`theme="light|dark|auto"`、`transparent`、`labels="all|axes|none"`、`responsive`、`lightbox`、`scroll-guard`、`exportSvg()`、`exportPng()`）与 `FigraView` / `displayListToSvg`。
+- **npm 包（`figra`）**：
+  - `figra` — `<figra-diagram>` 自定义元素（原生支持 `dsl`、`theme="light|dark|auto"`、`transparent`、`labels="all|axes|none"`、`responsive`、`lightbox`、`scroll-guard`、`exportSvg()`、`exportPng()`）、`FigraView`、`displayListToSvg` 与 `FigraWasm` / `configureFigraRuntime`。
   - `figra/markdown` — `markdownItFigra`、`remarkFigra`、`renderFigraBlockHtml`、`detectStreamingFigraFence`、`hydrateFigraMarkdown`。
-  - `figra/solid` — `<FigraDiagram />` 包装组件（原生兼容 SolidJS 2.0 `createEffect` 双阶段与 `onSettled` 清理返回值，并向下兼容 Solid 1.x）。
-  - `figra/wasm` 与 `figra/wasm/figra_wasm_slim.wasm` — 共享 WASM 运行时与精简包体。
+  - `figra/wasm/figra.wasm` — 单一完整 Rust/WASM 运行时（gzip 约 `360 KB`）。
 - **AI Agent 与笔记生态**：
   - 纯 Rust `figra-mcp` Server、官方 Agent Skill（[`skills/figra/SKILL.md`](./skills/figra/SKILL.md)）与可复现 LLM 评测基准（[`benchmarks/`](./benchmarks/README.md)）；
-  - 离线 `integrations/obsidian-figra` 插件与 VitePress / Astro / SolidJS 2.0 集成指南（[`docs/INTEGRATIONS.md`](./docs/INTEGRATIONS.md)）。
+  - 离线 `integrations/obsidian-figra` 插件与 VitePress / Astro / Web 集成指南（[`docs/INTEGRATIONS.md`](./docs/INTEGRATIONS.md)）。
 - **后续演进（迈向 v1.0）**：
-  - `daguan-2.0` 标杆宿主实战打磨、平面几何与 3D 遮挡精细化、按需提供极薄节点 `id` 高亮/显隐运行时钩子（DSL 保持纯静态声明），以及 DSL Spec v1.0 锁定与公开多模型评测发布。
+  - 平面几何与 3D 遮挡精细化、按需提供极薄节点 `id` 高亮/显隐运行时钩子（DSL 保持纯静态声明），以及 DSL Spec v1.0 锁定与公开多模型评测发布。
 
 完整规划见 [`PRODUCT.md`](./PRODUCT.md)。
 
 ## 本地开发与校验
 
 ```bash
-# 运行完整质量门禁（cargo fmt、clippy/-D warnings、wasm 三档编译与测试、workspace 测试、web tsc + knip + Vite 构建）
+# 运行完整质量门禁（cargo fmt、clippy/-D warnings、workspace 测试、wasm + sdk + playground + obsidian + knip）
 ./scripts/check.sh
 
 # 运行无头基准集评测
@@ -85,8 +85,8 @@ cargo run -p figra-cli -- audit - --json < my_diagram.figra
 # 无头渲染 .figra 或 .json 为 SVG
 cargo run -p figra-cli -- render - -o diagram.svg --theme dark --strict < my_diagram.figra
 
-# 启动本地 Web 画廊、审阅台与 DSL 创作工坊
-pnpm --dir web dev
+# 启动本地 Playground 与基准画廊
+pnpm dev
 ```
 
 ## 开源许可
