@@ -17,7 +17,11 @@ import {
   remarkFigra,
   renderFigraBlockHtml,
 } from '../dist/markdown.js';
-import { configureFigraRuntime, getDefaultWasmUrl } from '../dist/wasm.js';
+import {
+  configureFigraRuntime,
+  getDefaultWasmUrl,
+  getSharedFigraRuntime,
+} from '../dist/wasm.js';
 
 register('./solid-loader.mjs', import.meta.url);
 
@@ -30,8 +34,16 @@ test('SSR safety: importing and calling SDK entrypoints in Node without DOM does
   assert.doesNotThrow(() => stop());
 
   const prev = getDefaultWasmUrl();
-  configureFigraRuntime({ wasmUrl: '/assets/figra_wasm_slim.wasm' });
-  assert.equal(getDefaultWasmUrl(), '/assets/figra_wasm_slim.wasm');
+  configureFigraRuntime({ wasmUrl: '/a.wasm' });
+  assert.equal(getDefaultWasmUrl(), '/a.wasm');
+  configureFigraRuntime({ wasmSource: new Uint8Array([0, 97, 115, 109]) });
+  configureFigraRuntime({ wasmUrl: '/b.wasm' });
+  // Requesting explicit '/a.wasm' after wasmSource + URL change must NOT return cached '/a.wasm' from source
+  const explicitA = getSharedFigraRuntime('/a.wasm');
+  const defaultB = getSharedFigraRuntime();
+  assert.notEqual(explicitA, defaultB);
+  await assert.rejects(explicitA);
+  await assert.rejects(defaultB);
   configureFigraRuntime({ wasmUrl: prev });
 
   globalThis.__figraTestSolid = {

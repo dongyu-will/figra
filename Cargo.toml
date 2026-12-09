@@ -8,6 +8,7 @@ members = [
     "crates/figra-wasm",
     "crates/figra-cli",
     "crates/figra-svg",
+    "crates/figra-mcp",
 ]
 
 [workspace.package]

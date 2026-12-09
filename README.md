@@ -2,7 +2,7 @@
 
 > **AI-native declarative math diagram language & pure Rust/WASM engine — *"Mermaid for Math"*.**
 
-[中文文档](./README.zh-CN.md) · [AI DSL Spec](./docs/AI_DSL_SPEC.md) · [LLM Quick Ref (`llms.txt`)](./llms.txt) · [Roadmap](./PRODUCT.md)
+[中文文档](./README.zh-CN.md) · [AI DSL Spec](./docs/AI_DSL_SPEC.md) · [Integrations](./docs/INTEGRATIONS.md) · [Benchmarks](./benchmarks/README.md) · [LLM Quick Ref (`llms.txt`)](./llms.txt) · [Roadmap](./PRODUCT.md)
 
 Figra turns compact, human- and LLM-readable math DSL blocks (```` ```figra ````) into interactive 2D/3D mathematical diagrams in the browser—complete with KaTeX labels, automatic viewport inference, and a **deterministic quality audit gate** that enables LLM self-correction loops.
 
@@ -64,7 +64,10 @@ projection3d Dxy of par onto xy, coord=0, drops=4, color=secondary_curve, fill=s
 | [`crates/figra-wasm`](./crates/figra-wasm) | WASM FFI adapter (`default = ["dsl", "audit"]`, slim `dsl`, and runtime-only builds) |
 | [`crates/figra-svg`](./crates/figra-svg) | Pure Rust headless SVG renderer over `DisplayList` / `Scene` (themes, patterns, Unicode/LaTeX labels) |
 | [`crates/figra-cli`](./crates/figra-cli) | Headless `figra-cli audit`, `eval`, and `render` CLI with `self_correction_prompt` & SVG output |
-| [`web/`](./web) | `<figra-diagram>` Web SDK (`src/sdk/`), visual batch review workbench (`src/workbench/`), demo & DSL studio (`src/demo/`) |
+| [`crates/figra-mcp`](./crates/figra-mcp) | Pure Rust stdio MCP server (`figra_compile`, `figra_audit`, `figra_render_svg`, `figra_dsl_spec`) |
+| [`web/`](./web) | `<figra-diagram>` Web SDK (`src/sdk/`), visual batch review workbench (`src/workbench/`), Playground (`src/demo/`) |
+| [`integrations/obsidian-figra/`](./integrations/obsidian-figra) | Offline Obsidian plugin rendering ```` ```figra ```` blocks with `figra_wasm_slim.wasm` |
+| [`skills/figra/`](./skills/figra/SKILL.md) & [`benchmarks/`](./benchmarks/README.md) | Official Agent Skill & public LLM Math-Diagram Benchmark harness |
 
 ---
 
@@ -75,11 +78,11 @@ projection3d Dxy of par onto xy, coord=0, drops=4, color=secondary_curve, fill=s
   - `figra/markdown` — `markdownItFigra`, `remarkFigra`, `renderFigraBlockHtml`, `detectStreamingFigraFence`, `hydrateFigraMarkdown`.
   - `figra/solid` — `<FigraDiagram />` wrapper compatible with both SolidJS 2.0 (`createEffect` compute/apply + `onSettled`) and Solid 1.x.
   - `figra/wasm` & `figra/wasm/figra_wasm_slim.wasm` — Shared WASM loader and slim runtime (`~`dsl-only build).
-- **Delivered in Phase 3**:
-  - Rust headless SVG renderer (`figra-svg` + `figra-cli render`) for static sites, READMEs, LaTeX/Typst, and server pipelines.
-  - Public interactive Playground with live quality audit, `#playground=...` shareable URLs, and one-click Markdown/SVG/PNG copy & export.
-- **Upcoming Tracks (Phase 4)**:
-  - AI Agents (`llms.txt`, `figra-mcp`, Agent Skill, public LLM Benchmark) + `obsidian-figra`.
+- **Delivered in Phase 4**:
+  - AI Agent ecosystem: pure Rust `figra-mcp` stdio server, official Agent Skill (`skills/figra/SKILL.md`), and public LLM Math-Diagram Benchmark (`benchmarks/`).
+  - Notes & docs integrations: offline `integrations/obsidian-figra` plugin and VitePress / Astro / SolidJS 2.0 guides (`docs/INTEGRATIONS.md`).
+- **Next (Phase 5 / v1.0)**:
+  - Real-world host validation (`daguan-2.0`), expanded Euclidean geometry & 3D occlusion polish, optional thin node-`id` highlight/visibility hooks (keeping the DSL purely declarative), and DSL Spec v1.0 freeze with public multi-model benchmark results.
 
 See [`PRODUCT.md`](./PRODUCT.md) for full milestone details.
 

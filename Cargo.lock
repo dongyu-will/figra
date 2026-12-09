@@ -43,6 +43,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "figra-mcp"
+version = "0.1.0"
+dependencies = [
+ "figra-cli",
+ "figra-core",
+ "figra-dsl",
+ "figra-scene",
+ "figra-svg",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "figra-scene"
 version = "0.1.0"
 dependencies = [

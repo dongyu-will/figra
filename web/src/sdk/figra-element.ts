@@ -12,7 +12,7 @@ import type {
   ThemeMode,
   ThemePreference,
 } from './types.js';
-import { FigraWasm } from './wasm.js';
+import { FigraWasm, type FigraWasmSource } from './wasm.js';
 
 export interface FigraRuntime {
   wasm: FigraWasm;
@@ -22,10 +22,23 @@ export interface FigraRuntime {
 const runtimeCache = new Map<string, Promise<FigraRuntime>>();
 let sharedMeasurer: KatexMeasurer | null = null;
 let defaultWasmUrl = '/figra_wasm.wasm';
+let defaultWasmSource: FigraWasmSource | null = null;
+let defaultSourceVersion = 0;
 
-export function configureFigraRuntime(options: { wasmUrl?: string }): void {
+export function configureFigraRuntime(options: {
+  wasmUrl?: string;
+  wasmSource?: FigraWasmSource;
+}): void {
   if (typeof options.wasmUrl === 'string' && options.wasmUrl.trim().length > 0) {
-    defaultWasmUrl = options.wasmUrl.trim();
+    const nextUrl = options.wasmUrl.trim();
+    if (defaultWasmUrl !== nextUrl && !options.wasmSource) {
+      defaultWasmSource = null;
+    }
+    defaultWasmUrl = nextUrl;
+  }
+  if (options.wasmSource !== undefined) {
+    defaultWasmSource = options.wasmSource;
+    defaultSourceVersion += 1;
   }
 }
 
@@ -33,16 +46,42 @@ export function getDefaultWasmUrl(): string {
   return defaultWasmUrl;
 }
 
-export function getSharedFigraRuntime(wasmUrl = defaultWasmUrl): Promise<FigraRuntime> {
-  let pending = runtimeCache.get(wasmUrl);
-  if (!pending) {
-    pending = FigraWasm.load(wasmUrl).then((wasm) => {
+export function getSharedFigraRuntime(
+  wasmUrl?: string,
+  sourceOverride?: FigraWasmSource,
+): Promise<FigraRuntime> {
+  if (sourceOverride !== undefined) {
+    return FigraWasm.load(sourceOverride).then((wasm) => {
       if (!sharedMeasurer) {
         sharedMeasurer = new KatexMeasurer();
       }
       return { wasm, measurer: sharedMeasurer };
     });
-    runtimeCache.set(wasmUrl, pending);
+  }
+
+  let cacheKey: string;
+  let loadTarget: FigraWasmSource;
+  if (typeof wasmUrl === 'string' && wasmUrl.trim().length > 0) {
+    const normalized = wasmUrl.trim();
+    cacheKey = `url:${normalized}`;
+    loadTarget = normalized;
+  } else if (defaultWasmSource !== null) {
+    cacheKey = `source:${defaultSourceVersion}`;
+    loadTarget = defaultWasmSource;
+  } else {
+    cacheKey = `url:${defaultWasmUrl}`;
+    loadTarget = defaultWasmUrl;
+  }
+
+  let pending = runtimeCache.get(cacheKey);
+  if (!pending) {
+    pending = FigraWasm.load(loadTarget).then((wasm) => {
+      if (!sharedMeasurer) {
+        sharedMeasurer = new KatexMeasurer();
+      }
+      return { wasm, measurer: sharedMeasurer };
+    });
+    runtimeCache.set(cacheKey, pending);
   }
   return pending;
 }
@@ -70,11 +109,11 @@ export class FigraDiagramElement extends BaseHTMLElement {
   }
 
   private view: FigraView | null = null;
-  private viewWasmUrl: string | null = null;
+  private viewRuntime: FigraRuntime | null = null;
   private viewScene: SceneJson | null = null;
   private activeRuntime: FigraRuntime | null = null;
   private resolvedScene: SceneJson | null = null;
-  private compiledDslCache: { wasmUrl: string; dsl: string; scene: SceneJson } | null = null;
+  private compiledDslCache: { runtime: FigraRuntime; dsl: string; scene: SceneJson } | null = null;
 
   private _scene: SceneJson | null = null;
   private _dsl: string | null = null;
@@ -413,7 +452,7 @@ export class FigraDiagramElement extends BaseHTMLElement {
     this.expandBtn = null;
     this.view?.dispose();
     this.view = null;
-    this.viewWasmUrl = null;
+    this.viewRuntime = null;
     this.viewScene = null;
     this.innerHTML = '';
   }
@@ -537,12 +576,14 @@ export class FigraDiagramElement extends BaseHTMLElement {
       return;
     }
     const seq = ++this.renderSeq;
-    const wasmUrl = this.wasmUrl;
+    const explicitWasmUrl = this._wasmUrl;
     const targetDsl = this._dsl;
     const targetScene = this._scene;
 
     try {
-      const runtime = await getSharedFigraRuntime(wasmUrl);
+      const runtime = explicitWasmUrl
+        ? await getSharedFigraRuntime(explicitWasmUrl)
+        : await getSharedFigraRuntime();
       if (!this.isConnected || seq !== this.renderSeq) {
         return;
       }
@@ -568,13 +609,13 @@ export class FigraDiagramElement extends BaseHTMLElement {
       if (!scene && targetDsl !== null) {
         if (
           this.compiledDslCache &&
-          this.compiledDslCache.wasmUrl === wasmUrl &&
+          this.compiledDslCache.runtime === runtime &&
           this.compiledDslCache.dsl === targetDsl
         ) {
           scene = this.compiledDslCache.scene;
         } else {
           scene = runtime.wasm.compileDsl(targetDsl);
-          this.compiledDslCache = { wasmUrl, dsl: targetDsl, scene };
+          this.compiledDslCache = { runtime, dsl: targetDsl, scene };
         }
       }
       if (!scene) {
@@ -586,7 +627,7 @@ export class FigraDiagramElement extends BaseHTMLElement {
       const effectiveWidth = this.computeEffectiveWidth(scene);
 
       let dl: DisplayList;
-      if (!this.view || this.viewWasmUrl !== wasmUrl) {
+      if (!this.view || this.viewRuntime !== runtime) {
         this.resetViewDom();
         this.view = new FigraView(this, {
           wasm: runtime.wasm,
@@ -599,7 +640,7 @@ export class FigraDiagramElement extends BaseHTMLElement {
           panZoomEnabled: this._panZoomEnabled,
           scrollGuard: this._scrollGuard,
         });
-        this.viewWasmUrl = wasmUrl;
+        this.viewRuntime = runtime;
         this.view.setSelectedNode(this._selectedNode);
         dl = this.view.setScene(scene);
       } else {

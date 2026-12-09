@@ -1,0 +1,16 @@
+[package]
+name = "figra-mcp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Stdio MCP (Model Context Protocol) server for Figra math diagrams"
+
+[dependencies]
+figra-cli = { path = "../figra-cli" }
+figra-core = { path = "../figra-core" }
+figra-dsl = { path = "../figra-dsl" }
+figra-scene = { path = "../figra-scene" }
+figra-svg = { path = "../figra-svg" }
+serde = { workspace = true }
+serde_json = { workspace = true }

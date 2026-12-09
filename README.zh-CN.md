@@ -2,7 +2,7 @@
 
 > **AI 原生声明式数学配图语言与纯 Rust / WASM 引擎——「AI 时代的数学版 Mermaid」。**
 
-[English README](./README.md) · [AI 出图规范](./docs/AI_DSL_SPEC.md) · [LLM 速查 (`llms.txt`)](./llms.txt) · [产品路线图](./PRODUCT.md)
+[English README](./README.md) · [AI 出图规范](./docs/AI_DSL_SPEC.md) · [生态集成指南](./docs/INTEGRATIONS.md) · [LLM 评测基准](./benchmarks/README.md) · [LLM 速查 (`llms.txt`)](./llms.txt) · [产品路线图](./PRODUCT.md)
 
 Figra 能把紧凑、人类与大模型都易读易写的数学 DSL（```` ```figra ````）实时渲染为网页端可交互的 2D / 3D 数学图形——原生集成 KaTeX 公式标注、自动视口推导，并内置**确定性出图质检门禁**以驱动大模型自愈重试闭环。
 
@@ -55,7 +55,10 @@ projection3d Dxy of par onto xy, coord=0, drops=4, color=secondary_curve, fill=s
 | [`crates/figra-wasm`](./crates/figra-wasm) | WASM FFI 适配层（支持 `default`、精简 `dsl`、纯运行时 3 档 feature） |
 | [`crates/figra-svg`](./crates/figra-svg) | 纯 Rust 无头 SVG 渲染器（消费 `DisplayList` / `Scene`，支持亮/暗主题与图案填充） |
 | [`crates/figra-cli`](./crates/figra-cli) | 无头命令行 `figra-cli audit` / `eval` / `render` 批量评测、自愈提示与 SVG 导出 |
-| [`web/`](./web) | `<figra-diagram>` Web SDK（`src/sdk/`）、M3 批量审阅微调台（`src/workbench/`）与演示工坊（`src/demo/`） |
+| [`crates/figra-mcp`](./crates/figra-mcp) | 纯 Rust 标准输入输出 MCP Server（`figra_compile` / `figra_audit` / `figra_render_svg` / `figra_dsl_spec`） |
+| [`web/`](./web) | `<figra-diagram>` Web SDK（`src/sdk/`）、M3 批量审阅微调台（`src/workbench/`）与 Playground（`src/demo/`） |
+| [`integrations/obsidian-figra/`](./integrations/obsidian-figra) | 离线 WASM 版 Obsidian 插件，在笔记中直接渲染 ```` ```figra ```` 代码块 |
+| [`skills/figra/`](./skills/figra/SKILL.md) & [`benchmarks/`](./benchmarks/README.md) | 官方 Agent Skill 与可复现 LLM 数学出图评测框架 |
 
 ---
 
@@ -66,11 +69,11 @@ projection3d Dxy of par onto xy, coord=0, drops=4, color=secondary_curve, fill=s
   - `figra/markdown` — `markdownItFigra`、`remarkFigra`、`renderFigraBlockHtml`、`detectStreamingFigraFence`、`hydrateFigraMarkdown`。
   - `figra/solid` — `<FigraDiagram />` 包装组件（原生兼容 SolidJS 2.0 `createEffect` 双阶段与 `onSettled` 清理返回值，并向下兼容 Solid 1.x）。
   - `figra/wasm` 与 `figra/wasm/figra_wasm_slim.wasm` — 共享 WASM 运行时与精简包体。
-- **Phase 3 已交付**：
-  - Rust 原生无头矢量导出（`figra-svg` + `figra-cli render`），适配静态博客、README、LaTeX/Typst 与服务端批处理；
-  - 公开在线 Playground，内置实时质检面板、`#playground=...` 链接分享与一键复制 Markdown/SVG/DSL 及导出 SVG/PNG。
-- **后续演进路线（Phase 4）**：
-  - AI Agent 生态（[`llms.txt`](./llms.txt)、`figra-mcp`、Agent Skill、公开 LLM 评测基准）+ `obsidian-figra` 插件。
+- **Phase 4 已交付**：
+  - **AI Agent 生态**：纯 Rust `figra-mcp` Server、官方 Agent Skill（[`skills/figra/SKILL.md`](./skills/figra/SKILL.md)）与可复现 LLM 评测基准（[`benchmarks/`](./benchmarks/README.md)）；
+  - **理科写作与笔记生态**：离线 `integrations/obsidian-figra` 插件与 VitePress / Astro / SolidJS 2.0 集成指南（[`docs/INTEGRATIONS.md`](./docs/INTEGRATIONS.md)）。
+- **后续演进路线（Phase 5 / v1.0）**：
+  - `daguan-2.0` 标杆宿主实战打磨、平面几何与 3D 遮挡精细化、按需提供极薄节点 `id` 高亮/显隐运行时钩子（DSL 保持纯静态声明），以及 DSL Spec v1.0 锁定与公开多模型评测发布。
 
 完整规划见 [`PRODUCT.md`](./PRODUCT.md)。
 

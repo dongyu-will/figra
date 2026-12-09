@@ -30,7 +30,7 @@
 
 ## 3. 开源推进路线图（Phase 1 → v1.0）
 
-### Phase 1：开源基础与资产脱敏（🎯 当前阶段）
+### Phase 1：开源基础与资产脱敏（✅ 已完成）
 - 启用 `MIT OR Apache-2.0` 双许可，补齐英文主版 `README.md`、`README.zh-CN.md` 与 `llms.txt`；
 - 清理涉版权题干与内部来源编号，保留全部 42 组基准与 21 组场景夹具并通过全量门禁。
 
@@ -43,14 +43,14 @@
 - **Rust 原生无头渲染（`figra-svg` + `figra-cli render`）**：消费平台无关 `DisplayList` 直接输出干净 SVG（支持亮/暗主题、透明背景、`UnicodeText` / `RawLatex`、图案填充与裁剪），打通 SSG 博客、GitHub README、LaTeX/Typst 与服务端批量出图；
 - **公开 Playground & Gallery**：升级在线演练场为默认入口，支持 `#playground=...` URL 分享、实时质检反馈、一键复制 Markdown/SVG/DSL 与导出 SVG/PNG，画廊支持一键打开至 Playground。
 
-### Phase 4：双渠道生态破圈（v0.2）（🎯 下一阶段）
-- **AI 生态套件**：发布轻量 `figra-mcp` Server 与 Agent Skill，以及公开的 **LLM Math-Diagram Benchmark**（横评主流大模型一次通过率与自愈率）；
-- **笔记与文档生态**：发布 `obsidian-figra` 插件及 VitePress / Astro 集成方案。
+### Phase 4：双渠道生态破圈（v0.2）（✅ 已完成）
+- **AI 生态套件**：发布纯 Rust 标准输入输出 MCP Server（`crates/figra-mcp`，暴露 `figra_compile` / `figra_audit` / `figra_render_svg` / `figra_dsl_spec`）、官方 Agent Skill（[`skills/figra/SKILL.md`](./skills/figra/SKILL.md)）及可复现公开评测框架（[`benchmarks/`](./benchmarks/README.md)）；
+- **笔记与文档生态**：发布离线 WASM 版 Obsidian 插件（[`integrations/obsidian-figra/`](./integrations/obsidian-figra/README.md)）与 VitePress / Astro / SolidJS 2.0 集成指南（[`docs/INTEGRATIONS.md`](./docs/INTEGRATIONS.md)）。
 
-### Phase 5：交互叙事与 DSL v1.0（v0.5 → v1.0）
-- **`step` / `layer` 分步交互叙事**：「隐藏剧透 → 分步高亮推导」及文本/公式点击双向联动；
+### Phase 5：宿主实战打磨与 DSL v1.0（v0.5 → v1.0）（🎯 下一阶段）
+- **标杆宿主实战打磨（`daguan-2.0`）**：在真实题库与流量中收口布局避让、端到端渲染与交互细节；DSL 保持纯静态声明（不引入 `step`/`layer` 状态机语法），仅在宿主确有需求时提供极薄的按节点 `id` 高亮/显隐运行时钩子；
 - **平面几何与 3D 渲染深化**：等长/等角标记、圆弧标注、更多几何约束及更精细的 3D 遮挡消隐；
-- **DSL Spec v1.0 锁定**：稳定语义与语法向后兼容性。
+- **DSL Spec v1.0 锁定与公开评测发布**：稳定语法与语义向后兼容性，并发布多模型实测 Benchmark 对比数据。
 
 ## 4. 明确非目标（Non-Goals）
 
