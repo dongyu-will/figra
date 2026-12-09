@@ -1,0 +1,724 @@
+#![forbid(unsafe_code)]
+
+pub mod latex;
+pub mod palette;
+
+use crate::latex::latex_to_unicode;
+use crate::palette::{PaletteOverrides, resolve_color};
+use figra_core::{
+    CompiledScene, CoreError, DisplayItem, DisplayList, HeuristicLabelMeasurer, PathCommand,
+    SceneSession,
+};
+use figra_scene::{DashPattern, FillPattern, PointMarker, Scene, ThemeMode};
+use std::collections::HashMap;
+use std::fmt::Write as _;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SvgLabelMode {
+    #[default]
+    UnicodeText,
+    RawLatex,
+}
+
+#[derive(Debug, Clone)]
+pub struct SvgOptions {
+    pub title: Option<String>,
+    pub label_mode: SvgLabelMode,
+    pub include_xml_header: bool,
+    pub background: bool,
+    pub font_family: String,
+    pub id_prefix: Option<String>,
+    pub palette_overrides: Option<PaletteOverrides>,
+}
+
+impl Default for SvgOptions {
+    fn default() -> Self {
+        Self {
+            title: None,
+            label_mode: SvgLabelMode::UnicodeText,
+            include_xml_header: false,
+            background: true,
+            font_family: "KaTeX_Main, 'Times New Roman', Georgia, serif".to_owned(),
+            id_prefix: None,
+            palette_overrides: None,
+        }
+    }
+}
+
+fn fmt_num(v: f64) -> String {
+    if !v.is_finite() {
+        return "0".to_owned();
+    }
+    let rounded = (v * 1000.0).round() / 1000.0;
+    let normalized = if rounded == 0.0 { 0.0 } else { rounded };
+    if (normalized.fract()).abs() < 1e-9 {
+        format!("{normalized:.0}")
+    } else {
+        let mut s = format!("{normalized:.3}");
+        while s.ends_with('0') {
+            s.pop();
+        }
+        if s.ends_with('.') {
+            s.pop();
+        }
+        s
+    }
+}
+
+fn is_valid_xml_char(ch: char) -> bool {
+    let code = ch as u32;
+    matches!(code, 0x9 | 0xA | 0xD | 0x20..=0xD7FF | 0xE000..=0xFFFD | 0x10000..=0x10FFFF)
+}
+
+fn escape_xml(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        if !is_valid_xml_char(ch) {
+            continue;
+        }
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+fn sanitize_id_prefix(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' {
+            out.push(ch);
+        } else {
+            out.push('-');
+        }
+    }
+    if out.is_empty() || !out.as_bytes()[0].is_ascii_alphabetic() {
+        format!("figra-{out}")
+    } else {
+        out
+    }
+}
+
+fn default_id_prefix(dl: &DisplayList) -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    let feed = |h: &mut u64, bytes: &[u8]| {
+        for &b in bytes {
+            *h ^= u64::from(b);
+            *h = h.wrapping_mul(0x0100_0000_01b3);
+        }
+    };
+    feed(&mut hash, &dl.width.to_bits().to_le_bytes());
+    feed(&mut hash, &dl.height.to_bits().to_le_bytes());
+    feed(
+        &mut hash,
+        match dl.theme {
+            ThemeMode::Light => b"L",
+            ThemeMode::Dark => b"D",
+        },
+    );
+    feed(&mut hash, &dl.items.len().to_le_bytes());
+    for item in &dl.items {
+        match item {
+            DisplayItem::Path { commands, .. } => {
+                feed(&mut hash, b"P");
+                feed(&mut hash, &commands.len().to_le_bytes());
+            }
+            DisplayItem::Fill { commands, .. } => {
+                feed(&mut hash, b"F");
+                feed(&mut hash, &commands.len().to_le_bytes());
+            }
+            DisplayItem::PointMarker { center, .. } => {
+                feed(&mut hash, b"M");
+                feed(&mut hash, &center.x.to_bits().to_le_bytes());
+                feed(&mut hash, &center.y.to_bits().to_le_bytes());
+            }
+            DisplayItem::ArrowHead { tip, .. } => {
+                feed(&mut hash, b"A");
+                feed(&mut hash, &tip.x.to_bits().to_le_bytes());
+            }
+            DisplayItem::MathLabel { latex, .. } => {
+                feed(&mut hash, b"T");
+                feed(&mut hash, latex.as_bytes());
+            }
+        }
+    }
+    format!("figra-{:08x}", (hash as u32))
+}
+
+fn commands_to_svg_path(commands: &[PathCommand]) -> String {
+    let mut out = String::new();
+    for (idx, cmd) in commands.iter().enumerate() {
+        if idx > 0 {
+            out.push(' ');
+        }
+        match cmd {
+            PathCommand::MoveTo { x, y } => {
+                let _ = write!(out, "M {} {}", fmt_num(*x), fmt_num(*y));
+            }
+            PathCommand::LineTo { x, y } => {
+                let _ = write!(out, "L {} {}", fmt_num(*x), fmt_num(*y));
+            }
+            PathCommand::QuadTo { cx, cy, x, y } => {
+                let _ = write!(
+                    out,
+                    "Q {} {} {} {}",
+                    fmt_num(*cx),
+                    fmt_num(*cy),
+                    fmt_num(*x),
+                    fmt_num(*y)
+                );
+            }
+            PathCommand::CubicTo {
+                c1x,
+                c1y,
+                c2x,
+                c2y,
+                x,
+                y,
+            } => {
+                let _ = write!(
+                    out,
+                    "C {} {} {} {} {} {}",
+                    fmt_num(*c1x),
+                    fmt_num(*c1y),
+                    fmt_num(*c2x),
+                    fmt_num(*c2y),
+                    fmt_num(*x),
+                    fmt_num(*y)
+                );
+            }
+            PathCommand::Close => out.push('Z'),
+        }
+    }
+    out
+}
+
+fn dash_array_attr(dash: &DashPattern) -> String {
+    match dash {
+        DashPattern::Solid => String::new(),
+        DashPattern::Dashed => " stroke-dasharray=\"6 4\"".to_owned(),
+        DashPattern::Dotted => " stroke-dasharray=\"2 3.5\"".to_owned(),
+        DashPattern::Custom(arr) if !arr.is_empty() => {
+            let joined: Vec<String> = arr.iter().map(|v| fmt_num(*v)).collect();
+            format!(" stroke-dasharray=\"{}\"", joined.join(" "))
+        }
+        DashPattern::Custom(_) => String::new(),
+    }
+}
+
+fn pattern_key(pattern: &FillPattern, color: &str, opacity: f64) -> String {
+    let op = fmt_num(opacity);
+    match pattern {
+        FillPattern::Solid => String::new(),
+        FillPattern::Hatch {
+            angle_deg,
+            spacing_px,
+            stroke_width,
+        } => format!(
+            "h|{}|{}|{}|{}|{}",
+            color,
+            op,
+            fmt_num(*angle_deg),
+            fmt_num(*spacing_px),
+            fmt_num(*stroke_width)
+        ),
+        FillPattern::Crosshatch {
+            angle_deg,
+            spacing_px,
+            stroke_width,
+        } => format!(
+            "c|{}|{}|{}|{}|{}",
+            color,
+            op,
+            fmt_num(*angle_deg),
+            fmt_num(*spacing_px),
+            fmt_num(*stroke_width)
+        ),
+        FillPattern::Dots {
+            spacing_px,
+            radius_px,
+        } => format!(
+            "d|{}|{}|{}|{}",
+            color,
+            op,
+            fmt_num(*spacing_px),
+            fmt_num(*radius_px)
+        ),
+    }
+}
+
+fn build_pattern_def(id: &str, pattern: &FillPattern, color: &str, opacity: f64) -> String {
+    let esc_color = escape_xml(color);
+    let op = fmt_num(opacity);
+    match pattern {
+        FillPattern::Solid => String::new(),
+        FillPattern::Dots {
+            spacing_px,
+            radius_px,
+        } => {
+            let sp = spacing_px.max(2.0);
+            let r = radius_px.max(0.5);
+            let c = fmt_num(sp / 2.0);
+            let sp_s = fmt_num(sp);
+            format!(
+                "<pattern id=\"{id}\" width=\"{sp_s}\" height=\"{sp_s}\" patternUnits=\"userSpaceOnUse\">\
+                 <circle cx=\"{c}\" cy=\"{c}\" r=\"{}\" fill=\"{esc_color}\" fill-opacity=\"{op}\" />\
+                 </pattern>",
+                fmt_num(r)
+            )
+        }
+        FillPattern::Hatch {
+            angle_deg,
+            spacing_px,
+            stroke_width,
+        }
+        | FillPattern::Crosshatch {
+            angle_deg,
+            spacing_px,
+            stroke_width,
+        } => {
+            let sp = spacing_px.max(2.0);
+            let sw = stroke_width.max(0.5);
+            let half = fmt_num(sp / 2.0);
+            let sp_s = fmt_num(sp);
+            let sw_s = fmt_num(sw);
+            let rot = fmt_num(-angle_deg);
+            let cross = if matches!(pattern, FillPattern::Crosshatch { .. }) {
+                format!(
+                    "<line x1=\"{half}\" y1=\"0\" x2=\"{half}\" y2=\"{sp_s}\" stroke=\"{esc_color}\" stroke-width=\"{sw_s}\" stroke-opacity=\"{op}\" />"
+                )
+            } else {
+                String::new()
+            };
+            format!(
+                "<pattern id=\"{id}\" width=\"{sp_s}\" height=\"{sp_s}\" patternUnits=\"userSpaceOnUse\" patternTransform=\"rotate({rot})\">\
+                 <line x1=\"0\" y1=\"{half}\" x2=\"{sp_s}\" y2=\"{half}\" stroke=\"{esc_color}\" stroke-width=\"{sw_s}\" stroke-opacity=\"{op}\" />\
+                 {cross}\
+                 </pattern>"
+            )
+        }
+    }
+}
+
+pub fn render_display_list_svg(dl: &DisplayList, options: &SvgOptions) -> String {
+    let overrides = options.palette_overrides.as_ref();
+    let prefix = options
+        .id_prefix
+        .as_deref()
+        .map(sanitize_id_prefix)
+        .unwrap_or_else(|| default_id_prefix(dl));
+    let mut defs = String::new();
+    let clip_id = format!("{prefix}-clip");
+    if let Some(r) = &dl.plot_clip_rect {
+        let _ = write!(
+            defs,
+            "<clipPath id=\"{clip_id}\"><rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" /></clipPath>",
+            fmt_num(r.x),
+            fmt_num(r.y),
+            fmt_num(r.width),
+            fmt_num(r.height)
+        );
+    }
+
+    let mut pattern_ids: HashMap<String, String> = HashMap::new();
+    let mut pat_seq = 0usize;
+    let mut body = String::new();
+
+    if options.background {
+        let bg = escape_xml(resolve_color(&dl.background, dl.theme, overrides));
+        let _ = write!(
+            body,
+            "<rect x=\"0\" y=\"0\" width=\"{}\" height=\"{}\" fill=\"{bg}\" />",
+            fmt_num(dl.width),
+            fmt_num(dl.height)
+        );
+    }
+
+    for item in &dl.items {
+        let is_clipped = match item {
+            DisplayItem::Path { clipped, .. } | DisplayItem::Fill { clipped, .. } => {
+                *clipped && dl.plot_clip_rect.is_some()
+            }
+            _ => false,
+        };
+        let clip_attr = if is_clipped {
+            format!(" clip-path=\"url(#{clip_id})\"")
+        } else {
+            String::new()
+        };
+
+        match item {
+            DisplayItem::Fill { commands, fill, .. } => {
+                let d = commands_to_svg_path(commands);
+                if d.is_empty() {
+                    continue;
+                }
+                let fill_color = resolve_color(&fill.color, dl.theme, overrides);
+                let esc_color = escape_xml(fill_color);
+                if matches!(fill.pattern, FillPattern::Solid) {
+                    let _ = write!(
+                        body,
+                        "<path d=\"{d}\" fill=\"{esc_color}\" fill-opacity=\"{}\" fill-rule=\"evenodd\"{clip_attr} />",
+                        fmt_num(fill.opacity)
+                    );
+                } else {
+                    if fill.background_opacity > 0.0 {
+                        let _ = write!(
+                            body,
+                            "<path d=\"{d}\" fill=\"{esc_color}\" fill-opacity=\"{}\" fill-rule=\"evenodd\"{clip_attr} />",
+                            fmt_num(fill.background_opacity)
+                        );
+                    }
+                    let key = pattern_key(&fill.pattern, fill_color, fill.opacity);
+                    let pat_id = if let Some(existing) = pattern_ids.get(&key) {
+                        existing.clone()
+                    } else {
+                        pat_seq += 1;
+                        let id = format!("{prefix}-pat-{pat_seq}");
+                        defs.push_str(&build_pattern_def(
+                            &id,
+                            &fill.pattern,
+                            fill_color,
+                            fill.opacity,
+                        ));
+                        pattern_ids.insert(key, id.clone());
+                        id
+                    };
+                    let _ = write!(
+                        body,
+                        "<path d=\"{d}\" fill=\"url(#{pat_id})\" fill-rule=\"evenodd\"{clip_attr} />"
+                    );
+                }
+            }
+            DisplayItem::Path {
+                commands, stroke, ..
+            } => {
+                let d = commands_to_svg_path(commands);
+                if d.is_empty() {
+                    continue;
+                }
+                let stroke_color = escape_xml(resolve_color(&stroke.color, dl.theme, overrides));
+                let dash = dash_array_attr(&stroke.dash);
+                let _ = write!(
+                    body,
+                    "<path d=\"{d}\" fill=\"none\" stroke=\"{stroke_color}\" stroke-width=\"{}\" stroke-opacity=\"{}\" stroke-linecap=\"round\" stroke-linejoin=\"round\"{dash}{clip_attr} />",
+                    fmt_num(stroke.width),
+                    fmt_num(stroke.opacity)
+                );
+            }
+            DisplayItem::PointMarker {
+                center,
+                radius_px,
+                shape,
+                fill,
+                stroke,
+                ..
+            } => {
+                if *shape == PointMarker::None {
+                    continue;
+                }
+                let fill_hex = match shape {
+                    PointMarker::Solid => resolve_color(fill, dl.theme, overrides),
+                    PointMarker::Hollow => resolve_color(&dl.background, dl.theme, overrides),
+                    PointMarker::None => unreachable!(),
+                };
+                let stroke_attr = if let Some(s) = stroke {
+                    format!(
+                        " stroke=\"{}\" stroke-width=\"{}\" stroke-opacity=\"{}\"",
+                        escape_xml(resolve_color(&s.color, dl.theme, overrides)),
+                        fmt_num(s.width),
+                        fmt_num(s.opacity)
+                    )
+                } else if *shape == PointMarker::Hollow {
+                    format!(
+                        " stroke=\"{}\" stroke-width=\"1.8\"",
+                        escape_xml(resolve_color(fill, dl.theme, overrides))
+                    )
+                } else {
+                    String::new()
+                };
+                let _ = write!(
+                    body,
+                    "<circle cx=\"{}\" cy=\"{}\" r=\"{}\" fill=\"{}\"{stroke_attr} />",
+                    fmt_num(center.x),
+                    fmt_num(center.y),
+                    fmt_num(*radius_px),
+                    escape_xml(fill_hex)
+                );
+            }
+            DisplayItem::ArrowHead {
+                tip,
+                dir,
+                size_px,
+                color,
+                ..
+            } => {
+                let [ux, uy] = *dir;
+                let px = -uy;
+                let py = ux;
+                let len = *size_px;
+                let half_w = *size_px * 0.42;
+                let bx = tip.x - ux * len;
+                let by = tip.y - uy * len;
+                let pts = format!(
+                    "{},{} {},{} {},{}",
+                    fmt_num(tip.x),
+                    fmt_num(tip.y),
+                    fmt_num(bx + px * half_w),
+                    fmt_num(by + py * half_w),
+                    fmt_num(bx - px * half_w),
+                    fmt_num(by - py * half_w)
+                );
+                let _ = write!(
+                    body,
+                    "<polygon points=\"{pts}\" fill=\"{}\" />",
+                    escape_xml(resolve_color(color, dl.theme, overrides))
+                );
+            }
+            DisplayItem::MathLabel {
+                box_rect,
+                baseline_y,
+                latex,
+                font_size,
+                color,
+                ..
+            } => {
+                let text = match options.label_mode {
+                    SvgLabelMode::UnicodeText => latex_to_unicode(latex),
+                    SvgLabelMode::RawLatex => latex.clone(),
+                };
+                let _ = write!(
+                    body,
+                    "<text x=\"{}\" y=\"{}\" fill=\"{}\" font-size=\"{}\" font-family=\"{}\" data-latex=\"{}\">{}</text>",
+                    fmt_num(box_rect.x),
+                    fmt_num(*baseline_y),
+                    escape_xml(resolve_color(color, dl.theme, overrides)),
+                    fmt_num(*font_size),
+                    escape_xml(&options.font_family),
+                    escape_xml(latex),
+                    escape_xml(&text)
+                );
+            }
+        }
+    }
+
+    let mut out = String::with_capacity(body.len() + defs.len() + 256);
+    if options.include_xml_header {
+        out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
+    }
+    let _ = write!(
+        out,
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{}\" height=\"{}\" viewBox=\"0 0 {} {}\">",
+        fmt_num(dl.width),
+        fmt_num(dl.height),
+        fmt_num(dl.width),
+        fmt_num(dl.height)
+    );
+    if let Some(title) = &options.title {
+        let _ = write!(out, "<title>{}</title>", escape_xml(title));
+    }
+    if !defs.is_empty() {
+        let _ = write!(out, "<defs>{defs}</defs>");
+    }
+    out.push_str(&body);
+    out.push_str("</svg>");
+    out
+}
+
+pub fn render_scene_svg(
+    scene: Scene,
+    theme: Option<ThemeMode>,
+    options: &SvgOptions,
+) -> Result<String, CoreError> {
+    let compiled = CompiledScene::compile(scene)?;
+    let mut session = SceneSession::new(compiled);
+    if let Some(t) = theme {
+        session.set_theme(t);
+    }
+    let dl = session.render(&HeuristicLabelMeasurer)?;
+    Ok(render_display_list_svg(&dl, options))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use figra_scene::{ColorRole, ColorSpec, ScreenPoint, ScreenRect};
+
+    fn sample_display_list() -> DisplayList {
+        DisplayList {
+            width: 480.0,
+            height: 320.0,
+            theme: ThemeMode::Light,
+            background: ColorSpec::Role(ColorRole::CanvasBg),
+            plot_clip_rect: Some(ScreenRect::new(40.0, 20.0, 400.0, 260.0)),
+            world_x_range: [-2.0, 2.0],
+            world_y_range: [-1.0, 3.0],
+            resolved_camera3d: None,
+            items: vec![
+                DisplayItem::Fill {
+                    source: Some("hatch".into()),
+                    clipped: true,
+                    commands: vec![
+                        PathCommand::MoveTo { x: 60.0, y: 200.0 },
+                        PathCommand::LineTo { x: 180.0, y: 100.0 },
+                        PathCommand::LineTo { x: 180.0, y: 200.0 },
+                        PathCommand::Close,
+                    ],
+                    fill: figra_core::FillPaint {
+                        color: ColorSpec::Role(ColorRole::ShadedFill),
+                        opacity: 0.4,
+                        pattern: FillPattern::Hatch {
+                            angle_deg: 45.0,
+                            spacing_px: 7.0,
+                            stroke_width: 1.2,
+                        },
+                        background_opacity: 0.1,
+                    },
+                },
+                DisplayItem::Fill {
+                    source: Some("dots".into()),
+                    clipped: true,
+                    commands: vec![
+                        PathCommand::MoveTo { x: 200.0, y: 200.0 },
+                        PathCommand::LineTo { x: 260.0, y: 140.0 },
+                        PathCommand::LineTo { x: 260.0, y: 200.0 },
+                        PathCommand::Close,
+                    ],
+                    fill: figra_core::FillPaint {
+                        color: ColorSpec::Role(ColorRole::Accent),
+                        opacity: 0.5,
+                        pattern: FillPattern::Dots {
+                            spacing_px: 6.0,
+                            radius_px: 1.5,
+                        },
+                        background_opacity: 0.0,
+                    },
+                },
+                DisplayItem::Path {
+                    source: Some("curve".into()),
+                    clipped: true,
+                    commands: vec![
+                        PathCommand::MoveTo { x: 60.0, y: 200.0 },
+                        PathCommand::CubicTo {
+                            c1x: 100.0,
+                            c1y: 120.0,
+                            c2x: 150.0,
+                            c2y: 90.0,
+                            x: 240.0,
+                            y: 80.0,
+                        },
+                    ],
+                    stroke: figra_core::StrokePaint {
+                        color: ColorSpec::Role(ColorRole::PrimaryCurve),
+                        width: 2.2,
+                        dash: DashPattern::Dashed,
+                        opacity: 1.0,
+                    },
+                },
+                DisplayItem::PointMarker {
+                    source: Some("P".into()),
+                    center: ScreenPoint::new(180.0, 100.0),
+                    radius_px: 4.0,
+                    shape: PointMarker::Hollow,
+                    fill: ColorSpec::Role(ColorRole::Accent),
+                    stroke: None,
+                },
+                DisplayItem::ArrowHead {
+                    source: Some("arr".into()),
+                    tip: ScreenPoint::new(240.0, 80.0),
+                    dir: [1.0, 0.0],
+                    size_px: 8.0,
+                    color: ColorSpec::Role(ColorRole::Accent),
+                },
+                DisplayItem::MathLabel {
+                    source: Some("L".into()),
+                    box_rect: ScreenRect::new(190.0, 84.0, 60.0, 20.0),
+                    baseline_y: 100.0,
+                    anchor: ScreenPoint::new(180.0, 100.0),
+                    latex: "\\frac{\\pi}{2} + \\sin(x) < 3".to_owned(),
+                    font_size: 14.0,
+                    color: ColorSpec::Role(ColorRole::LabelText),
+                },
+            ],
+        }
+    }
+
+    #[test]
+    fn renders_all_svg_primitives_patterns_and_escaping() {
+        let dl = sample_display_list();
+        let svg = render_display_list_svg(
+            &dl,
+            &SvgOptions {
+                title: Some("Sample <Plot> & Co".to_owned()),
+                include_xml_header: true,
+                id_prefix: Some("chart1".to_owned()),
+                ..Default::default()
+            },
+        );
+        assert!(svg.starts_with("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<svg "));
+        assert!(svg.ends_with("</svg>"));
+        assert!(svg.contains("<title>Sample &lt;Plot&gt; &amp; Co</title>"));
+        assert!(svg.contains("<clipPath id=\"chart1-clip\">"));
+        assert!(svg.contains("<pattern id=\"chart1-pat-1\""));
+        assert!(svg.contains("<pattern id=\"chart1-pat-2\""));
+        assert!(svg.contains("y1=\"3.5\""));
+        assert!(svg.contains("stroke-dasharray=\"6 4\""));
+        assert!(svg.contains("<circle cx=\"180\" cy=\"100\""));
+        assert!(svg.contains("<polygon points=\""));
+        assert!(svg.contains("(π)/(2) + sin(x) &lt; 3"));
+        assert!(!svg.contains("NaN"));
+        assert!(!svg.contains("inf"));
+    }
+
+    #[test]
+    fn isolates_default_ids_and_strips_xml_invalid_control_chars() {
+        let dl1 = sample_display_list();
+        let mut dl2 = sample_display_list();
+        dl2.width = 520.0;
+        let svg1 = render_display_list_svg(&dl1, &SvgOptions::default());
+        let svg2 = render_display_list_svg(&dl2, &SvgOptions::default());
+        assert_ne!(default_id_prefix(&dl1), default_id_prefix(&dl2));
+        assert!(svg1.contains(&format!("clipPath id=\"{}-clip\"", default_id_prefix(&dl1))));
+        assert!(svg2.contains(&format!("clipPath id=\"{}-clip\"", default_id_prefix(&dl2))));
+
+        let svg_ctrl = render_display_list_svg(
+            &dl1,
+            &SvgOptions {
+                title: Some("Bad\u{000B}Title\u{0000}Text".to_owned()),
+                ..Default::default()
+            },
+        );
+        assert!(svg_ctrl.contains("<title>BadTitleText</title>"));
+    }
+
+    #[test]
+    fn supports_transparent_dark_raw_latex_and_guards_non_finite() {
+        let mut dl = sample_display_list();
+        dl.theme = ThemeMode::Dark;
+        dl.items.push(DisplayItem::PointMarker {
+            source: None,
+            center: ScreenPoint::new(f64::NAN, -0.0),
+            radius_px: 3.0,
+            shape: PointMarker::Solid,
+            fill: ColorSpec::Hex("#ff00aa".to_owned()),
+            stroke: None,
+        });
+        let svg = render_display_list_svg(
+            &dl,
+            &SvgOptions {
+                background: false,
+                label_mode: SvgLabelMode::RawLatex,
+                ..Default::default()
+            },
+        );
+        assert!(!svg.contains("<rect x=\"0\" y=\"0\""));
+        assert!(svg.contains("\\frac{\\pi}{2}"));
+        assert!(svg.contains("fill=\"#ff00aa\""));
+        assert!(!svg.contains("NaN"));
+    }
+}

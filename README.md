@@ -62,7 +62,8 @@ projection3d Dxy of par onto xy, coord=0, drops=4, color=secondary_curve, fill=s
 | [`crates/figra-core`](./crates/figra-core) | Topological DAG engine, auto-viewport, 8-dir label placement, 3D projection, `DisplayList`, `QualityReport` |
 | [`crates/figra-dsl`](./crates/figra-dsl) | Line-level DSL compiler, syntax desugaring, multi-error diagnostics & suggestions |
 | [`crates/figra-wasm`](./crates/figra-wasm) | WASM FFI adapter (`default = ["dsl", "audit"]`, slim `dsl`, and runtime-only builds) |
-| [`crates/figra-cli`](./crates/figra-cli) | Headless `figra-cli audit` & `figra-cli eval` batch evaluator with `self_correction_prompt` |
+| [`crates/figra-svg`](./crates/figra-svg) | Pure Rust headless SVG renderer over `DisplayList` / `Scene` (themes, patterns, Unicode/LaTeX labels) |
+| [`crates/figra-cli`](./crates/figra-cli) | Headless `figra-cli audit`, `eval`, and `render` CLI with `self_correction_prompt` & SVG output |
 | [`web/`](./web) | `<figra-diagram>` Web SDK (`src/sdk/`), visual batch review workbench (`src/workbench/`), demo & DSL studio (`src/demo/`) |
 
 ---
@@ -74,9 +75,11 @@ projection3d Dxy of par onto xy, coord=0, drops=4, color=secondary_curve, fill=s
   - `figra/markdown` — `markdownItFigra`, `remarkFigra`, `renderFigraBlockHtml`, `detectStreamingFigraFence`, `hydrateFigraMarkdown`.
   - `figra/solid` — `<FigraDiagram />` wrapper compatible with both SolidJS 2.0 (`createEffect` compute/apply + `onSettled`) and Solid 1.x.
   - `figra/wasm` & `figra/wasm/figra_wasm_slim.wasm` — Shared WASM loader and slim runtime (`~`dsl-only build).
-- **Upcoming Tracks**:
-  - **Phase 3**: Rust headless SVG renderer (`figra-svg` + `figra-cli render`) + public online Playground.
-  - **Phase 4**: AI Agents (`llms.txt`, `figra-mcp`, Agent Skill, public LLM Benchmark) + `obsidian-figra`.
+- **Delivered in Phase 3**:
+  - Rust headless SVG renderer (`figra-svg` + `figra-cli render`) for static sites, READMEs, LaTeX/Typst, and server pipelines.
+  - Public interactive Playground with live quality audit, `#playground=...` shareable URLs, and one-click Markdown/SVG/PNG copy & export.
+- **Upcoming Tracks (Phase 4)**:
+  - AI Agents (`llms.txt`, `figra-mcp`, Agent Skill, public LLM Benchmark) + `obsidian-figra`.
 
 See [`PRODUCT.md`](./PRODUCT.md) for full milestone details.
 
@@ -94,6 +97,9 @@ cargo run -p figra-cli -- eval fixtures/benchmark/math_suite_16.jsonl --strict
 
 # Audit a single .figra file from stdin
 cargo run -p figra-cli -- audit - --json < my_diagram.figra
+
+# Render a .figra or .json scene to headless SVG
+cargo run -p figra-cli -- render - -o diagram.svg --theme dark --strict < my_diagram.figra
 
 # Start local Web gallery, workbench & DSL studio
 pnpm --dir web dev

@@ -1,0 +1,11 @@
+[package]
+name = "figra-svg"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Pure Rust headless SVG renderer for Figra DisplayList and Scene"
+
+[dependencies]
+figra-scene = { path = "../figra-scene" }
+figra-core = { path = "../figra-core" }

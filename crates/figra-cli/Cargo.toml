@@ -9,5 +9,6 @@ rust-version.workspace = true
 figra-core = { path = "../figra-core" }
 figra-dsl = { path = "../figra-dsl" }
 figra-scene = { path = "../figra-scene" }
+figra-svg = { path = "../figra-svg" }
 serde = { workspace = true }
 serde_json = { workspace = true }

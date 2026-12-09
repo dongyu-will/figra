@@ -4,7 +4,7 @@ Pure Rust math diagram kernel + Web WASM `<figra-diagram>` SDK (distributed as a
 
 ## Three rules
 
-1. **One-way crate dependency isolation**: `figra-scene`, `figra-expr`, `figra-core`, and `figra-dsl` carry `#![forbid(unsafe_code)]` and must remain free of LaTeX layout engines and GUI/DOM frameworks. `figra-wasm` and `figra-cli` sit downstream as thin FFI/CLI adapters over `Scene` / `SceneSession` / `DisplayList`.
+1. **One-way crate dependency isolation**: `figra-scene`, `figra-expr`, `figra-core`, `figra-dsl`, and `figra-svg` carry `#![forbid(unsafe_code)]` and must remain free of LaTeX layout engines and GUI/DOM frameworks. `figra-wasm`, `figra-svg`, and `figra-cli` sit downstream as thin FFI/SVG/CLI adapters over `Scene` / `SceneSession` / `DisplayList`.
 2. **Single source of truth for Scene expressions & IR desugaring**: Register every `NodeKind` expression field in [`crates/figra-scene/src/visit.rs`](crates/figra-scene/src/visit.rs) (`SceneNode::visit_exprs`, `Scene::visit_axes_exprs`), node references in [`crates/figra-scene/src/node.rs`](crates/figra-scene/src/node.rs) (`SceneNode::explicit_node_refs`), and invariants in [`crates/figra-scene/src/validate.rs`](crates/figra-scene/src/validate.rs). `figra-core/src/dag.rs` and `figra-dsl/src/parser/mod.rs` both traverse via `visit_exprs`. Desugar DSL convenience syntax (`slice`, `polar_slice`, `vector`, `vector3d`) in [`crates/figra-dsl/src/parser/stmt_2d.rs`](crates/figra-dsl/src/parser/stmt_2d.rs) and [`crates/figra-dsl/src/parser/stmt_3d.rs`](crates/figra-dsl/src/parser/stmt_3d.rs) into unified `NodeKind` (`AreaBetween`, `PolarArea`, `Segment`, `Segment3d`).
 3. **Strict Web 3-layer boundary**: [`web/src/index.ts`](web/src/index.ts), [`web/src/markdown.ts`](web/src/markdown.ts), [`web/src/solid.ts`](web/src/solid.ts), and [`web/src/wasm.ts`](web/src/wasm.ts) export only runtime SDK modules under [`web/src/sdk/`](web/src/sdk/). `sdk/*` must never import from `workbench/` or `demo/`. Keep M3 review tooling in [`web/src/workbench/`](web/src/workbench/) and local gallery/DSL studio code in [`web/src/demo/`](web/src/demo/).
 
@@ -17,7 +17,8 @@ Pure Rust math diagram kernel + Web WASM `<figra-diagram>` SDK (distributed as a
 | Core Layout & Audit | `crates/figra-core/src/{dag,viewport,auto_viewport,placement,quality,display,scene3d}.rs`, `crates/figra-core/src/session/{mod,eval_2d,eval_3d,axes,emit_2d,emit_3d}.rs` | Topological DAG solve, `LabelMeasurer` trait + 8-dir placement, `DisplayList`, `HitIndex`, `QualityReport` |
 | DSL Compiler | `crates/figra-dsl/src/{lib,error}.rs`, `crates/figra-dsl/src/parser/{mod,tokens,attrs,directives,stmt_2d,stmt_3d}.rs` | Line-level DSL parser, syntax desugaring, multi-error diagnostics + edit-distance suggestions |
 | WASM FFI Adapter | `crates/figra-wasm/src/lib.rs`, `crates/figra-wasm/Cargo.toml` | Session handle FFI; features `default = ["dsl", "audit"]`, slim (`--no-default-features --features dsl`), runtime (`--no-default-features`) |
-| Headless Benchmark CLI | `crates/figra-cli/src/{lib,main}.rs` | `figra-cli audit` / `figra-cli eval` batch verification & `self_correction_prompt` generation |
+| Headless SVG Renderer | `crates/figra-svg/src/{lib,palette,latex}.rs` | Pure Rust `#![forbid(unsafe_code)]` `DisplayList` / `Scene` → SVG renderer (light/dark, hatch/dots patterns, Unicode/LaTeX labels) |
+| Headless CLI | `crates/figra-cli/src/{lib,main}.rs` | `figra-cli audit` / `eval` / `render` batch verification, SVG output & `self_correction_prompt` generation |
 | Web Runtime / Tools | `web/src/{index,markdown,solid,wasm}.ts`, `web/src/{sdk/,workbench/,demo/}` | Multi-entry `<figra-diagram>` SDK (`sdk/`), M3 review dock (`workbench/`), local demo gallery & studio (`demo/`) |
 
 ## Project Docs (Read On Demand)

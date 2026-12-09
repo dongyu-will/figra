@@ -39,11 +39,11 @@
 - **`<figra-diagram>` 生产特性**：原生直吃 `dsl` 属性、共享 WASM 与 KaTeX 测量缓存、`ResizeObserver` 自适应、`theme="light|dark|auto"`、默认防滚动劫持（`scroll-guard` + 按需交互 / 原生 `<dialog>` Lightbox 放大）、浏览器端导出 PNG / SVG；
 - **多宿主包装**：SolidJS 2.0 `<FigraDiagram />`（compute/apply 分离 + `onSettled` 清理返回值，零 reactivity diagnostics 警告）与 Markdown ```` ```figra ```` 插件（`markdownItFigra` / `remarkFigra` / `hydrateFigraMarkdown`，支持 AI 流式未闭合占位与错误降级）。
 
-### Phase 3：无头矢量导出 + 公开在线 Playground（🎯 下一阶段）
-- **Rust 原生无头渲染（`figra-svg` + `figra-cli render`）**：消费平台无关 `DisplayList` 直接输出干净 SVG，打通 SSG 博客、GitHub README、LaTeX/Typst 与服务端批量出图；
-- **公开 Playground & Gallery**：升级在线演练场，支持 URL 分享、实时质检反馈、2D/3D/参数滑块精选画廊及一键复制 Markdown/SVG/PNG。
+### Phase 3：无头矢量导出 + 公开在线 Playground（✅ 已完成）
+- **Rust 原生无头渲染（`figra-svg` + `figra-cli render`）**：消费平台无关 `DisplayList` 直接输出干净 SVG（支持亮/暗主题、透明背景、`UnicodeText` / `RawLatex`、图案填充与裁剪），打通 SSG 博客、GitHub README、LaTeX/Typst 与服务端批量出图；
+- **公开 Playground & Gallery**：升级在线演练场为默认入口，支持 `#playground=...` URL 分享、实时质检反馈、一键复制 Markdown/SVG/DSL 与导出 SVG/PNG，画廊支持一键打开至 Playground。
 
-### Phase 4：双渠道生态破圈（v0.2）
+### Phase 4：双渠道生态破圈（v0.2）（🎯 下一阶段）
 - **AI 生态套件**：发布轻量 `figra-mcp` Server 与 Agent Skill，以及公开的 **LLM Math-Diagram Benchmark**（横评主流大模型一次通过率与自愈率）；
 - **笔记与文档生态**：发布 `obsidian-figra` 插件及 VitePress / Astro 集成方案。
 

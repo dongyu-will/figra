@@ -4,8 +4,52 @@ use figra_core::{
     CompiledScene, HeuristicLabelMeasurer, QualityReport, QualityStatus, SceneSession,
 };
 use figra_dsl::{DslCompileReport, compile_dsl_with_diagnostics};
+use figra_scene::{Scene, ThemeMode};
+use figra_svg::{SvgOptions, render_display_list_svg};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+
+#[derive(Debug, Clone)]
+pub struct RenderSvgResult {
+    pub svg: String,
+    pub quality: QualityReport,
+    pub self_correction_prompt: Option<String>,
+}
+
+pub fn render_source_to_svg(
+    source: &str,
+    is_json: bool,
+    theme: Option<ThemeMode>,
+    svg_options: &SvgOptions,
+) -> Result<RenderSvgResult, String> {
+    let scene = if is_json {
+        Scene::from_json_str(source).map_err(|e| format!("invalid scene JSON: {e}"))?
+    } else {
+        let compile = compile_dsl_with_diagnostics(source);
+        if !compile.ok {
+            return Err(format_compile_correction_prompt(&compile));
+        }
+        compile.scene.expect("ok compile has scene")
+    };
+
+    let compiled =
+        CompiledScene::compile(scene).map_err(|e| format!("scene compilation failed: {e}"))?;
+    let mut session = SceneSession::new(compiled);
+    if let Some(t) = theme {
+        session.set_theme(t);
+    }
+    let res = session
+        .render_with_quality(&HeuristicLabelMeasurer)
+        .map_err(|e| format!("render failed: {e}"))?;
+    let svg = render_display_list_svg(&res.display_list, svg_options);
+    let self_correction_prompt = (res.quality.status == QualityStatus::Fail)
+        .then(|| format_quality_correction_prompt(&res.quality));
+    Ok(RenderSvgResult {
+        svg,
+        quality: res.quality,
+        self_correction_prompt,
+    })
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EvalItemReport {
@@ -315,5 +359,56 @@ mod tests {
         assert!(prompt.contains("primary_curve"));
         assert!(prompt.contains("E_UNKNOWN_KEYWORD"));
         assert!(prompt.contains("segment"));
+    }
+
+    #[test]
+    fn render_source_to_svg_handles_dsl_json_options_and_benchmarks() {
+        let dsl =
+            "size 480 320\nrange auto\nf(x) = x^2 on -2..2, color=primary_curve, label=\"y=x^2\"";
+        let dark_opts = SvgOptions {
+            background: false,
+            include_xml_header: true,
+            title: Some("Quadratic".to_owned()),
+            ..Default::default()
+        };
+        let rendered = render_source_to_svg(dsl, false, Some(ThemeMode::Dark), &dark_opts)
+            .expect("DSL render succeeds");
+        assert!(rendered.svg.starts_with("<?xml version=\"1.0\""));
+        assert!(rendered.svg.contains("<title>Quadratic</title>"));
+        assert!(!rendered.svg.contains("<rect x=\"0\" y=\"0\""));
+        assert_eq!(rendered.quality.status, QualityStatus::Pass);
+        assert!(rendered.self_correction_prompt.is_none());
+
+        let json_path = format!(
+            "{}/../../fixtures/golden/01_extrema_tangent.json",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let json_raw = std::fs::read_to_string(&json_path).unwrap();
+        let json_rendered =
+            render_source_to_svg(&json_raw, true, None, &SvgOptions::default()).unwrap();
+        assert!(json_rendered.svg.starts_with("<svg "));
+        assert!(json_rendered.svg.ends_with("</svg>"));
+
+        let err = render_source_to_svg("segmnt a = A -- B", false, None, &SvgOptions::default())
+            .unwrap_err();
+        assert!(err.contains("E_UNKNOWN_KEYWORD"));
+
+        for bench in ["calculus_26.jsonl", "math_suite_16.jsonl"] {
+            let path = format!(
+                "{}/../../fixtures/benchmark/{bench}",
+                env!("CARGO_MANIFEST_DIR")
+            );
+            let raw = std::fs::read_to_string(path).unwrap();
+            for line in raw.lines().filter(|l| !l.trim().is_empty()) {
+                let row: InputRow = serde_json::from_str(line).unwrap();
+                let res =
+                    render_source_to_svg(&row.dsl, false, None, &SvgOptions::default()).unwrap();
+                assert!(res.svg.starts_with("<svg "));
+                assert!(res.svg.ends_with("</svg>"));
+                assert!(!res.svg.contains("NaN"));
+                assert!(!res.svg.contains("Infinity"));
+                assert_ne!(res.quality.status, QualityStatus::Fail);
+            }
+        }
     }
 }

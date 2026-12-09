@@ -1,17 +1,21 @@
 #![forbid(unsafe_code)]
 
-use figra_cli::{evaluate_dsl_item, evaluate_jsonl};
+use figra_cli::{evaluate_dsl_item, evaluate_jsonl, render_source_to_svg};
 use figra_core::QualityStatus;
+use figra_scene::ThemeMode;
+use figra_svg::{SvgLabelMode, SvgOptions};
 use std::io::{Read, Write};
+use std::path::Path;
 use std::process::ExitCode;
 
 fn print_usage() {
     eprintln!(
-        "figra-cli — Headless Figra DSL audit & benchmark evaluator\n\
+        "figra-cli — Headless Figra DSL audit, SVG render & benchmark evaluator\n\
          \n\
          USAGE:\n\
            figra-cli audit <path.figra | -> [--json]\n\
-           figra-cli eval <path.jsonl> [--out <out.jsonl>] [--summary-json] [--strict]"
+           figra-cli eval <path.jsonl> [--out <out.jsonl>] [--summary-json] [--strict]\n\
+           figra-cli render <input.figra | input.json | -> [-o <out.svg>] [--theme light|dark] [--transparent] [--title <text>] [--xml-header] [--raw-latex] [--strict]"
     );
 }
 
@@ -25,6 +29,7 @@ fn main() -> ExitCode {
     match args[0].as_str() {
         "audit" => cmd_audit(&args[1..]),
         "eval" => cmd_eval(&args[1..]),
+        "render" => cmd_render(&args[1..]),
         other => {
             eprintln!("unknown subcommand `{other}`");
             print_usage();
@@ -164,4 +169,114 @@ fn cmd_eval(args: &[String]) -> ExitCode {
     } else {
         ExitCode::SUCCESS
     }
+}
+
+fn cmd_render(args: &[String]) -> ExitCode {
+    let Some(input_path) = args.first() else {
+        eprintln!("missing <input.figra | input.json | ->");
+        return ExitCode::from(2);
+    };
+
+    let mut out_path: Option<String> = None;
+    let mut theme: Option<ThemeMode> = None;
+    let mut strict = false;
+    let mut svg_options = SvgOptions::default();
+
+    let mut i = 1;
+    while i < args.len() {
+        match args[i].as_str() {
+            "-o" | "--out" => {
+                i += 1;
+                let Some(p) = args.get(i) else {
+                    eprintln!("expected file path after `{}`", args[i - 1]);
+                    return ExitCode::from(2);
+                };
+                out_path = Some(p.clone());
+            }
+            "--theme" => {
+                i += 1;
+                let Some(t) = args.get(i) else {
+                    eprintln!("expected `light` or `dark` after `--theme`");
+                    return ExitCode::from(2);
+                };
+                theme = match t.as_str() {
+                    "light" => Some(ThemeMode::Light),
+                    "dark" => Some(ThemeMode::Dark),
+                    other => {
+                        eprintln!("unknown theme `{other}` (expected `light` or `dark`)");
+                        return ExitCode::from(2);
+                    }
+                };
+            }
+            "--transparent" => svg_options.background = false,
+            "--title" => {
+                i += 1;
+                let Some(t) = args.get(i) else {
+                    eprintln!("expected text after `--title`");
+                    return ExitCode::from(2);
+                };
+                svg_options.title = Some(t.clone());
+            }
+            "--xml-header" => svg_options.include_xml_header = true,
+            "--raw-latex" => svg_options.label_mode = SvgLabelMode::RawLatex,
+            "--strict" => strict = true,
+            other => {
+                eprintln!("unknown option `{other}`");
+                return ExitCode::from(2);
+            }
+        }
+        i += 1;
+    }
+
+    let source = if input_path == "-" {
+        let mut buf = String::new();
+        if let Err(e) = std::io::stdin().read_to_string(&mut buf) {
+            eprintln!("failed to read stdin: {e}");
+            return ExitCode::from(2);
+        }
+        buf
+    } else {
+        match std::fs::read_to_string(input_path) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("failed to read `{input_path}`: {e}");
+                return ExitCode::from(2);
+            }
+        }
+    };
+
+    let is_json = input_path.ends_with(".json") || source.trim_start().starts_with('{');
+    let result = match render_source_to_svg(&source, is_json, theme, &svg_options) {
+        Ok(r) => r,
+        Err(err) => {
+            eprintln!("{err}");
+            return ExitCode::from(1);
+        }
+    };
+
+    if strict && result.quality.status == QualityStatus::Fail {
+        if let Some(prompt) = &result.self_correction_prompt {
+            eprintln!("{prompt}");
+        }
+        return ExitCode::from(1);
+    }
+
+    if let Some(out) = out_path {
+        if let Some(parent) = Path::new(&out).parent()
+            && !parent.as_os_str().is_empty()
+            && let Err(e) = std::fs::create_dir_all(parent)
+        {
+            eprintln!("failed to create directory `{}`: {e}", parent.display());
+            return ExitCode::from(2);
+        }
+        if let Err(e) = std::fs::write(&out, &result.svg) {
+            eprintln!("failed to write `{out}`: {e}");
+            return ExitCode::from(2);
+        }
+    } else if let Err(e) = std::io::stdout().write_all(result.svg.as_bytes()) {
+        eprintln!("failed to write stdout: {e}");
+        return ExitCode::from(2);
+    }
+
+    ExitCode::SUCCESS
 }

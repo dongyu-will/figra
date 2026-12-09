@@ -9,6 +9,7 @@ dependencies = [
  "figra-core",
  "figra-dsl",
  "figra-scene",
+ "figra-svg",
  "serde",
  "serde_json",
 ]
@@ -48,6 +49,14 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror",
+]
+
+[[package]]
+name = "figra-svg"
+version = "0.1.0"
+dependencies = [
+ "figra-core",
+ "figra-scene",
 ]
 
 [[package]]

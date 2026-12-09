@@ -53,7 +53,8 @@ projection3d Dxy of par onto xy, coord=0, drops=4, color=secondary_curve, fill=s
 | [`crates/figra-core`](./crates/figra-core) | 拓扑 DAG 求值、自动视口、8 方向标注避让、3D 投影、`DisplayList` 与 `QualityReport` |
 | [`crates/figra-dsl`](./crates/figra-dsl) | 行级 DSL 编译器、语法糖脱糖、批量诊断与纠错建议 |
 | [`crates/figra-wasm`](./crates/figra-wasm) | WASM FFI 适配层（支持 `default`、精简 `dsl`、纯运行时 3 档 feature） |
-| [`crates/figra-cli`](./crates/figra-cli) | 无头命令行 `figra-cli audit` / `figra-cli eval` 批量评测与自愈提示生成 |
+| [`crates/figra-svg`](./crates/figra-svg) | 纯 Rust 无头 SVG 渲染器（消费 `DisplayList` / `Scene`，支持亮/暗主题与图案填充） |
+| [`crates/figra-cli`](./crates/figra-cli) | 无头命令行 `figra-cli audit` / `eval` / `render` 批量评测、自愈提示与 SVG 导出 |
 | [`web/`](./web) | `<figra-diagram>` Web SDK（`src/sdk/`）、M3 批量审阅微调台（`src/workbench/`）与演示工坊（`src/demo/`） |
 
 ---
@@ -65,9 +66,11 @@ projection3d Dxy of par onto xy, coord=0, drops=4, color=secondary_curve, fill=s
   - `figra/markdown` — `markdownItFigra`、`remarkFigra`、`renderFigraBlockHtml`、`detectStreamingFigraFence`、`hydrateFigraMarkdown`。
   - `figra/solid` — `<FigraDiagram />` 包装组件（原生兼容 SolidJS 2.0 `createEffect` 双阶段与 `onSettled` 清理返回值，并向下兼容 Solid 1.x）。
   - `figra/wasm` 与 `figra/wasm/figra_wasm_slim.wasm` — 共享 WASM 运行时与精简包体。
-- **后续演进路线**：
-  - **Phase 3**：Rust 原生无头矢量导出（`figra-svg` + `figra-cli render`）+ 公开在线 Playground。
-  - **Phase 4**：AI Agent 生态（[`llms.txt`](./llms.txt)、`figra-mcp`、Agent Skill、公开 LLM 评测基准）+ `obsidian-figra` 插件。
+- **Phase 3 已交付**：
+  - Rust 原生无头矢量导出（`figra-svg` + `figra-cli render`），适配静态博客、README、LaTeX/Typst 与服务端批处理；
+  - 公开在线 Playground，内置实时质检面板、`#playground=...` 链接分享与一键复制 Markdown/SVG/DSL 及导出 SVG/PNG。
+- **后续演进路线（Phase 4）**：
+  - AI Agent 生态（[`llms.txt`](./llms.txt)、`figra-mcp`、Agent Skill、公开 LLM 评测基准）+ `obsidian-figra` 插件。
 
 完整规划见 [`PRODUCT.md`](./PRODUCT.md)。
 
@@ -85,6 +88,9 @@ cargo run -p figra-cli -- eval fixtures/benchmark/math_suite_16.jsonl --strict
 
 # 通过标准输入校验单份 DSL
 cargo run -p figra-cli -- audit - --json < my_diagram.figra
+
+# 无头渲染 .figra 或 .json 为 SVG
+cargo run -p figra-cli -- render - -o diagram.svg --theme dark --strict < my_diagram.figra
 
 # 启动本地 Web 画廊、审阅台与 DSL 创作工坊
 pnpm --dir web dev

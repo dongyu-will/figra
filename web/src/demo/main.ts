@@ -10,7 +10,7 @@ import {
 } from '../index';
 import type { SceneJson, ThemeMode } from '../sdk/types';
 import { mountReviewWorkbench, type ReviewWorkbenchHandle } from '../workbench';
-import { renderDslStudio } from './dsl-studio';
+import { renderDslStudio, type DslStudioHandle } from './dsl-studio';
 import {
   buildGalleryDataset,
   calculus26Raw,
@@ -19,6 +19,7 @@ import {
   mathSuite16Raw,
   type GalleryGroupKey,
 } from './gallery-data';
+import { decodePlaygroundHash } from './share';
 
 type TopTab = 'gallery' | 'review' | 'dsl';
 
@@ -31,12 +32,32 @@ async function bootstrap(): Promise<void> {
   const widthGroup = document.getElementById('width-controls')!;
   const tabGroup = document.getElementById('tab-controls')!;
 
-  let currentTab: TopTab = 'gallery';
+  const shared = decodePlaygroundHash(window.location.hash);
+  const queryTab = new URLSearchParams(window.location.search).get('tab');
+
+  let currentTab: TopTab = shared
+    ? 'dsl'
+    : queryTab === 'gallery' || queryTab === 'review' || queryTab === 'dsl'
+      ? queryTab
+      : 'dsl';
   let currentGroup: GalleryGroupKey = 'calculus26';
-  let currentTheme: ThemeMode = 'light';
+  let currentTheme: ThemeMode = shared?.theme ?? 'light';
   let currentWidth: number | null = null;
   let activeElements: FigraDiagramElement[] = [];
   let activeWorkbench: ReviewWorkbenchHandle | null = null;
+  let activeDslStudio: DslStudioHandle | null = null;
+
+  if (currentTheme === 'dark') {
+    document.body.classList.add('dark');
+    themeBtn.textContent = '切换浅色主题';
+  }
+
+  const syncTabButtons = (): void => {
+    tabGroup.querySelectorAll('button[data-tab]').forEach((b) => {
+      b.classList.toggle('active', b.getAttribute('data-tab') === currentTab);
+    });
+  };
+  syncTabButtons();
 
   let runtime: Awaited<ReturnType<typeof getSharedFigraRuntime>>;
   try {
@@ -49,8 +70,8 @@ async function bootstrap(): Promise<void> {
   }
 
   const dataset = buildGalleryDataset(runtime);
-  let selectedPresetId = dataset.presets[0]?.id ?? '';
-  let currentDslSource = dataset.presets[0]?.source ?? '';
+  let selectedPresetId = shared?.presetId ?? dataset.presets[0]?.id ?? '';
+  let currentDslSource = shared?.dsl ?? dataset.presets[0]?.source ?? '';
 
   function buildInteractiveBar(
     diagramEl: FigraDiagramElement,
@@ -109,6 +130,7 @@ async function bootstrap(): Promise<void> {
   function renderGallery(): void {
     activeWorkbench?.dispose();
     activeWorkbench = null;
+    activeDslStudio = null;
     if (currentTab === 'review') {
       activeElements = [];
       activeWorkbench = mountReviewWorkbench({
@@ -135,7 +157,7 @@ async function bootstrap(): Promise<void> {
 
     if (currentTab === 'dsl') {
       activeElements = [];
-      renderDslStudio({
+      activeDslStudio = renderDslStudio({
         galleryEl,
         statusEl,
         runtime,
@@ -223,12 +245,31 @@ async function bootstrap(): Promise<void> {
       sub.textContent = fig.subtitle;
       titleWrap.append(titleRow, sub);
 
+      const cardActions = document.createElement('div');
+      cardActions.className = 'dsl-actions';
+
+      if (fig.dsl) {
+        const openPlaygroundBtn = document.createElement('button');
+        openPlaygroundBtn.type = 'button';
+        openPlaygroundBtn.className = 'card-btn';
+        openPlaygroundBtn.textContent = '在 Playground 打开';
+        openPlaygroundBtn.addEventListener('click', () => {
+          selectedPresetId = fig.id;
+          currentDslSource = fig.dsl!;
+          currentTab = 'dsl';
+          syncTabButtons();
+          renderGallery();
+        });
+        cardActions.appendChild(openPlaygroundBtn);
+      }
+
       const editBtn = document.createElement('button');
       editBtn.type = 'button';
       editBtn.className = 'card-btn';
       editBtn.textContent = fig.dsl ? 'DSL' : 'JSON';
+      cardActions.appendChild(editBtn);
 
-      header.append(titleWrap, editBtn);
+      header.append(titleWrap, cardActions);
       card.appendChild(header);
 
       if (fig.stem) {
@@ -341,6 +382,7 @@ async function bootstrap(): Promise<void> {
       el.theme = currentTheme;
     }
     activeWorkbench?.setTheme(currentTheme);
+    activeDslStudio?.setTheme(currentTheme);
   });
 
   widthGroup.addEventListener('click', (ev) => {
