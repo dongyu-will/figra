@@ -169,13 +169,15 @@ test('SVG export renders primitives, patterns, clipPath, and math labels in both
   assert.match(svgFo, /<pattern id="figra-pat-2"/);
   assert.match(svgFo, /stroke-dasharray="6 4"/);
   assert.match(svgFo, /<circle cx="200" cy="80"/);
-  assert.match(svgFo, /<polygon points="/);
+  assert.match(svgFo, /<polygon points="250,100 240\.8,103\.36 243\.008,100 240\.8,96\.64"/);
   assert.match(svgFo, /<foreignObject /);
+  assert.match(svgFo, /text-shadow:/);
   assert.match(svgFo, /<math /);
 
   const svgText = displayListToSvg(dl, { labelMode: 'text' });
   assert.doesNotMatch(svgText, /<foreignObject /);
   assert.match(svgText, /<text x="206" y="82"/);
+  assert.match(svgText, /paint-order="stroke fill"/);
   assert.match(svgText, /\(π\)\/\(2\)/);
 
   const dlWithAxis = {

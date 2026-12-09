@@ -14,6 +14,7 @@ pub enum TickSpec {
     #[default]
     Auto,
     None,
+    Pi,
     Step(f64),
     Explicit(Vec<TickMark>),
 }
@@ -24,6 +25,7 @@ pub enum AxesMode {
     #[default]
     Cartesian2d,
     NumberLine,
+    Polar,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -1,6 +1,6 @@
 use crate::display::{DisplayItem, PathCommand, StrokePaint};
 use crate::label::LabelMeasurer;
-use crate::placement::{LabelPriority, PendingLabel};
+use crate::placement::{LabelPriority, ObstacleField, PendingLabel};
 use crate::viewport::ViewportTransform;
 use figra_scene::{
     Camera3D, ColorRole, ColorSpec, DashPattern, Direction8, LabelPlacement, Plane3d, Projection3D,
@@ -154,6 +154,35 @@ impl Camera3DTransform {
             depth,
         )
     }
+}
+
+/// Returns an endpoint along `a -> b` whose projected screen point is `trim_px` pixels back
+/// from `b` (or `b` itself when the projected edge is too short), accounting for perspective
+/// foreshortening when `cam_tf` uses perspective projection.
+pub fn trim_edge_end_3d(a: Vec3, b: Vec3, trim_px: f64, cam_tf: &Camera3DTransform) -> Vec3 {
+    let (sa, _) = cam_tf.project(a);
+    let (sb, _) = cam_tf.project(b);
+    let len = (sb.x - sa.x).hypot(sb.y - sa.y);
+    if !trim_px.is_finite() || trim_px <= 0.0 || len <= trim_px + 1.0 {
+        return b;
+    }
+    let target = trim_px.min(len * 0.45);
+    if !cam_tf.is_perspective() {
+        return a.lerp(b, (1.0 - target / len).clamp(0.0, 1.0));
+    }
+    let mut lo = 0.0_f64;
+    let mut hi = 1.0_f64;
+    for _ in 0..20 {
+        let mid = 0.5 * (lo + hi);
+        let (sm, _) = cam_tf.project(a.lerp(b, mid));
+        let dist = (sb.x - sm.x).hypot(sb.y - sm.y);
+        if dist > target {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    a.lerp(b, 0.5 * (lo + hi))
 }
 
 #[derive(Debug, Clone)]
@@ -827,8 +856,10 @@ fn split_edge_visibility_impl<const PRUNE_AABB: bool>(
 pub fn emit_3d_axes(
     cam: &Camera3D,
     cam_tf: &Camera3DTransform,
+    occluders: &[OccluderTri3d],
     measurer: &dyn LabelMeasurer,
     items: &mut Vec<DisplayItem>,
+    obstacles: &mut ObstacleField,
     pending_labels: &mut Vec<PendingLabel>,
 ) {
     let origin = Vec3::new(0.0, 0.0, 0.0);
@@ -836,9 +867,15 @@ pub fn emit_3d_axes(
     let (so, _) = cam_tf.project(origin);
     let axis_stroke = StrokePaint {
         color: ColorSpec::Role(ColorRole::Axis),
-        width: 1.3,
+        width: 1.35,
         dash: DashPattern::Solid,
-        opacity: 0.85,
+        opacity: 0.88,
+    };
+    let axis_hidden_stroke = StrokePaint {
+        color: ColorSpec::Role(ColorRole::Axis),
+        width: 1.05,
+        dash: DashPattern::Dashed,
+        opacity: 0.42,
     };
 
     let axes = [
@@ -846,39 +883,72 @@ pub fn emit_3d_axes(
         (Vec3::new(0.0, len, 0.0), "y"),
         (Vec3::new(0.0, 0.0, len), "z"),
     ];
+    let mut sum_ux = 0.0_f64;
+    let mut sum_uy = 0.0_f64;
     for (end, label) in axes {
         let (se, _) = cam_tf.project(end);
-        items.push(DisplayItem::Path {
-            source: None,
-            commands: vec![
-                PathCommand::MoveTo { x: so.x, y: so.y },
-                PathCommand::LineTo { x: se.x, y: se.y },
-            ],
-            stroke: axis_stroke.clone(),
-            clipped: true,
-        });
         let dx = se.x - so.x;
         let dy = se.y - so.y;
         let dlen = dx.hypot(dy);
-        if dlen > 1e-4 {
+        let end_draw = if dlen > 8.0 {
+            trim_edge_end_3d(origin, end, 7.0 * 0.62, cam_tf)
+        } else {
+            end
+        };
+        let (se_draw, _) = cam_tf.project(end_draw);
+        for (t0, t1, visible) in split_edge_visibility(origin, end_draw, occluders, cam_tf) {
+            let p0 = ScreenPoint::new(
+                so.x + (se_draw.x - so.x) * t0,
+                so.y + (se_draw.y - so.y) * t0,
+            );
+            let p1 = ScreenPoint::new(
+                so.x + (se_draw.x - so.x) * t1,
+                so.y + (se_draw.y - so.y) * t1,
+            );
+            if visible {
+                obstacles.add_polyline(&[p0, p1]);
+            }
+            items.push(DisplayItem::Path {
+                source: None,
+                commands: vec![
+                    PathCommand::MoveTo { x: p0.x, y: p0.y },
+                    PathCommand::LineTo { x: p1.x, y: p1.y },
+                ],
+                stroke: if visible {
+                    axis_stroke.clone()
+                } else {
+                    axis_hidden_stroke.clone()
+                },
+                clipped: true,
+            });
+        }
+        let prefer = if dlen > 1e-4 {
+            let ux = dx / dlen;
+            let uy = dy / dlen;
+            sum_ux += ux;
+            sum_uy += uy;
             items.push(DisplayItem::ArrowHead {
                 source: None,
                 tip: se,
-                dir: [dx / dlen, dy / dlen],
+                dir: [ux, uy],
                 size_px: 7.0,
                 color: ColorSpec::Role(ColorRole::Axis),
             });
-        }
+            crate::session::emit_2d::direction_from_vec(ux, uy)
+        } else {
+            Direction8::Ne
+        };
         if let Ok(metrics) = measurer.measure(label, 13.0) {
             pending_labels.push(PendingLabel {
                 source: None,
                 anchor: se,
+                alt_anchors: Vec::new(),
                 latex: label.to_owned(),
                 font_size: 13.0,
                 color: ColorSpec::Role(ColorRole::Axis),
                 placement: LabelPlacement::Auto {
-                    prefer: Some(Direction8::Ne),
-                    offset_px: 6.0,
+                    prefer: Some(prefer),
+                    offset_px: 7.0,
                 },
                 centered_preferred: false,
                 priority: LabelPriority::AxisTick,
@@ -886,15 +956,21 @@ pub fn emit_3d_axes(
             });
         }
     }
+    let origin_prefer = if sum_ux.hypot(sum_uy) > 1e-3 {
+        crate::session::emit_2d::direction_from_vec(-sum_ux, -sum_uy)
+    } else {
+        Direction8::Sw
+    };
     if let Ok(metrics) = measurer.measure("O", 12.5) {
         pending_labels.push(PendingLabel {
             source: None,
             anchor: so,
+            alt_anchors: Vec::new(),
             latex: "O".to_owned(),
             font_size: 12.5,
             color: ColorSpec::Role(ColorRole::Axis),
             placement: LabelPlacement::Auto {
-                prefer: Some(Direction8::Sw),
+                prefer: Some(origin_prefer),
                 offset_px: 5.0,
             },
             centered_preferred: false,

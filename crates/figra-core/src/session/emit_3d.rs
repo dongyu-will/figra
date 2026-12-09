@@ -31,6 +31,7 @@ impl SceneSession {
         }
         let cam = self.camera3d.clone().unwrap_or_default();
         let cam_tf = Camera3DTransform::from_camera(&cam, tf);
+        let light_dir = studio_light_dir(&cam_tf);
 
         let mut occluders: Vec<OccluderTri3d> = Vec::new();
         let mut face_batches: Vec<(f64, Vec<DisplayItem>)> = Vec::new();
@@ -48,11 +49,12 @@ impl SceneSession {
                     EvaluatedNode::Polygon3d { vertices },
                 ) => {
                     if vertices.len() >= 3 {
+                        let face: Vec<usize> = (0..vertices.len()).collect();
                         if *occludes {
-                            let face: Vec<usize> = (0..vertices.len()).collect();
                             push_occluder_face(vertices, &face, &cam_tf, &mut occluders);
                         }
                         if let Some(f) = fill {
+                            let normal = face_normal_newell(vertices, &face);
                             let mut pts = Vec::with_capacity(vertices.len());
                             let mut depth_sum = 0.0;
                             for &v in vertices {
@@ -60,12 +62,15 @@ impl SceneSession {
                                 pts.push(sp);
                                 depth_sum += d;
                             }
+                            let base_fill = FillPaint::from(f);
+                            let shaded =
+                                shaded_fill_paint(&base_fill, normal, light_dir, self.theme);
                             face_batches.push((
                                 depth_sum / vertices.len() as f64,
                                 vec![DisplayItem::Fill {
                                     source: Some(node.id.clone()),
                                     commands: polyline_to_closed_path(&pts),
-                                    fill: FillPaint::from(f),
+                                    fill: shaded,
                                     clipped: true,
                                 }],
                             ));
@@ -73,6 +78,7 @@ impl SceneSession {
                     }
                 }
                 (NodeKind::Solid3d { fill, occludes, .. }, EvaluatedNode::Solid3d(mesh)) => {
+                    let base_fill = fill.as_ref().map(FillPaint::from);
                     for face in &mesh.faces {
                         if face.len() < 3 {
                             continue;
@@ -80,7 +86,8 @@ impl SceneSession {
                         if *occludes {
                             push_occluder_face(&mesh.vertices, face, &cam_tf, &mut occluders);
                         }
-                        if let Some(f) = fill {
+                        if let Some(bf) = &base_fill {
+                            let normal = face_normal_newell(&mesh.vertices, face);
                             let mut pts = Vec::with_capacity(face.len());
                             let mut depth_sum = 0.0;
                             for &vi in face {
@@ -93,7 +100,7 @@ impl SceneSession {
                                 vec![DisplayItem::Fill {
                                     source: Some(node.id.clone()),
                                     commands: polyline_to_closed_path(&pts),
-                                    fill: FillPaint::from(f),
+                                    fill: shaded_fill_paint(bf, normal, light_dir, self.theme),
                                     clipped: true,
                                 }],
                             ));
@@ -119,6 +126,9 @@ impl SceneSession {
                 ) => {
                     let wire_paint = StrokePaint::from(stroke);
                     let fill_paint = fill.as_ref().map(FillPaint::from);
+                    let mut min_d = f64::INFINITY;
+                    let mut max_d = f64::NEG_INFINITY;
+                    let mut quad_records = Vec::with_capacity(mesh.quads.len());
                     for quad in &mesh.quads {
                         if *occludes {
                             if let Some(tri1) = OccluderTri3d::from_points(
@@ -145,26 +155,40 @@ impl SceneSession {
                             pts.push(sp);
                             depth_sum += d;
                         }
-                        let cmds = polyline_to_closed_path(&pts);
+                        let avg_d = depth_sum * 0.25;
+                        min_d = min_d.min(avg_d);
+                        max_d = max_d.max(avg_d);
+                        let normal = face_normal_newell(&mesh.vertices, quad);
+                        quad_records.push((avg_d, normal, polyline_to_closed_path(&pts)));
+                    }
+                    let d_span = (max_d - min_d).max(1e-6);
+                    for (avg_d, normal, cmds) in quad_records {
                         let mut batch = Vec::with_capacity(2);
                         if let Some(fp) = &fill_paint {
                             batch.push(DisplayItem::Fill {
                                 source: Some(node.id.clone()),
                                 commands: cmds.clone(),
-                                fill: fp.clone(),
+                                fill: shaded_fill_paint(fp, normal, light_dir, self.theme),
                                 clipped: true,
                             });
                         }
                         if *wireframe {
+                            let depth_t = ((avg_d - min_d) / d_span).clamp(0.0, 1.0);
+                            let mut q_wire = wire_paint.clone();
+                            q_wire.opacity = if wire_paint.opacity <= 0.0 {
+                                0.0
+                            } else {
+                                (wire_paint.opacity * (1.0 - 0.42 * depth_t)).clamp(0.12, 1.0)
+                            };
                             batch.push(DisplayItem::Path {
                                 source: Some(node.id.clone()),
                                 commands: cmds,
-                                stroke: wire_paint.clone(),
+                                stroke: q_wire,
                                 clipped: true,
                             });
                         }
                         if !batch.is_empty() {
-                            face_batches.push((depth_sum * 0.25, batch));
+                            face_batches.push((avg_d, batch));
                         }
                     }
                     for cap in &mesh.cap_faces {
@@ -174,6 +198,7 @@ impl SceneSession {
                         if *occludes {
                             push_occluder_face(&mesh.vertices, cap, &cam_tf, &mut occluders);
                         }
+                        let normal = face_normal_newell(&mesh.vertices, cap);
                         let mut pts = Vec::with_capacity(cap.len());
                         let mut depth_sum = 0.0;
                         for &vi in cap {
@@ -187,7 +212,7 @@ impl SceneSession {
                             batch.push(DisplayItem::Fill {
                                 source: Some(node.id.clone()),
                                 commands: cmds.clone(),
-                                fill: fp.clone(),
+                                fill: shaded_fill_paint(fp, normal, light_dir, self.theme),
                                 clipped: true,
                             });
                         }
@@ -253,7 +278,15 @@ impl SceneSession {
         }
 
         if cam.show_axes {
-            emit_3d_axes(&cam, &cam_tf, measurer, items, pending_labels);
+            emit_3d_axes(
+                &cam,
+                &cam_tf,
+                &occluders,
+                measurer,
+                items,
+                obstacles,
+                pending_labels,
+            );
         }
 
         let default_hidden_paint = |style: &StrokeStyle| StrokePaint {
@@ -410,28 +443,44 @@ impl SceneSession {
                         .as_ref()
                         .map(StrokePaint::from)
                         .unwrap_or_else(|| default_hidden_paint(style));
-                    emit_split_edge(&node.id, *a, *b, &vis_p, &hid_p, items, obstacles);
                     let (sa, _) = cam_tf.project(*a);
                     let (sb, _) = cam_tf.project(*b);
-                    if *arrow_end {
-                        let dx = sb.x - sa.x;
-                        let dy = sb.y - sa.y;
-                        let len = dx.hypot(dy);
-                        if len > 1e-4 {
-                            items.push(DisplayItem::ArrowHead {
-                                source: Some(node.id.clone()),
-                                tip: sb,
-                                dir: [dx / len, dy / len],
-                                size_px: *arrow_size_px,
-                                color: style.color.clone(),
-                            });
-                        }
+                    let dx = sb.x - sa.x;
+                    let dy = sb.y - sa.y;
+                    let len = dx.hypot(dy);
+                    let b_draw = if *arrow_end && len > *arrow_size_px * 0.8 {
+                        trim_edge_end_3d(*a, *b, *arrow_size_px * 0.62, &cam_tf)
+                    } else {
+                        *b
+                    };
+                    emit_split_edge(&node.id, *a, b_draw, &vis_p, &hid_p, items, obstacles);
+                    if *arrow_end && len > 1e-4 {
+                        items.push(DisplayItem::ArrowHead {
+                            source: Some(node.id.clone()),
+                            tip: sb,
+                            dir: [dx / len, dy / len],
+                            size_px: *arrow_size_px,
+                            color: style.color.clone(),
+                        });
                     }
                     if let Some(lbl) = &node.label {
                         let mid = ScreenPoint::new(0.5 * (sa.x + sb.x), 0.5 * (sa.y + sb.y));
+                        let mut resolved_lbl = lbl.clone();
+                        if len > 1e-4
+                            && let LabelPlacement::Auto { prefer, .. } = &mut resolved_lbl.placement
+                            && prefer.is_none()
+                        {
+                            let mut nx = -dy / len;
+                            let mut ny = dx / len;
+                            if ny > 1e-6 || (ny.abs() <= 1e-6 && nx < 0.0) {
+                                nx = -nx;
+                                ny = -ny;
+                            }
+                            *prefer = Some(direction_from_vec(nx, ny));
+                        }
                         self.queue_node_label(
                             &node.id,
-                            lbl,
+                            &resolved_lbl,
                             mid,
                             LabelPriority::CurveOrRegion,
                             false,
@@ -509,9 +558,18 @@ impl SceneSession {
                         .as_ref()
                         .map(StrokePaint::from)
                         .unwrap_or_else(|| default_hidden_paint(style));
-                    for seg in segments {
-                        for w in seg.windows(2) {
-                            emit_split_edge(&node.id, w[0], w[1], &vis_p, &hid_p, items, obstacles);
+                    let last_nonempty_idx = segments.iter().rposition(|s| s.len() >= 2);
+                    for (seg_idx, seg) in segments.iter().enumerate() {
+                        let last_w = seg.len().saturating_sub(2);
+                        for (w_idx, w) in seg.windows(2).enumerate() {
+                            let mut p_end = w[1];
+                            if *arrow_end && Some(seg_idx) == last_nonempty_idx && w_idx == last_w {
+                                p_end =
+                                    trim_edge_end_3d(w[0], w[1], *arrow_size_px * 0.55, &cam_tf);
+                            }
+                            emit_split_edge(
+                                &node.id, w[0], p_end, &vis_p, &hid_p, items, obstacles,
+                            );
                         }
                     }
                     if *arrow_end
@@ -679,4 +737,36 @@ impl SceneSession {
 
         Ok(())
     }
+}
+
+fn studio_light_dir(cam_tf: &Camera3DTransform) -> Vec3 {
+    cam_tf
+        .cam_dir
+        .scale(0.65)
+        .add(cam_tf.up.scale(0.58))
+        .add(cam_tf.right.scale(-0.48))
+        .normalize()
+        .unwrap_or(cam_tf.cam_dir)
+}
+
+fn shaded_fill_paint(
+    base: &FillPaint,
+    normal: Option<Vec3>,
+    light_dir: Vec3,
+    theme: ThemeMode,
+) -> FillPaint {
+    if base.opacity <= 0.0 {
+        return base.clone();
+    }
+    let Some(n) = normal else {
+        return base.clone();
+    };
+    let ndotl = n.dot(light_dir).abs().clamp(0.0, 1.0);
+    let factor = match theme {
+        ThemeMode::Light => 1.50 - 0.90 * ndotl,
+        ThemeMode::Dark => 0.55 + 0.95 * ndotl,
+    };
+    let mut out = base.clone();
+    out.opacity = (base.opacity * factor).clamp(0.04, 0.88);
+    out
 }

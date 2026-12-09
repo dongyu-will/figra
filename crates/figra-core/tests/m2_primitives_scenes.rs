@@ -822,3 +822,192 @@ fn implicit_plot_gradient_refinement_places_vertices_on_zero_set() {
     check_curve("quartic", &|x, y| x.powi(4) + y.powi(4) - 1.0);
     check_curve("ellipse", &|x, y| x * x + 2.0 * y * y - 1.0);
 }
+
+#[test]
+fn phase1_pi_ticks_polar_grid_3d_shading_and_alt_label_placement() {
+    use std::f64::consts::PI;
+
+    assert_eq!(figra_core::dag::format_pi_multiple(0.0), "0");
+    assert_eq!(figra_core::dag::format_pi_multiple(PI), "\\pi");
+    assert_eq!(
+        figra_core::dag::format_pi_multiple(-PI / 2.0),
+        "-\\frac{\\pi}{2}"
+    );
+    assert_eq!(
+        figra_core::dag::format_pi_multiple(3.0 * PI / 4.0),
+        "\\frac{3\\pi}{4}"
+    );
+
+    // 1. 3D paraboloid emits shaded fills with varied opacities and occluded dashed 3D axis segments
+    let surface_json = r#"{
+        "viewport": { "width": 540, "height": 380, "x_range": [-2, 2], "y_range": [-2, 2], "aspect_lock": true },
+        "axes": null,
+        "camera3d": { "yaw_deg": -52, "pitch_deg": 25, "zoom": 1.0, "show_axes": true, "axis_length": 2.2, "auto_fit": true, "projection": { "type": "perspective", "distance": 10 } },
+        "nodes": [
+            {
+                "id": "par",
+                "kind": "surface3d",
+                "def": { "type": "explicit", "z_expr": "x^2 + y^2", "u_range": [-1.2, 1.2], "v_range": [-1.2, 1.2] },
+                "u_steps": 10,
+                "v_steps": 10,
+                "fill": { "color": "primary_curve", "opacity": 0.16 }
+            }
+        ]
+    }"#;
+    let mut s3d = SceneSession::new(
+        CompiledScene::compile(Scene::from_json_str(surface_json).unwrap()).unwrap(),
+    );
+    let r3d = s3d.render_with_quality(&HeuristicLabelMeasurer).unwrap();
+    let mut fill_opacities: Vec<i64> = r3d
+        .display_list
+        .items
+        .iter()
+        .filter_map(|it| match it {
+            DisplayItem::Fill {
+                source: Some(id),
+                fill,
+                ..
+            } if id.0 == "par" => Some((fill.opacity * 1000.0).round() as i64),
+            _ => None,
+        })
+        .collect();
+    fill_opacities.sort();
+    fill_opacities.dedup();
+    assert!(
+        fill_opacities.len() >= 4,
+        "3D Lambert shading should vary face opacities, got {fill_opacities:?}"
+    );
+    let has_dashed_3d_axis = r3d.display_list.items.iter().any(|it| {
+        matches!(
+            it,
+            DisplayItem::Path {
+                source: None,
+                stroke,
+                ..
+            } if stroke.dash == figra_scene::DashPattern::Dashed
+        )
+    });
+    assert!(
+        has_dashed_3d_axis,
+        "expected occluded 3D axis to emit dashed segment"
+    );
+
+    // 2. Curve label with alt_anchors shifts away from an occupied default anchor region
+    let crowded_json = r#"{
+        "viewport": { "width": 540, "height": 360, "x_range": [-2, 2], "y_range": [-0.5, 4.5] },
+        "axes": { "grid": true },
+        "nodes": [
+            {
+                "id": "f",
+                "kind": "function_plot",
+                "expr": "x^2",
+                "label": { "latex": "y=x^2" }
+            },
+            {
+                "id": "P_blocker",
+                "kind": "point",
+                "def": { "type": "free", "x": 0.8, "y": 0.64 },
+                "label": { "latex": "P_{block}", "pos": { "type": "auto", "prefer": "ne", "offset_px": 8 } }
+            }
+        ]
+    }"#;
+    let mut sc = SceneSession::new(
+        CompiledScene::compile(Scene::from_json_str(crowded_json).unwrap()).unwrap(),
+    );
+    let rc = sc.render_with_quality(&HeuristicLabelMeasurer).unwrap();
+    assert_eq!(rc.quality.metrics.label_overlap_pairs, 0);
+
+    // 3. Perspective 3D vector shaft end sits inside Stealth arrowhead without gap
+    let persp_vec_json = r#"{
+        "viewport": { "width": 540, "height": 380, "x_range": [-2, 2], "y_range": [-2, 2], "aspect_lock": true },
+        "axes": null,
+        "camera3d": { "yaw_deg": 0, "pitch_deg": 0, "zoom": 1.0, "show_axes": false, "target": [4, 0, 0], "projection": { "type": "perspective", "distance": 10 } },
+        "nodes": [
+            {
+                "id": "v",
+                "kind": "segment3d",
+                "a": [0, 0, 0],
+                "b": [8, 1, 0],
+                "arrow_end": true,
+                "arrow_size_px": 7.5
+            }
+        ]
+    }"#;
+    let mut sv = SceneSession::new(
+        CompiledScene::compile(Scene::from_json_str(persp_vec_json).unwrap()).unwrap(),
+    );
+    let rv = sv.render(&HeuristicLabelMeasurer).unwrap();
+    let mut seg_end = None;
+    let mut arrow_tip = None;
+    for it in &rv.items {
+        match it {
+            DisplayItem::Path {
+                source: Some(id),
+                commands,
+                ..
+            } if id.0 == "v" => {
+                if let Some(figra_core::PathCommand::LineTo { x, y }) = commands.last() {
+                    seg_end = Some((*x, *y));
+                }
+            }
+            DisplayItem::ArrowHead {
+                source: Some(id),
+                tip,
+                ..
+            } if id.0 == "v" => {
+                arrow_tip = Some((tip.x, tip.y));
+            }
+            _ => {}
+        }
+    }
+    let (sx, sy) = seg_end.expect("segment3d end");
+    let (ax, ay) = arrow_tip.expect("arrow tip");
+    let trim_dist = (ax - sx).hypot(ay - sy);
+    assert!(
+        (trim_dist - 7.5 * 0.62).abs() < 0.8,
+        "perspective 3D arrow trim distance should match ~4.65px, got {trim_dist}"
+    );
+
+    // 4. Zero-opacity 3D surface fill & wireframe stay 0.0
+    let zero_opacity_json = r#"{
+        "viewport": { "width": 540, "height": 380, "x_range": [-2, 2], "y_range": [-2, 2], "aspect_lock": true },
+        "axes": null,
+        "camera3d": { "yaw_deg": -52, "pitch_deg": 24, "show_axes": false, "auto_fit": true },
+        "nodes": [
+            {
+                "id": "zsurf",
+                "kind": "surface3d",
+                "def": { "type": "explicit", "z_expr": "x^2 + y^2", "u_range": [-1, 1], "v_range": [-1, 1] },
+                "u_steps": 3,
+                "v_steps": 3,
+                "wireframe": true,
+                "fill": { "color": "accent", "opacity": 0.0 },
+                "stroke": { "color": "primary_curve", "width": 1.2, "opacity": 0.0 }
+            }
+        ]
+    }"#;
+    let mut sz = SceneSession::new(
+        CompiledScene::compile(Scene::from_json_str(zero_opacity_json).unwrap()).unwrap(),
+    );
+    let rz = sz.render(&HeuristicLabelMeasurer).unwrap();
+    for it in &rz.items {
+        match it {
+            DisplayItem::Fill { fill, .. } => assert_eq!(fill.opacity, 0.0),
+            DisplayItem::Path { stroke, .. } => assert_eq!(stroke.opacity, 0.0),
+            _ => {}
+        }
+    }
+
+    // 5. Narrow viewport with TickSpec::Pi generates finer pi fractions (e.g. pi/12, pi/24)
+    let narrow_step = figra_core::dag::compute_nice_pi_step([0.1, 0.4], 480.0);
+    assert!(figra_core::dag::is_pi_multiple_step(narrow_step));
+    assert!(
+        figra_core::dag::format_pi_multiple(narrow_step).contains("\\pi"),
+        "expected formatted pi multiple for {narrow_step}"
+    );
+    let narrow_ticks = figra_core::dag::generate_step_ticks([0.1, 0.4], narrow_step, false);
+    assert!(
+        !narrow_ticks.is_empty(),
+        "narrow viewport [0.1, 0.4] should still get pi ticks"
+    );
+}

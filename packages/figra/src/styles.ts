@@ -5,6 +5,16 @@ const FIGRA_BASE_STYLE_CSS = `
   overflow: hidden;
   user-select: none;
   -webkit-user-select: none;
+  --figra-halo-rgb: 255, 255, 255;
+  --figra-halo: rgba(var(--figra-halo-rgb), 0.92);
+}
+
+.figra-view[data-figra-theme="dark"] {
+  --figra-halo-rgb: 24, 24, 27;
+}
+
+.figra-view[data-figra-transparent="true"] {
+  --figra-halo: rgba(var(--figra-halo-rgb), 0.78);
 }
 
 .figra-view:focus-visible {
@@ -26,6 +36,13 @@ const FIGRA_BASE_STYLE_CSS = `
   line-height: 1;
   white-space: nowrap;
   will-change: transform;
+  text-shadow:
+    0 0 3px var(--figra-halo),
+    0 0 3px var(--figra-halo),
+    1px 0 1px var(--figra-halo),
+    -1px 0 1px var(--figra-halo),
+    0 1px 1px var(--figra-halo),
+    0 -1px 1px var(--figra-halo);
 }
 
 .figra-label .katex {

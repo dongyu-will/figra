@@ -118,7 +118,7 @@ fn replace_script_groups(input: &str, marker: char) -> String {
     out
 }
 
-pub fn latex_to_unicode(latex: &str) -> String {
+fn normalize_latex_commands(latex: &str) -> String {
     let mut s = latex.trim().to_owned();
 
     for _ in 0..3 {
@@ -220,14 +220,10 @@ pub fn latex_to_unicode(latex: &str) -> String {
     for (pat, rep) in TOKEN_MAP {
         s = s.replace(pat, rep);
     }
+    s
+}
 
-    s = replace_script_groups(&s, '^');
-    s = replace_script_groups(&s, '_');
-    s = s
-        .replace("^2", "²")
-        .replace("^3", "³")
-        .replace("^\\circ", "°");
-
+fn clean_latex_escapes(s: &str) -> String {
     let mut cleaned = String::with_capacity(s.len());
     let mut chars = s.chars().peekable();
     while let Some(ch) = chars.next() {
@@ -248,18 +244,227 @@ pub fn latex_to_unicode(latex: &str) -> String {
             _ => cleaned.push(ch),
         }
     }
+    cleaned
+}
 
+fn collapse_spaces_preserving_edges(s: &str) -> String {
+    let has_leading = s.chars().next().is_some_and(char::is_whitespace);
+    let has_trailing = s.chars().next_back().is_some_and(char::is_whitespace);
+    let inner = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    if inner.is_empty() {
+        return if has_leading || has_trailing {
+            " ".to_owned()
+        } else {
+            String::new()
+        };
+    }
+    let mut out = String::with_capacity(inner.len() + 2);
+    if has_leading {
+        out.push(' ');
+    }
+    out.push_str(&inner);
+    if has_trailing {
+        out.push(' ');
+    }
+    out
+}
+
+fn take_script_arg(rest: &str) -> Option<(String, &str)> {
+    let trimmed = rest.trim_start();
+    if trimmed.starts_with('{') {
+        let mut depth = 0usize;
+        for (i, ch) in trimmed.char_indices() {
+            match ch {
+                '{' => depth += 1,
+                '}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        let inner = trimmed[1..i].trim();
+                        return Some((latex_to_unicode(inner), &trimmed[i + 1..]));
+                    }
+                }
+                _ => {}
+            }
+        }
+        None
+    } else {
+        let ch = trimmed.chars().next()?;
+        let len = ch.len_utf8();
+        Some((ch.to_string(), &trimmed[len..]))
+    }
+}
+
+fn fmt_dy(v: f64) -> String {
+    let rounded = (v * 100.0).round() / 100.0;
+    let normalized = if rounded == 0.0 { 0.0 } else { rounded };
+    let mut s = format!("{normalized:.2}");
+    while s.contains('.') && s.ends_with('0') {
+        s.pop();
+    }
+    if s.ends_with('.') {
+        s.pop();
+    }
+    s
+}
+
+pub fn latex_to_unicode(latex: &str) -> String {
+    let mut s = normalize_latex_commands(latex);
+    s = replace_script_groups(&s, '^');
+    s = replace_script_groups(&s, '_');
+    s = s
+        .replace("^2", "²")
+        .replace("^3", "³")
+        .replace("^\\circ", "°");
+
+    let cleaned = clean_latex_escapes(&s);
     cleaned.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+pub fn latex_to_svg_markup<F>(latex: &str, font_size: f64, escape_xml: F) -> String
+where
+    F: Fn(&str) -> String,
+{
+    let s = normalize_latex_commands(latex)
+        .replace("^{°}", "°")
+        .replace("^°", "°");
+
+    let sub_dy = (font_size * 0.26).clamp(2.2, 4.5);
+    let sup_dy = (font_size * 0.34).clamp(3.0, 5.8);
+
+    let mut out = String::with_capacity(s.len() + 32);
+    let mut plain = String::new();
+    let mut cur_shift = 0.0_f64;
+    let mut rest = s.as_str();
+    let mut first_plain = true;
+
+    let flush_plain =
+        |plain: &mut String, out: &mut String, cur_shift: &mut f64, first_plain: &mut bool| {
+            if plain.is_empty() {
+                return;
+            }
+            let cleaned = clean_latex_escapes(plain);
+            plain.clear();
+            let normalized = if *first_plain {
+                let collapsed = collapse_spaces_preserving_edges(&cleaned);
+                collapsed.trim_start().to_owned()
+            } else {
+                collapse_spaces_preserving_edges(&cleaned)
+            };
+            *first_plain = false;
+            if normalized.is_empty() {
+                return;
+            }
+            let esc = escape_xml(&normalized);
+            if cur_shift.abs() > 1e-6 {
+                out.push_str("<tspan dy=\"");
+                out.push_str(&fmt_dy(-*cur_shift));
+                out.push_str("\">");
+                out.push_str(&esc);
+                out.push_str("</tspan>");
+                *cur_shift = 0.0;
+            } else {
+                out.push_str(&esc);
+            }
+        };
+
+    while !rest.is_empty() {
+        let Some(idx) = rest.find(['^', '_']) else {
+            plain.push_str(rest);
+            break;
+        };
+        plain.push_str(&rest[..idx]);
+        let marker = rest.as_bytes()[idx] as char;
+        let after = &rest[idx + 1..];
+        if let Some((arg, next_rest)) = take_script_arg(after)
+            && !arg.is_empty()
+        {
+            flush_plain(&mut plain, &mut out, &mut cur_shift, &mut first_plain);
+            first_plain = false;
+            let target_shift = if marker == '_' { sub_dy } else { -sup_dy };
+            let dy = target_shift - cur_shift;
+            out.push_str("<tspan dy=\"");
+            out.push_str(&fmt_dy(dy));
+            out.push_str("\" font-size=\"72%\">");
+            out.push_str(&escape_xml(&arg));
+            out.push_str("</tspan>");
+            cur_shift = target_shift;
+            rest = next_rest;
+        } else {
+            plain.push(marker);
+            rest = after;
+        }
+    }
+
+    if !plain.is_empty() {
+        let cleaned = clean_latex_escapes(&plain);
+        let trimmed_end = collapse_spaces_preserving_edges(&cleaned)
+            .trim_end()
+            .to_owned();
+        let final_str = if first_plain {
+            trimmed_end.trim_start().to_owned()
+        } else {
+            trimmed_end
+        };
+        if !final_str.is_empty() {
+            let esc = escape_xml(&final_str);
+            if cur_shift.abs() > 1e-6 {
+                out.push_str("<tspan dy=\"");
+                out.push_str(&fmt_dy(-cur_shift));
+                out.push_str("\">");
+                out.push_str(&esc);
+                out.push_str("</tspan>");
+            } else {
+                out.push_str(&esc);
+            }
+        }
+    }
+
+    out
 }
 
 #[cfg(test)]
 mod tests {
-    use super::latex_to_unicode;
+    use super::{latex_to_svg_markup, latex_to_unicode};
+
+    fn esc(s: &str) -> String {
+        s.replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+    }
 
     #[test]
     fn preserves_subscripts_superscript_groups_and_integrals() {
         assert_eq!(latex_to_unicode("\\int_{-1}^{2} x^2 dx"), "∫_(-1)² x² dx");
         assert_eq!(latex_to_unicode("x^{a+b}"), "x^(a+b)");
         assert_eq!(latex_to_unicode("\\unknowncmd{x}"), "\\unknowncmdx");
+    }
+
+    #[test]
+    fn renders_subscripts_and_superscripts_as_svg_tspans() {
+        assert_eq!(
+            latex_to_svg_markup("\\frac{\\pi}{2} + \\sin(x) < 3", 14.0, esc),
+            "(π)/(2) + sin(x) &lt; 3"
+        );
+        let sub = latex_to_svg_markup("D_{xy}", 14.0, esc);
+        assert!(sub.starts_with("D<tspan dy=\""));
+        assert!(sub.contains("font-size=\"72%\">xy</tspan>"));
+
+        let exp_sin = latex_to_svg_markup("y=e^{-x}\\sin x", 14.0, esc);
+        assert!(exp_sin.contains("y=e<tspan dy=\"-"));
+        assert!(exp_sin.contains(">-x</tspan><tspan dy=\""));
+        assert!(exp_sin.ends_with(">sin x</tspan>"));
+
+        let deg = latex_to_svg_markup("45^\\circ", 14.0, esc);
+        assert_eq!(deg, "45°");
+
+        let nested = latex_to_svg_markup("x^{a^2}", 14.0, esc);
+        assert!(
+            nested.contains(">a²</tspan>"),
+            "unexpected nested markup: {nested}"
+        );
+        assert!(
+            !nested.contains("^2"),
+            "nested script leaked raw ^2: {nested}"
+        );
     }
 }

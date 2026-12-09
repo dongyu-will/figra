@@ -3,7 +3,7 @@
 pub mod latex;
 pub mod palette;
 
-use crate::latex::latex_to_unicode;
+use crate::latex::latex_to_svg_markup;
 use crate::palette::{PaletteOverrides, resolve_color};
 use figra_core::{
     CompiledScene, CoreError, DisplayItem, DisplayList, HeuristicLabelMeasurer, PathCommand,
@@ -481,16 +481,20 @@ pub fn render_display_list_svg(dl: &DisplayList, options: &SvgOptions) -> String
                 let [ux, uy] = *dir;
                 let px = -uy;
                 let py = ux;
-                let len = *size_px;
+                let len = *size_px * 1.15;
                 let half_w = *size_px * 0.42;
                 let bx = tip.x - ux * len;
                 let by = tip.y - uy * len;
+                let nx = tip.x - ux * (len * 0.76);
+                let ny = tip.y - uy * (len * 0.76);
                 let pts = format!(
-                    "{},{} {},{} {},{}",
+                    "{},{} {},{} {},{} {},{}",
                     fmt_num(tip.x),
                     fmt_num(tip.y),
                     fmt_num(bx + px * half_w),
                     fmt_num(by + py * half_w),
+                    fmt_num(nx),
+                    fmt_num(ny),
                     fmt_num(bx - px * half_w),
                     fmt_num(by - py * half_w)
                 );
@@ -512,20 +516,21 @@ pub fn render_display_list_svg(dl: &DisplayList, options: &SvgOptions) -> String
                 if !options.labels.allows_node_label(source.is_some()) {
                     continue;
                 }
-                let text = match options.label_mode {
-                    SvgLabelMode::UnicodeText => latex_to_unicode(latex),
-                    SvgLabelMode::RawLatex => latex.clone(),
+                let inner_markup = match options.label_mode {
+                    SvgLabelMode::UnicodeText => latex_to_svg_markup(latex, *font_size, escape_xml),
+                    SvgLabelMode::RawLatex => escape_xml(latex),
                 };
+                let halo_hex = escape_xml(resolve_color(&dl.background, dl.theme, overrides));
+                let halo_opacity = if options.background { "0.9" } else { "0.78" };
                 let _ = write!(
                     body,
-                    "<text x=\"{}\" y=\"{}\" fill=\"{}\" font-size=\"{}\" font-family=\"{}\" data-latex=\"{}\">{}</text>",
+                    "<text x=\"{}\" y=\"{}\" fill=\"{}\" paint-order=\"stroke fill\" stroke=\"{halo_hex}\" stroke-width=\"3.2\" stroke-linejoin=\"round\" stroke-opacity=\"{halo_opacity}\" font-size=\"{}\" font-family=\"{}\" data-latex=\"{}\">{inner_markup}</text>",
                     fmt_num(box_rect.x),
                     fmt_num(*baseline_y),
                     escape_xml(resolve_color(color, dl.theme, overrides)),
                     fmt_num(*font_size),
                     escape_xml(&options.font_family),
-                    escape_xml(latex),
-                    escape_xml(&text)
+                    escape_xml(latex)
                 );
             }
         }
@@ -693,10 +698,30 @@ mod tests {
         assert!(svg.contains("y1=\"3.5\""));
         assert!(svg.contains("stroke-dasharray=\"6 4\""));
         assert!(svg.contains("<circle cx=\"180\" cy=\"100\""));
-        assert!(svg.contains("<polygon points=\""));
+        assert!(svg.contains("<polygon points=\"240,80 230.8,83.36 233.008,80 230.8,76.64\""));
+        assert!(svg.contains("paint-order=\"stroke fill\" stroke=\"#ffffff\""));
         assert!(svg.contains("(π)/(2) + sin(x) &lt; 3"));
         assert!(!svg.contains("NaN"));
         assert!(!svg.contains("inf"));
+    }
+
+    #[test]
+    fn renders_tspan_sub_sup_and_unified_dark_bg() {
+        let mut dl = sample_display_list();
+        dl.theme = ThemeMode::Dark;
+        dl.items.push(DisplayItem::MathLabel {
+            source: Some("Dxy".into()),
+            box_rect: ScreenRect::new(120.0, 210.0, 32.0, 18.0),
+            baseline_y: 224.0,
+            anchor: ScreenPoint::new(120.0, 210.0),
+            latex: "D_{xy}".to_owned(),
+            font_size: 14.0,
+            color: ColorSpec::Role(ColorRole::LabelText),
+        });
+        let svg = render_display_list_svg(&dl, &SvgOptions::default());
+        assert!(svg.contains("fill=\"#18181b\""));
+        assert!(svg.contains("D<tspan dy=\""));
+        assert!(svg.contains("font-size=\"72%\">xy</tspan>"));
     }
 
     #[test]

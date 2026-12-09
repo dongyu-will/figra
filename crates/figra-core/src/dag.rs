@@ -219,10 +219,24 @@ pub fn resolve_tick_labels(
                 })
             })
             .collect(),
-        TickSpec::Step(step) => generate_step_ticks(range, *step, skip_zero_if_origin)
-            .into_iter()
-            .map(format_clean_number)
-            .collect(),
+        TickSpec::Pi => {
+            let step = compute_nice_pi_step(range, px_span);
+            generate_step_ticks(range, step, skip_zero_if_origin)
+                .into_iter()
+                .map(format_pi_multiple)
+                .collect()
+        }
+        TickSpec::Step(step) => {
+            let fmt = if is_pi_multiple_step(*step) {
+                format_pi_multiple
+            } else {
+                format_clean_number
+            };
+            generate_step_ticks(range, *step, skip_zero_if_origin)
+                .into_iter()
+                .map(fmt)
+                .collect()
+        }
         TickSpec::Auto => {
             let step = compute_nice_step(range, px_span);
             generate_step_ticks(range, step, skip_zero_if_origin)
@@ -230,6 +244,85 @@ pub fn resolve_tick_labels(
                 .map(format_clean_number)
                 .collect()
         }
+    }
+}
+
+pub fn compute_nice_pi_step(range: [f64; 2], px_span: f64) -> f64 {
+    let pi = std::f64::consts::PI;
+    let span = (range[1] - range[0]).abs().max(1e-9);
+    let target_ticks = (px_span / 74.0).clamp(3.0, 9.0);
+    let candidates = [
+        pi / 24.0,
+        pi / 12.0,
+        pi / 6.0,
+        pi / 4.0,
+        pi / 3.0,
+        pi / 2.0,
+        pi,
+        2.0 * pi,
+        4.0 * pi,
+        8.0 * pi,
+    ];
+    for &step in &candidates {
+        if span / step <= target_ticks {
+            return step;
+        }
+    }
+    let mut step = 16.0 * pi;
+    while span / step > target_ticks && step.is_finite() {
+        step *= 2.0;
+    }
+    step
+}
+
+pub fn is_pi_multiple_step(step: f64) -> bool {
+    if !step.is_finite() || step <= 0.0 {
+        return false;
+    }
+    let ratio = step / std::f64::consts::PI;
+    for q in [1_u32, 2, 3, 4, 6, 8, 12, 24] {
+        let p = (ratio * q as f64).round();
+        if (1.0..=24.0).contains(&p) && (ratio - p / q as f64).abs() < 1e-5 {
+            return true;
+        }
+    }
+    false
+}
+
+fn gcd_u64(mut a: u64, mut b: u64) -> u64 {
+    while b != 0 {
+        let r = a % b;
+        a = b;
+        b = r;
+    }
+    a.max(1)
+}
+
+pub fn format_pi_multiple(v: f64) -> String {
+    if v.abs() < 1e-9 {
+        return "0".to_owned();
+    }
+    let step_24 = std::f64::consts::PI / 24.0;
+    let steps = (v / step_24).round() as i64;
+    if (v - steps as f64 * step_24).abs() > 1e-4 {
+        return format_clean_number(v);
+    }
+    let neg = steps < 0;
+    let abs_t = steps.unsigned_abs();
+    let g = gcd_u64(abs_t, 24);
+    let num = abs_t / g;
+    let den = 24 / g;
+    let sign = if neg { "-" } else { "" };
+    if den == 1 {
+        if num == 1 {
+            format!("{sign}\\pi")
+        } else {
+            format!("{sign}{num}\\pi")
+        }
+    } else if num == 1 {
+        format!("{sign}\\frac{{\\pi}}{{{den}}}")
+    } else {
+        format!("{sign}\\frac{{{num}\\pi}}{{{den}}}")
     }
 }
 

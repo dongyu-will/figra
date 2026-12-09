@@ -339,11 +339,41 @@ impl SceneSession {
                         HitKind::Segment,
                         vec![(sa, pa), (sb, pb)],
                     ));
+                    let (sa_draw, sb_draw) = if let NodeKind::Segment {
+                        arrow_start,
+                        arrow_end,
+                        arrow_size_px,
+                        ..
+                    } = &node.kind
+                    {
+                        trim_segment_screen(
+                            sa,
+                            sb,
+                            if *arrow_start {
+                                *arrow_size_px * 0.62
+                            } else {
+                                0.0
+                            },
+                            if *arrow_end {
+                                *arrow_size_px * 0.62
+                            } else {
+                                0.0
+                            },
+                        )
+                    } else {
+                        (sa, sb)
+                    };
                     items.push(DisplayItem::Path {
                         source: Some(node.id.clone()),
                         commands: vec![
-                            PathCommand::MoveTo { x: sa.x, y: sa.y },
-                            PathCommand::LineTo { x: sb.x, y: sb.y },
+                            PathCommand::MoveTo {
+                                x: sa_draw.x,
+                                y: sa_draw.y,
+                            },
+                            PathCommand::LineTo {
+                                x: sb_draw.x,
+                                y: sb_draw.y,
+                            },
                         ],
                         stroke: StrokePaint::from(style),
                         clipped,
@@ -381,16 +411,50 @@ impl SceneSession {
                         }
                     }
                     if let Some(lbl) = &node.label {
-                        let t = match node.kind {
-                            NodeKind::Asymptote { .. } => 0.84,
-                            _ => 0.5,
+                        let (t, alt_ts) = if let Some(p_expr) = &lbl.param {
+                            (
+                                self.eval_expr_or_num(node.id.as_str(), p_expr, params)?
+                                    .clamp(0.0, 1.0),
+                                Vec::new(),
+                            )
+                        } else {
+                            match node.kind {
+                                NodeKind::Asymptote { .. } => (0.84, vec![0.16, 0.5]),
+                                _ => (0.5, vec![0.35, 0.65]),
+                            }
                         };
                         let anchor =
                             ScreenPoint::new(sa.x + t * (sb.x - sa.x), sa.y + t * (sb.y - sa.y));
-                        self.queue_node_label(
+                        let alt_anchors: Vec<ScreenPoint> = alt_ts
+                            .into_iter()
+                            .map(|at| {
+                                ScreenPoint::new(
+                                    sa.x + at * (sb.x - sa.x),
+                                    sa.y + at * (sb.y - sa.y),
+                                )
+                            })
+                            .collect();
+                        let mut resolved_lbl = lbl.clone();
+                        let dx = sb.x - sa.x;
+                        let dy = sb.y - sa.y;
+                        let seg_len = dx.hypot(dy);
+                        if seg_len > 1e-4
+                            && let LabelPlacement::Auto { prefer, .. } = &mut resolved_lbl.placement
+                            && prefer.is_none()
+                        {
+                            let mut nx = -dy / seg_len;
+                            let mut ny = dx / seg_len;
+                            if ny > 1e-6 || (ny.abs() <= 1e-6 && nx < 0.0) {
+                                nx = -nx;
+                                ny = -ny;
+                            }
+                            *prefer = Some(direction_from_vec(nx, ny));
+                        }
+                        self.queue_node_label_with_alts(
                             &node.id,
-                            lbl,
+                            &resolved_lbl,
                             anchor,
+                            alt_anchors,
                             LabelPriority::CurveOrRegion,
                             false,
                             measurer,
@@ -779,11 +843,12 @@ impl SceneSession {
                 if let Some(lbl) = &node.label
                     && let Some(pts) = longest_screen
                 {
-                    let anchor = pick_visible_anchor(&pts, tf);
-                    self.queue_node_label(
+                    let (anchor, alt_anchors) = pick_visible_anchor_candidates(&pts, tf);
+                    self.queue_node_label_with_alts(
                         &node.id,
                         lbl,
                         anchor,
+                        alt_anchors,
                         LabelPriority::CurveOrRegion,
                         false,
                         measurer,
@@ -809,6 +874,17 @@ impl SceneSession {
                 let p_tl = tf.world_to_screen(WorldPoint::new(x0, axis_y + level));
                 let p_tr = tf.world_to_screen(WorldPoint::new(x1, axis_y + level));
 
+                let tl_draw = if lo.is_none() && p_tr.x - p_tl.x > 8.0 {
+                    ScreenPoint::new(p_tl.x + 6.5 * 0.62, p_tl.y)
+                } else {
+                    p_tl
+                };
+                let tr_draw = if hi.is_none() && p_tr.x - p_tl.x > 8.0 {
+                    ScreenPoint::new(p_tr.x - 6.5 * 0.62, p_tr.y)
+                } else {
+                    p_tr
+                };
+
                 let mut cmds = Vec::new();
                 if lo.is_some() {
                     cmds.push(PathCommand::MoveTo {
@@ -816,13 +892,13 @@ impl SceneSession {
                         y: p_bl.y,
                     });
                     cmds.push(PathCommand::LineTo {
-                        x: p_tl.x,
-                        y: p_tl.y,
+                        x: tl_draw.x,
+                        y: tl_draw.y,
                     });
                 } else {
                     cmds.push(PathCommand::MoveTo {
-                        x: p_tl.x,
-                        y: p_tl.y,
+                        x: tl_draw.x,
+                        y: tl_draw.y,
                     });
                     items.push(DisplayItem::ArrowHead {
                         source: Some(node.id.clone()),
@@ -833,8 +909,8 @@ impl SceneSession {
                     });
                 }
                 cmds.push(PathCommand::LineTo {
-                    x: p_tr.x,
-                    y: p_tr.y,
+                    x: tr_draw.x,
+                    y: tr_draw.y,
                 });
                 if hi.is_some() {
                     cmds.push(PathCommand::LineTo {
@@ -978,12 +1054,16 @@ impl SceneSession {
                 for (wa, wb) in &segments {
                     let sa = tf.world_to_screen(*wa);
                     let sb = tf.world_to_screen(*wb);
+                    let (_, sb_draw) = trim_segment_screen(sa, sb, 0.0, *arrow_size_px * 0.62);
                     obstacles.add_polyline(&[sa, sb]);
                     items.push(DisplayItem::Path {
                         source: Some(node.id.clone()),
                         commands: vec![
                             PathCommand::MoveTo { x: sa.x, y: sa.y },
-                            PathCommand::LineTo { x: sb.x, y: sb.y },
+                            PathCommand::LineTo {
+                                x: sb_draw.x,
+                                y: sb_draw.y,
+                            },
                         ],
                         stroke: StrokePaint::from(style),
                         clipped: true,
@@ -1276,21 +1356,22 @@ impl SceneSession {
         }
 
         if let Some(lbl) = &node.label {
-            let anchor = if let Some(p_expr) = &lbl.param
+            let (anchor, alt_anchors) = if let Some(p_expr) = &lbl.param
                 && let Some(eval_fn) = eval_at_param
             {
                 let params = self.collect_param_map();
                 let t = self.eval_expr_or_num(node.id.as_str(), p_expr, &params)?;
-                tf.world_to_screen(eval_fn(t))
+                (tf.world_to_screen(eval_fn(t)), Vec::new())
             } else if let Some(pts) = longest_screen {
-                pick_visible_anchor(&pts, tf)
+                pick_visible_anchor_candidates(&pts, tf)
             } else {
                 return Ok(());
             };
-            self.queue_node_label(
+            self.queue_node_label_with_alts(
                 &node.id,
                 lbl,
                 anchor,
+                alt_anchors,
                 LabelPriority::CurveOrRegion,
                 false,
                 measurer,
@@ -1375,6 +1456,7 @@ impl SceneSession {
                 pending_labels.push(PendingLabel {
                     source: Some(node.id.clone()),
                     anchor: sp,
+                    alt_anchors: Vec::new(),
                     latex: latex.clone(),
                     font_size: fs,
                     color: color
@@ -1392,23 +1474,57 @@ impl SceneSession {
     }
 }
 
-pub(super) fn pick_visible_anchor(pts: &[ScreenPoint], tf: &ViewportTransform) -> ScreenPoint {
+pub(super) fn trim_segment_screen(
+    a: ScreenPoint,
+    b: ScreenPoint,
+    trim_start: f64,
+    trim_end: f64,
+) -> (ScreenPoint, ScreenPoint) {
+    let dx = b.x - a.x;
+    let dy = b.y - a.y;
+    let len = dx.hypot(dy);
+    if len <= trim_start + trim_end + 1.0 || len < 1e-6 {
+        return (a, b);
+    }
+    let ux = dx / len;
+    let uy = dy / len;
+    (
+        ScreenPoint::new(a.x + ux * trim_start, a.y + uy * trim_start),
+        ScreenPoint::new(b.x - ux * trim_end, b.y - uy * trim_end),
+    )
+}
+
+pub(super) fn pick_visible_anchor_candidates(
+    pts: &[ScreenPoint],
+    tf: &ViewportTransform,
+) -> (ScreenPoint, Vec<ScreenPoint>) {
     let r = tf.plot_rect;
     let inside: Vec<ScreenPoint> = pts
         .iter()
         .copied()
         .filter(|p| {
-            p.x >= r.x + 12.0
-                && p.x <= r.right() - 12.0
-                && p.y >= r.y + 12.0
-                && p.y <= r.bottom() - 12.0
+            p.x >= r.x + 14.0
+                && p.x <= r.right() - 14.0
+                && p.y >= r.y + 14.0
+                && p.y <= r.bottom() - 14.0
         })
         .collect();
-    if !inside.is_empty() {
-        inside[(inside.len() * 7) / 10]
-    } else {
-        pts[pts.len() / 2]
+    if inside.is_empty() {
+        return (pts[pts.len() / 2], Vec::new());
     }
+    let primary = inside[(inside.len() * 7) / 10];
+    let mut alts = Vec::new();
+    for (num, den) in [(3usize, 10usize), (52, 100), (84, 100), (18, 100)] {
+        let candidate = inside[(inside.len() * num) / den];
+        let near_primary = (candidate.x - primary.x).hypot(candidate.y - primary.y) < 12.0;
+        let near_prev = alts
+            .iter()
+            .any(|p: &ScreenPoint| (candidate.x - p.x).hypot(candidate.y - p.y) < 12.0);
+        if !near_primary && !near_prev {
+            alts.push(candidate);
+        }
+    }
+    (primary, alts)
 }
 
 pub(super) fn sample_circle_screen(c: &CircleGeom, tf: &ViewportTransform) -> Vec<ScreenPoint> {
@@ -1475,7 +1591,7 @@ pub(super) fn emit_piecewise_dot(
     });
 }
 
-pub(super) fn direction_from_vec(dx: f64, dy: f64) -> Direction8 {
+pub(crate) fn direction_from_vec(dx: f64, dy: f64) -> Direction8 {
     let ang = dy.atan2(dx).to_degrees();
     if (-22.5..22.5).contains(&ang) {
         Direction8::E

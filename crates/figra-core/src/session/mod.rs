@@ -1,11 +1,12 @@
 mod axes;
-mod emit_2d;
+pub(crate) mod emit_2d;
 mod emit_3d;
 mod eval_2d;
 mod eval_3d;
 
 use crate::dag::{
-    CompiledScene, CoreError, compute_nice_step, format_clean_number, generate_step_ticks,
+    CompiledScene, CoreError, compute_nice_pi_step, compute_nice_step, format_clean_number,
+    format_pi_multiple, generate_step_ticks, is_pi_multiple_step,
 };
 use crate::display::{
     DisplayItem, DisplayList, FillPaint, HitIndex, HitKind, HitResult, PathCommand, StrokePaint,
@@ -21,9 +22,9 @@ use crate::quality::{RenderWithQuality, audit_render};
 use crate::scene3d::{
     Camera3DTransform, OccluderTri3d, SolidMesh3d, SurfaceQuadMesh3d, Vec3, build_box_mesh,
     build_cone_mesh, build_cylinder_mesh, build_grid_surface_mesh, build_polyhedron_mesh,
-    build_prism_mesh, build_pyramid_mesh, build_sphere_mesh, emit_3d_axes, foot_on_line_3d,
-    foot_on_plane_3d, project_faces_footprint, project_point_to_plane, push_occluder_face,
-    solid_silhouette_segments, split_edge_visibility,
+    build_prism_mesh, build_pyramid_mesh, build_sphere_mesh, emit_3d_axes, face_normal_newell,
+    foot_on_line_3d, foot_on_plane_3d, project_faces_footprint, project_point_to_plane,
+    push_occluder_face, solid_silhouette_segments, split_edge_visibility, trim_edge_end_3d,
 };
 use crate::viewport::ViewportTransform;
 use figra_expr::{
@@ -696,6 +697,30 @@ impl SceneSession {
         measurer: &dyn LabelMeasurer,
         pending_labels: &mut Vec<PendingLabel>,
     ) -> Result<(), CoreError> {
+        self.queue_node_label_with_alts(
+            id,
+            lbl,
+            anchor,
+            Vec::new(),
+            priority,
+            centered_preferred,
+            measurer,
+            pending_labels,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn queue_node_label_with_alts(
+        &self,
+        id: &NodeId,
+        lbl: &NodeLabel,
+        anchor: ScreenPoint,
+        alt_anchors: Vec<ScreenPoint>,
+        priority: LabelPriority,
+        centered_preferred: bool,
+        measurer: &dyn LabelMeasurer,
+        pending_labels: &mut Vec<PendingLabel>,
+    ) -> Result<(), CoreError> {
         let fs = lbl.font_size.unwrap_or(14.0);
         let metrics = measurer
             .measure(&lbl.latex, fs)
@@ -706,6 +731,7 @@ impl SceneSession {
         pending_labels.push(PendingLabel {
             source: Some(id.clone()),
             anchor,
+            alt_anchors,
             latex: lbl.latex.clone(),
             font_size: fs,
             color: lbl

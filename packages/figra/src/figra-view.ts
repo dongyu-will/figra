@@ -39,6 +39,25 @@ function labelKey(latex: string, fontSize: number): string {
   return `${latex}\u0000${Math.round(fontSize * 10)}`;
 }
 
+function parseHexRgbTuple(color: string): string | null {
+  const hex = color.trim();
+  if (!hex.startsWith('#')) return null;
+  const raw = hex.slice(1);
+  if (raw.length === 3 || raw.length === 4) {
+    const r = Number.parseInt(raw[0] + raw[0], 16);
+    const g = Number.parseInt(raw[1] + raw[1], 16);
+    const b = Number.parseInt(raw[2] + raw[2], 16);
+    return Number.isNaN(r) || Number.isNaN(g) || Number.isNaN(b) ? null : `${r}, ${g}, ${b}`;
+  }
+  if (raw.length === 6 || raw.length === 8) {
+    const r = Number.parseInt(raw.slice(0, 2), 16);
+    const g = Number.parseInt(raw.slice(2, 4), 16);
+    const b = Number.parseInt(raw.slice(4, 6), 16);
+    return Number.isNaN(r) || Number.isNaN(g) || Number.isNaN(b) ? null : `${r}, ${g}, ${b}`;
+  }
+  return null;
+}
+
 export class FigraView {
   private readonly root: HTMLDivElement;
   private readonly canvas: HTMLCanvasElement;
@@ -128,6 +147,7 @@ export class FigraView {
     this.root = document.createElement('div');
     this.root.className = 'figra-view';
     this.root.dataset.figraTheme = this.theme;
+    this.root.dataset.figraTransparent = this._transparent ? 'true' : 'false';
     this.root.style.position = 'relative';
     this.root.style.display = 'inline-block';
     this.root.style.overflow = 'hidden';
@@ -216,6 +236,7 @@ export class FigraView {
   setTransparent(enabled: boolean): void {
     if (this._transparent === enabled) return;
     this._transparent = enabled;
+    this.root.dataset.figraTransparent = enabled ? 'true' : 'false';
     if (this.lastDisplayList) {
       this.paintDisplayList(this.lastDisplayList);
     }
@@ -931,6 +952,12 @@ export class FigraView {
 
   private paintDisplayList(dl: DisplayList): void {
     this.lastDisplayList = dl;
+    const bgRgb = parseHexRgbTuple(resolveColor(dl.background, dl.theme));
+    if (bgRgb) {
+      this.root.style.setProperty('--figra-halo-rgb', bgRgb);
+    } else {
+      this.root.style.removeProperty('--figra-halo-rgb');
+    }
     const dpr = Math.max(window.devicePixelRatio || 1, 1);
     const w = dl.width;
     const h = dl.height;
@@ -1215,13 +1242,16 @@ export class FigraView {
         const [ux, uy] = item.dir;
         const px = -uy;
         const py = ux;
-        const len = item.size_px;
+        const len = item.size_px * 1.15;
         const halfW = item.size_px * 0.42;
         const bx = item.tip.x - ux * len;
         const by = item.tip.y - uy * len;
+        const nx = item.tip.x - ux * (len * 0.76);
+        const ny = item.tip.y - uy * (len * 0.76);
         ctx.beginPath();
         ctx.moveTo(item.tip.x, item.tip.y);
         ctx.lineTo(bx + px * halfW, by + py * halfW);
+        ctx.lineTo(nx, ny);
         ctx.lineTo(bx - px * halfW, by - py * halfW);
         ctx.closePath();
         ctx.fillStyle = resolveColor(item.color, dl.theme);

@@ -275,4 +275,70 @@ mod tests {
         assert!(texts.contains(&"y=x^2"));
         assert!(texts.len() > 3);
     }
+
+    #[test]
+    fn compiles_polar_axes_pi_ticks_and_pi_step_ticks() {
+        let trig_dsl = r#"
+            size 540 340
+            range x -2*pi..2*pi y -1.4..1.4
+            axes grid=true x="x" y="y" origin="O" xticks=pi yticks=step(0.5)
+            f(x) = sin(x), color=primary_curve, label="y=\sin x"
+        "#;
+        let trig_scene = compile_dsl(trig_dsl).expect("trig DSL with xticks=pi compiles");
+        let axes = trig_scene.axes.as_ref().expect("axes enabled");
+        assert!(matches!(axes.x_ticks, figra_scene::TickSpec::Pi));
+        let mut s1 = SceneSession::new(CompiledScene::compile(trig_scene).unwrap());
+        let dl1 = s1.render(&HeuristicLabelMeasurer).unwrap();
+        let tick_labels: Vec<&str> = dl1
+            .items
+            .iter()
+            .filter_map(|it| match it {
+                figra_core::DisplayItem::MathLabel {
+                    source: None,
+                    latex,
+                    ..
+                } => Some(latex.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            tick_labels.iter().any(|t| t.contains("\\pi")),
+            "expected pi tick labels, got {tick_labels:?}"
+        );
+
+        let step_pi_dsl = r#"
+            range x 0..2*pi y -1.3..1.3
+            axes grid=true x="x" y="y" xticks=step(pi/2)
+            f(x) = cos(x)
+        "#;
+        let step_scene = compile_dsl(step_pi_dsl).expect("xticks=step(pi/2) compiles");
+        let mut s_step = SceneSession::new(CompiledScene::compile(step_scene).unwrap());
+        let dl_step = s_step.render(&HeuristicLabelMeasurer).unwrap();
+        assert!(dl_step.items.iter().any(|it| matches!(
+            it,
+            figra_core::DisplayItem::MathLabel { source: None, latex, .. } if latex == "\\frac{\\pi}{2}"
+        )));
+
+        let polar_dsl = r#"
+            size 480 480
+            range x -2.2..2.2 y -2.2..2.2 aspect=lock
+            axes polar x="x" y="y" origin="O"
+            polar r(theta) = 1 + cos(theta) on 0..2*pi, color=primary_curve
+        "#;
+        let polar_scene = compile_dsl(polar_dsl).expect("axes polar compiles");
+        assert_eq!(
+            polar_scene.axes.as_ref().unwrap().mode,
+            figra_scene::AxesMode::Polar
+        );
+        let mut s2 = SceneSession::new(CompiledScene::compile(polar_scene).unwrap());
+        let dl2 = s2.render(&HeuristicLabelMeasurer).unwrap();
+        assert!(dl2.items.iter().any(|it| matches!(
+            it,
+            figra_core::DisplayItem::Path {
+                source: None,
+                commands,
+                ..
+            } if commands.iter().any(|c| matches!(c, figra_core::PathCommand::Close))
+        )));
+    }
 }

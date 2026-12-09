@@ -38,7 +38,79 @@ impl SceneSession {
             )?
         };
 
-        if axes.grid && !is_number_line {
+        if axes.grid && axes.mode == AxesMode::Polar {
+            let r_max = [
+                (x_min, y_min),
+                (x_min, y_max),
+                (x_max, y_min),
+                (x_max, y_max),
+            ]
+            .into_iter()
+            .map(|(x, y)| x.hypot(y))
+            .fold(0.0_f64, f64::max);
+            let px_r = tf.plot_rect.width.min(tf.plot_rect.height) * 0.52;
+            let r_step = compute_nice_step([0.0, r_max.max(1e-6)], px_r);
+            let mut circle_cmds = Vec::new();
+            let ring_steps = 96usize;
+            for k in 1..=32 {
+                let r = k as f64 * r_step;
+                if r > r_max + 1e-6 {
+                    break;
+                }
+                for i in 0..ring_steps {
+                    let ang = (i as f64 / ring_steps as f64) * std::f64::consts::TAU;
+                    let p = tf.world_to_screen(WorldPoint::new(r * ang.cos(), r * ang.sin()));
+                    if i == 0 {
+                        circle_cmds.push(PathCommand::MoveTo { x: p.x, y: p.y });
+                    } else {
+                        circle_cmds.push(PathCommand::LineTo { x: p.x, y: p.y });
+                    }
+                }
+                circle_cmds.push(PathCommand::Close);
+            }
+            if !circle_cmds.is_empty() {
+                items.push(DisplayItem::Path {
+                    source: None,
+                    commands: circle_cmds,
+                    stroke: StrokePaint {
+                        color: ColorSpec::Role(ColorRole::Grid),
+                        width: 1.0,
+                        dash: DashPattern::Solid,
+                        opacity: 0.72,
+                    },
+                    clipped: true,
+                });
+            }
+
+            let origin_s = tf.world_to_screen(WorldPoint::new(0.0, 0.0));
+            let mut spoke_cmds = Vec::new();
+            for i in 0..12 {
+                let ang = i as f64 * (std::f64::consts::PI / 6.0);
+                let end_s =
+                    tf.world_to_screen(WorldPoint::new(r_max * ang.cos(), r_max * ang.sin()));
+                spoke_cmds.push(PathCommand::MoveTo {
+                    x: origin_s.x,
+                    y: origin_s.y,
+                });
+                spoke_cmds.push(PathCommand::LineTo {
+                    x: end_s.x,
+                    y: end_s.y,
+                });
+            }
+            if !spoke_cmds.is_empty() {
+                items.push(DisplayItem::Path {
+                    source: None,
+                    commands: spoke_cmds,
+                    stroke: StrokePaint {
+                        color: ColorSpec::Role(ColorRole::Grid),
+                        width: 0.9,
+                        dash: DashPattern::Solid,
+                        opacity: 0.52,
+                    },
+                    clipped: true,
+                });
+            }
+        } else if axes.grid && !is_number_line {
             let grid_x: Vec<f64> = if matches!(axes.x_ticks, TickSpec::None) {
                 let step = compute_nice_step([x_min, x_max], tf.plot_rect.width);
                 generate_step_ticks([x_min, x_max], step, false)
@@ -103,13 +175,30 @@ impl SceneSession {
             obstacles.add_polyline(&[y0, y1]);
         }
 
+        let x1_draw = if axes.arrows && x1.x - x0.x > 12.0 {
+            ScreenPoint::new(x1.x - 7.5 * 0.62, x1.y)
+        } else {
+            x1
+        };
+        let y1_draw = if axes.arrows && y0.y - y1.y > 12.0 {
+            ScreenPoint::new(y1.x, y1.y + 7.5 * 0.62)
+        } else {
+            y1
+        };
+
         let mut axis_cmds = vec![
             PathCommand::MoveTo { x: x0.x, y: x0.y },
-            PathCommand::LineTo { x: x1.x, y: x1.y },
+            PathCommand::LineTo {
+                x: x1_draw.x,
+                y: x1_draw.y,
+            },
         ];
         if !is_number_line {
             axis_cmds.push(PathCommand::MoveTo { x: y0.x, y: y0.y });
-            axis_cmds.push(PathCommand::LineTo { x: y1.x, y: y1.y });
+            axis_cmds.push(PathCommand::LineTo {
+                x: y1_draw.x,
+                y: y1_draw.y,
+            });
         }
 
         let tick_fs = (axes.font_size - 1.5).max(9.0);
@@ -127,6 +216,7 @@ impl SceneSession {
                 pending_labels.push(PendingLabel {
                     source: None,
                     anchor: p,
+                    alt_anchors: Vec::new(),
                     latex: label.clone(),
                     font_size: tick_fs,
                     color: ColorSpec::Role(ColorRole::Axis),
@@ -154,6 +244,7 @@ impl SceneSession {
                 pending_labels.push(PendingLabel {
                     source: None,
                     anchor: p,
+                    alt_anchors: Vec::new(),
                     latex: label.clone(),
                     font_size: tick_fs,
                     color: ColorSpec::Role(ColorRole::Axis),
@@ -200,6 +291,7 @@ impl SceneSession {
             pending_labels.push(PendingLabel {
                 source: None,
                 anchor: x1,
+                alt_anchors: Vec::new(),
                 latex: xl.clone(),
                 font_size: axes.font_size + 1.0,
                 color: ColorSpec::Role(ColorRole::Axis),
@@ -220,6 +312,7 @@ impl SceneSession {
             pending_labels.push(PendingLabel {
                 source: None,
                 anchor: y1,
+                alt_anchors: Vec::new(),
                 latex: yl.clone(),
                 font_size: axes.font_size + 1.0,
                 color: ColorSpec::Role(ColorRole::Axis),
@@ -242,6 +335,7 @@ impl SceneSession {
             pending_labels.push(PendingLabel {
                 source: None,
                 anchor: origin_s,
+                alt_anchors: Vec::new(),
                 latex: ol.clone(),
                 font_size: axes.font_size,
                 color: ColorSpec::Role(ColorRole::Axis),
@@ -279,10 +373,27 @@ impl SceneSession {
                 }
                 Ok(out)
             }
-            TickSpec::Step(step) => Ok(generate_step_ticks(range, *step, skip_zero)
-                .into_iter()
-                .map(|v| (v, format_clean_number(v)))
-                .collect()),
+            TickSpec::Pi => {
+                let step = compute_nice_pi_step(range, px_span);
+                Ok(generate_step_ticks(range, step, skip_zero)
+                    .into_iter()
+                    .map(|v| (v, format_pi_multiple(v)))
+                    .collect())
+            }
+            TickSpec::Step(step) => {
+                let is_pi = is_pi_multiple_step(*step);
+                Ok(generate_step_ticks(range, *step, skip_zero)
+                    .into_iter()
+                    .map(|v| {
+                        let lbl = if is_pi {
+                            format_pi_multiple(v)
+                        } else {
+                            format_clean_number(v)
+                        };
+                        (v, lbl)
+                    })
+                    .collect())
+            }
             TickSpec::Auto => {
                 let step = compute_nice_step(range, px_span);
                 Ok(generate_step_ticks(range, step, skip_zero)

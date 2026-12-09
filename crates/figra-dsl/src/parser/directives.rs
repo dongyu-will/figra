@@ -115,6 +115,11 @@ pub(super) fn parse_axes(rest: &str, line: usize) -> Result<Option<AxesConfig>, 
             cfg.y_label = None;
             continue;
         }
+        if tok == "polar" {
+            cfg.mode = AxesMode::Polar;
+            cfg.grid = true;
+            continue;
+        }
         if tok == "on" || tok == "cartesian" {
             cfg.mode = AxesMode::Cartesian2d;
             continue;
@@ -169,8 +174,11 @@ pub(super) fn parse_ticks(v: &str, line: usize) -> Result<TickSpec, DslError> {
     if t == "none" || t == "off" {
         return Ok(TickSpec::None);
     }
+    if t == "pi" {
+        return Ok(TickSpec::Pi);
+    }
     if let Some(inner) = strip_call(t, "step") {
-        return Ok(TickSpec::Step(parse_f64(inner, line, "step")?));
+        return Ok(TickSpec::Step(parse_const_expr_f64(inner, line, "step")?));
     }
     if let Some(inner) = strip_parens(t) {
         let mut marks = Vec::new();

@@ -20,9 +20,9 @@ const fn role_hex(role: ColorRole, theme: ThemeMode) -> &'static str {
             ColorRole::LabelText => "#0f172a",
         },
         ThemeMode::Dark => match role {
-            ColorRole::CanvasBg => "#0f172a",
+            ColorRole::CanvasBg => "#18181b",
             ColorRole::Axis => "#cbd5e1",
-            ColorRole::Grid => "#1e293b",
+            ColorRole::Grid => "#27272a",
             ColorRole::PrimaryCurve => "#60a5fa",
             ColorRole::SecondaryCurve => "#2dd4bf",
             ColorRole::TertiaryCurve => "#a78bfa",
@@ -30,7 +30,7 @@ const fn role_hex(role: ColorRole, theme: ThemeMode) -> &'static str {
             ColorRole::Auxiliary => "#94a3b8",
             ColorRole::ShadedFill => "#3b82f6",
             ColorRole::PointFill => "#60a5fa",
-            ColorRole::PointStroke => "#0f172a",
+            ColorRole::PointStroke => "#18181b",
             ColorRole::LabelText => "#f1f5f9",
         },
     }

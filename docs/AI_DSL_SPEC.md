@@ -40,7 +40,7 @@
 ```text
 size 540 360
 range auto                       # 或 range x 0..3*pi y auto aspect=lock
-axes grid=true x="x" y="y" origin="O" ticks=auto   # 默认无轴字与数字刻度，按需开启；另有 axes numberline / axes off
+axes grid=true x="x" y="y" origin="O" ticks=auto   # 默认无轴字与数字刻度，按需开启；支持 xticks=pi / step(pi/2)，以及 axes polar / axes numberline / axes off
 camera auto yaw=-52 pitch=24 proj=persp(10) axes=true
 param a = 1.0 in -2..2 step 0.05
 ```

@@ -13,6 +13,7 @@ pub enum LabelPriority {
 pub struct PendingLabel {
     pub source: Option<NodeId>,
     pub anchor: ScreenPoint,
+    pub alt_anchors: Vec<ScreenPoint>,
     pub latex: String,
     pub font_size: f64,
     pub color: ColorSpec,
@@ -120,19 +121,15 @@ impl ObstacleField {
         let make_rect_from_center =
             |cx: f64, cy: f64| -> ScreenRect { ScreenRect::new(cx - 0.5 * w, cy - 0.5 * h, w, h) };
 
-        let box_rect = match &item.placement {
+        let (box_rect, best_anchor) = match &item.placement {
             LabelPlacement::Fixed { dx_px, dy_px } => {
                 let raw = make_rect_from_center(item.anchor.x + dx_px, item.anchor.y + dy_px);
-                clamp_rect_to_canvas(raw, self.canvas_width, self.canvas_height, margin)
+                (
+                    clamp_rect_to_canvas(raw, self.canvas_width, self.canvas_height, margin),
+                    item.anchor,
+                )
             }
             LabelPlacement::Auto { prefer, offset_px } => {
-                let mut candidates: Vec<(f64, ScreenRect)> = Vec::new();
-
-                if item.centered_preferred {
-                    let center_rect = make_rect_from_center(item.anchor.x, item.anchor.y);
-                    candidates.push((0.0, center_rect));
-                }
-
                 let mut dirs = Vec::with_capacity(8);
                 if let Some(pref) = prefer {
                     dirs.push(*pref);
@@ -143,34 +140,102 @@ impl ObstacleField {
                     }
                 }
 
-                let rings = [*offset_px, offset_px + 11.0];
-                for (ring_idx, radius) in rings.iter().enumerate() {
-                    for (dir_idx, dir) in dirs.iter().enumerate() {
-                        let [ux, uy] = dir.unit_vec();
-                        let cx = item.anchor.x + ux * (radius + 0.5 * w);
-                        let cy = item.anchor.y + uy * (radius + 0.5 * h);
-                        let rect = make_rect_from_center(cx, cy);
-                        let pref_penalty = ring_idx as f64 * 45.0
-                            + dir_idx as f64 * 4.0
-                            + if item.centered_preferred { 20.0 } else { 0.0 };
-                        candidates.push((pref_penalty, rect));
+                let mut best_score = f64::INFINITY;
+                let mut best_rect = make_rect_from_center(item.anchor.x, item.anchor.y);
+                let mut best_anchor = item.anchor;
+
+                let try_anchor = |anchor: ScreenPoint,
+                                  base_penalty: f64,
+                                  rings: &[f64],
+                                  ring_step_penalty: f64,
+                                  allow_center: bool,
+                                  best_score: &mut f64,
+                                  best_rect: &mut ScreenRect,
+                                  best_anchor: &mut ScreenPoint| {
+                    if allow_center && item.centered_preferred {
+                        let center_rect = make_rect_from_center(anchor.x, anchor.y);
+                        if base_penalty < *best_score {
+                            let score = self.score_rect(
+                                center_rect,
+                                item.priority,
+                                *best_score - base_penalty,
+                            ) + base_penalty;
+                            if score < *best_score {
+                                *best_score = score;
+                                *best_rect = center_rect;
+                                *best_anchor = anchor;
+                            }
+                        }
+                    }
+                    for (ring_idx, radius) in rings.iter().enumerate() {
+                        for (dir_idx, dir) in dirs.iter().enumerate() {
+                            let pref_penalty = base_penalty
+                                + ring_idx as f64 * ring_step_penalty
+                                + dir_idx as f64 * 4.0
+                                + if item.centered_preferred { 20.0 } else { 0.0 };
+                            if pref_penalty >= *best_score {
+                                continue;
+                            }
+                            let [ux, uy] = dir.unit_vec();
+                            let cx = anchor.x + ux * (radius + 0.5 * w);
+                            let cy = anchor.y + uy * (radius + 0.5 * h);
+                            let rect = make_rect_from_center(cx, cy);
+                            let score =
+                                self.score_rect(rect, item.priority, *best_score - pref_penalty)
+                                    + pref_penalty;
+                            if score < *best_score {
+                                *best_score = score;
+                                *best_rect = rect;
+                                *best_anchor = anchor;
+                            }
+                        }
+                    }
+                };
+
+                let base_rings = [*offset_px, offset_px + 11.0];
+                try_anchor(
+                    item.anchor,
+                    0.0,
+                    &base_rings,
+                    45.0,
+                    true,
+                    &mut best_score,
+                    &mut best_rect,
+                    &mut best_anchor,
+                );
+
+                if best_score > 12.0 && !item.alt_anchors.is_empty() {
+                    for &alt in &item.alt_anchors {
+                        try_anchor(
+                            alt,
+                            18.0,
+                            &base_rings,
+                            45.0,
+                            false,
+                            &mut best_score,
+                            &mut best_rect,
+                            &mut best_anchor,
+                        );
                     }
                 }
 
-                let mut best_score = f64::INFINITY;
-                let mut best_rect = candidates[0].1;
-                for (pref_penalty, rect) in candidates {
-                    if pref_penalty >= best_score {
-                        continue;
-                    }
-                    let score = self.score_rect(rect, item.priority, best_score - pref_penalty)
-                        + pref_penalty;
-                    if score < best_score {
-                        best_score = score;
-                        best_rect = rect;
-                    }
+                if best_score > 200.0 {
+                    try_anchor(
+                        item.anchor,
+                        110.0,
+                        &[offset_px + 22.0],
+                        0.0,
+                        false,
+                        &mut best_score,
+                        &mut best_rect,
+                        &mut best_anchor,
+                    );
                 }
-                clamp_rect_to_canvas(best_rect, self.canvas_width, self.canvas_height, margin)
+
+                (
+                    clamp_rect_to_canvas(best_rect, self.canvas_width, self.canvas_height, margin),
+                    best_anchor,
+                )
             }
         };
 
@@ -178,7 +243,7 @@ impl ObstacleField {
             source: item.source.clone(),
             box_rect,
             baseline_y: box_rect.y + item.metrics.ascent,
-            anchor: item.anchor,
+            anchor: best_anchor,
             latex: item.latex.clone(),
             font_size: item.font_size,
             color: item.color.clone(),

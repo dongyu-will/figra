@@ -161,28 +161,33 @@ function renderSvgLabel(
   labelMode: 'foreignObject' | 'text',
 ): string {
   const color = resolveColor(item.color, dl.theme);
+  const bg = resolveColor(dl.background, dl.theme);
   if (labelMode === 'text') {
     const txt = latexToReadableUnicode(item.latex);
     return (
       `<text x="${fmtNum(item.box_rect.x)}" y="${fmtNum(item.baseline_y)}" ` +
-      `fill="${escapeXml(color)}" font-size="${fmtNum(item.font_size)}" ` +
+      `fill="${escapeXml(color)}" paint-order="stroke fill" stroke="${escapeXml(bg)}" ` +
+      `stroke-width="3.2" stroke-linejoin="round" stroke-opacity="0.9" ` +
+      `font-size="${fmtNum(item.font_size)}" ` +
       `font-family="KaTeX_Math, Times New Roman, serif">${escapeXml(txt)}</text>`
     );
   }
 
-  const padX = 4;
-  const padY = 4;
-  const w = Math.max(12, Math.ceil(item.box_rect.width + padX * 2));
-  const h = Math.max(12, Math.ceil(item.box_rect.height + padY * 2));
+  const padX = 6;
+  const padY = 6;
+  const w = Math.max(16, Math.ceil(item.box_rect.width + padX * 2));
+  const h = Math.max(16, Math.ceil(item.box_rect.height + padY * 2));
   const mathHtml = katex.renderToString(item.latex, {
     throwOnError: false,
     displayMode: false,
     output: 'mathml',
   });
+  const escBg = escapeXml(bg);
+  const haloShadow = `0 0 3px ${escBg}, 0 0 3px ${escBg}, 1px 0 1px ${escBg}, -1px 0 1px ${escBg}, 0 1px 1px ${escBg}, 0 -1px 1px ${escBg}`;
   return (
-    `<foreignObject x="${fmtNum(item.box_rect.x)}" y="${fmtNum(item.box_rect.y)}" ` +
+    `<foreignObject x="${fmtNum(item.box_rect.x - 2)}" y="${fmtNum(item.box_rect.y - 2)}" ` +
     `width="${fmtNum(w)}" height="${fmtNum(h)}">` +
-    `<div xmlns="http://www.w3.org/1999/xhtml" style="display:inline-block;color:${escapeXml(color)};font-size:${fmtNum(item.font_size)}px;line-height:1;white-space:nowrap;font-family:KaTeX_Main,Times New Roman,serif;">` +
+    `<div xmlns="http://www.w3.org/1999/xhtml" style="display:inline-block;padding:2px;color:${escapeXml(color)};text-shadow:${haloShadow};font-size:${fmtNum(item.font_size)}px;line-height:1;white-space:nowrap;font-family:KaTeX_Main,Times New Roman,serif;">` +
     mathHtml +
     `</div></foreignObject>`
   );
@@ -274,13 +279,16 @@ export function displayListToSvg(dl: DisplayList, options?: ExportSvgOptions): s
         const [ux, uy] = item.dir;
         const px = -uy;
         const py = ux;
-        const len = item.size_px;
+        const len = item.size_px * 1.15;
         const halfW = item.size_px * 0.42;
         const bx = item.tip.x - ux * len;
         const by = item.tip.y - uy * len;
+        const nx = item.tip.x - ux * (len * 0.76);
+        const ny = item.tip.y - uy * (len * 0.76);
         const pts = [
           `${fmtNum(item.tip.x)},${fmtNum(item.tip.y)}`,
           `${fmtNum(bx + px * halfW)},${fmtNum(by + py * halfW)}`,
+          `${fmtNum(nx)},${fmtNum(ny)}`,
           `${fmtNum(bx - px * halfW)},${fmtNum(by - py * halfW)}`,
         ].join(' ');
         body.push(
@@ -314,13 +322,19 @@ function drawFallbackCanvasLabels(
   dl: DisplayList,
   labels: LabelVisibility = 'all',
 ): void {
+  const bg = resolveColor(dl.background, dl.theme);
   for (const item of dl.items) {
     if (item.kind !== 'math_label' || !shouldRenderLabel(item.source, labels)) continue;
+    const text = latexToReadableUnicode(item.latex);
     ctx.save();
-    ctx.fillStyle = resolveColor(item.color, dl.theme);
     ctx.font = `${item.font_size}px "Times New Roman", serif`;
     ctx.textBaseline = 'alphabetic';
-    ctx.fillText(latexToReadableUnicode(item.latex), item.box_rect.x, item.baseline_y);
+    ctx.strokeStyle = bg;
+    ctx.lineWidth = 3.2;
+    ctx.lineJoin = 'round';
+    ctx.strokeText(text, item.box_rect.x, item.baseline_y);
+    ctx.fillStyle = resolveColor(item.color, dl.theme);
+    ctx.fillText(text, item.box_rect.x, item.baseline_y);
     ctx.restore();
   }
 }
