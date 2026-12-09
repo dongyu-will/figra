@@ -85,6 +85,9 @@ impl SceneSession {
                     end_angle,
                 } => {
                     if center.x.is_finite() && center.y.is_finite() && radius.is_finite() {
+                        if matches!(node.kind, figra_scene::NodeKind::Arc { fill: Some(_), .. }) {
+                            push_xy(&mut hard_xs, &mut hard_ys, center.x, center.y);
+                        }
                         let steps = 16usize;
                         for i in 0..=steps {
                             let th = start_angle
@@ -96,6 +99,27 @@ impl SceneSession {
                                 center.y + radius * th.sin(),
                             );
                         }
+                    }
+                }
+                EvaluatedNode::Ellipse {
+                    center,
+                    rx,
+                    ry,
+                    rotation,
+                } => {
+                    if center.x.is_finite()
+                        && center.y.is_finite()
+                        && rx.is_finite()
+                        && ry.is_finite()
+                        && rotation.is_finite()
+                    {
+                        let (s, c) = rotation.sin_cos();
+                        let hx = (rx * c).hypot(ry * s);
+                        let hy = (rx * s).hypot(ry * c);
+                        hard_xs.push(center.x - hx);
+                        hard_xs.push(center.x + hx);
+                        hard_ys.push(center.y - hy);
+                        hard_ys.push(center.y + hy);
                     }
                 }
                 EvaluatedNode::Area { polygon_world, .. } => {

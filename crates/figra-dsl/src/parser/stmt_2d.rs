@@ -1,5 +1,6 @@
 use super::DSL_KEYWORDS;
-use super::attrs::split_body_and_attrs;
+use super::DesugarCtx;
+use super::attrs::{DropsAttr, split_body_and_attrs};
 use super::make_node;
 use super::tokens::{
     find_top_level_str, parse_expr_or_num, parse_f64, split_range_op, split_space_tokens,
@@ -619,17 +620,21 @@ pub(super) fn parse_interval_stmt(rest: &str, line: usize) -> Result<SceneNode, 
     ))
 }
 
-pub(super) fn parse_asymptote_stmt(rest: &str, line: usize) -> Result<SceneNode, DslError> {
+pub(super) fn parse_asymptote_stmt(
+    rest: &str,
+    line: usize,
+    declared: &HashSet<String>,
+    ctx: &mut DesugarCtx,
+) -> Result<SceneNode, DslError> {
     let (body, attrs) = split_body_and_attrs(rest, line)?;
-    let (id_part, rhs) = body.split_once(':').ok_or_else(|| {
-        DslError::new(
-            line,
-            1,
-            "expected `asymptote <id>: x = c` or `y = c` or `oblique(k, b)`",
+    let (id, rhs) = if let Some(colon_idx) = find_top_level_str(&body, ":") {
+        (
+            body[..colon_idx].trim().to_owned(),
+            body[colon_idx + 1..].trim(),
         )
-    })?;
-    let id = id_part.trim();
-    let rhs = rhs.trim();
+    } else {
+        (ctx.next_anon(declared, &[]), body.trim())
+    };
     let orientation = if let Some(inner) = strip_call(rhs, "oblique") {
         let parts = split_top_level(inner, ',');
         if parts.len() != 2 {
@@ -659,39 +664,37 @@ pub(super) fn parse_asymptote_stmt(rest: &str, line: usize) -> Result<SceneNode,
         style.dash = DashPattern::Dashed;
     }
     Ok(make_node(
-        id,
+        &id,
         NodeKind::Asymptote { orientation, style },
         attrs,
     ))
 }
 
-pub(super) fn parse_line_ref(s: &str, line: usize) -> Result<LineRef, DslError> {
-    let t = s.trim();
-    if t == "xaxis" || t == "x_axis" {
-        return Ok(LineRef::XAxis);
+fn split_opt_eq<'a>(
+    body: &'a str,
+    ctx: &mut DesugarCtx,
+    declared: &HashSet<String>,
+) -> (String, &'a str) {
+    if let Some(eq_idx) = find_top_level_str(body, "=") {
+        (body[..eq_idx].trim().to_owned(), body[eq_idx + 1..].trim())
+    } else {
+        (ctx.next_anon(declared, &[]), body.trim())
     }
-    if t == "yaxis" || t == "y_axis" {
-        return Ok(LineRef::YAxis);
-    }
-    if let Some((a, b)) = split_range_op(t) {
-        return Ok(LineRef::Through([
-            NodeId(a.to_owned()),
-            NodeId(b.to_owned()),
-        ]));
-    }
-    if t.is_empty() {
-        return Err(DslError::new(line, 1, "empty line reference"));
-    }
-    Ok(LineRef::Node(NodeId(t.to_owned())))
 }
 
-pub(super) fn parse_point_stmt(rest: &str, line: usize) -> Result<SceneNode, DslError> {
+pub(super) fn parse_point_stmt(
+    rest: &str,
+    line: usize,
+    declared: &HashSet<String>,
+    ctx: &mut DesugarCtx,
+) -> Result<Vec<SceneNode>, DslError> {
     let (body, attrs) = split_body_and_attrs(rest, line)?;
     let (id_part, rhs) = body
         .split_once('=')
         .ok_or_else(|| DslError::new(line, 1, "expected `point <id> = (x, y)` or constructor"))?;
     let id = id_part.trim();
     let rhs = rhs.trim();
+    let mut extra: Vec<SceneNode> = Vec::new();
 
     let def = if let Some(inner) = strip_parens(rhs) {
         let parts = split_top_level(inner, ',');
@@ -725,8 +728,39 @@ pub(super) fn parse_point_stmt(rest: &str, line: usize) -> Result<SceneNode, Dsl
             return Err(DslError::new(line, 1, "mid(a, b) requires 2 point IDs"));
         }
         PointDef::Midpoint {
-            a: NodeId(parts[0].trim().to_owned()),
-            b: NodeId(parts[1].trim().to_owned()),
+            a: ctx.materialize_point(parts[0], line, declared, &mut extra)?,
+            b: ctx.materialize_point(parts[1], line, declared, &mut extra)?,
+        }
+    } else if let Some(inner) = strip_call(rhs, "lerp") {
+        let parts = split_top_level(inner, ',');
+        if parts.len() != 3 {
+            return Err(DslError::new(line, 1, "lerp(a, b, t) requires 3 arguments"));
+        }
+        PointDef::Lerp {
+            a: ctx.materialize_point(parts[0], line, declared, &mut extra)?,
+            b: ctx.materialize_point(parts[1], line, declared, &mut extra)?,
+            t: parse_expr_or_num(parts[2]),
+        }
+    } else if let Some(inner) = strip_call(rhs, "polar") {
+        let parts = split_top_level(inner, ',');
+        match parts.len() {
+            2 => PointDef::Polar {
+                origin: None,
+                r: parse_expr_or_num(parts[0]),
+                theta: parse_expr_or_num(parts[1]),
+            },
+            3 => PointDef::Polar {
+                origin: Some(ctx.materialize_point(parts[0], line, declared, &mut extra)?),
+                r: parse_expr_or_num(parts[1]),
+                theta: parse_expr_or_num(parts[2]),
+            },
+            _ => {
+                return Err(DslError::new(
+                    line,
+                    1,
+                    "polar([origin,] r, theta) requires 2 or 3 arguments",
+                ));
+            }
         }
     } else if let Some(inner) = strip_call(rhs, "foot") {
         let parts = split_top_level(inner, ',');
@@ -738,8 +772,8 @@ pub(super) fn parse_point_stmt(rest: &str, line: usize) -> Result<SceneNode, Dsl
             ));
         }
         PointDef::FootOfPerpendicular {
-            point: NodeId(parts[0].trim().to_owned()),
-            to: parse_line_ref(parts[1], line)?,
+            point: ctx.materialize_point(parts[0], line, declared, &mut extra)?,
+            to: ctx.materialize_line_ref(parts[1], line, declared, &mut extra)?,
         }
     } else if let Some(inner) = strip_call(rhs, "intersect") {
         let parts = split_top_level(inner, ',');
@@ -768,6 +802,19 @@ pub(super) fn parse_point_stmt(rest: &str, line: usize) -> Result<SceneNode, Dsl
                     IntersectionSelector::Bracket {
                         x_range: [parse_expr_or_num(x0), parse_expr_or_num(x1)],
                     }
+                } else if let Some(n_inner) = strip_call(sel, "nearest") {
+                    let np = split_top_level(n_inner, ',');
+                    if np.len() != 2 {
+                        return Err(DslError::new(
+                            line,
+                            1,
+                            "nearest(x, y) requires 2 coordinates",
+                        ));
+                    }
+                    IntersectionSelector::NearestTo {
+                        x: parse_expr_or_num(np[0]),
+                        y: parse_expr_or_num(np[1]),
+                    }
                 } else {
                     return Err(DslError::new(
                         line,
@@ -792,9 +839,78 @@ pub(super) fn parse_point_stmt(rest: &str, line: usize) -> Result<SceneNode, Dsl
             ));
         }
         PointDef::Circumcenter {
-            a: NodeId(parts[0].trim().to_owned()),
-            b: NodeId(parts[1].trim().to_owned()),
-            c: NodeId(parts[2].trim().to_owned()),
+            a: ctx.materialize_point(parts[0], line, declared, &mut extra)?,
+            b: ctx.materialize_point(parts[1], line, declared, &mut extra)?,
+            c: ctx.materialize_point(parts[2], line, declared, &mut extra)?,
+        }
+    } else if let Some(inner) = strip_call(rhs, "centroid") {
+        let parts = split_top_level(inner, ',');
+        if parts.len() != 3 {
+            return Err(DslError::new(
+                line,
+                1,
+                "centroid(a, b, c) requires 3 points",
+            ));
+        }
+        PointDef::Centroid {
+            a: ctx.materialize_point(parts[0], line, declared, &mut extra)?,
+            b: ctx.materialize_point(parts[1], line, declared, &mut extra)?,
+            c: ctx.materialize_point(parts[2], line, declared, &mut extra)?,
+        }
+    } else if let Some(inner) = strip_call(rhs, "incenter") {
+        let parts = split_top_level(inner, ',');
+        if parts.len() != 3 {
+            return Err(DslError::new(
+                line,
+                1,
+                "incenter(a, b, c) requires 3 points",
+            ));
+        }
+        PointDef::Incenter {
+            a: ctx.materialize_point(parts[0], line, declared, &mut extra)?,
+            b: ctx.materialize_point(parts[1], line, declared, &mut extra)?,
+            c: ctx.materialize_point(parts[2], line, declared, &mut extra)?,
+        }
+    } else if let Some(inner) = strip_call(rhs, "orthocenter") {
+        let parts = split_top_level(inner, ',');
+        if parts.len() != 3 {
+            return Err(DslError::new(
+                line,
+                1,
+                "orthocenter(a, b, c) requires 3 points",
+            ));
+        }
+        PointDef::Orthocenter {
+            a: ctx.materialize_point(parts[0], line, declared, &mut extra)?,
+            b: ctx.materialize_point(parts[1], line, declared, &mut extra)?,
+            c: ctx.materialize_point(parts[2], line, declared, &mut extra)?,
+        }
+    } else if let Some(inner) = strip_call(rhs, "reflect") {
+        let parts = split_top_level(inner, ',');
+        if parts.len() != 2 {
+            return Err(DslError::new(
+                line,
+                1,
+                "reflect(point, line_ref) requires 2 arguments",
+            ));
+        }
+        PointDef::Reflect {
+            point: ctx.materialize_point(parts[0], line, declared, &mut extra)?,
+            over: ctx.materialize_line_ref(parts[1], line, declared, &mut extra)?,
+        }
+    } else if let Some(inner) = strip_call(rhs, "rotate") {
+        let parts = split_top_level(inner, ',');
+        if parts.len() != 3 {
+            return Err(DslError::new(
+                line,
+                1,
+                "rotate(point, center, angle) requires 3 arguments",
+            ));
+        }
+        PointDef::Rotate {
+            point: ctx.materialize_point(parts[0], line, declared, &mut extra)?,
+            center: ctx.materialize_point(parts[1], line, declared, &mut extra)?,
+            angle: parse_expr_or_num(parts[2]),
         }
     } else if let Some(inner) = strip_call(rhs, "extrema") {
         let parts = split_top_level(inner, ',');
@@ -833,14 +949,87 @@ pub(super) fn parse_point_stmt(rest: &str, line: usize) -> Result<SceneNode, Dsl
     };
 
     let marker = attrs.marker.unwrap_or(PointMarker::Solid);
-    let style = PointStyle {
+    let mut style = PointStyle {
         color: attrs
             .color
             .clone()
             .unwrap_or(ColorSpec::Role(ColorRole::PointFill)),
         ..Default::default()
     };
-    Ok(make_node(id, NodeKind::Point { def, marker, style }, attrs))
+    if let Some(r) = attrs.radius.or(attrs.size) {
+        style.radius_px = r;
+    }
+    let drop_axes = match attrs.drops {
+        None => None,
+        Some(DropsAttr::Axes { x, y }) => Some((x, y)),
+        Some(DropsAttr::Count(_)) => {
+            return Err(DslError::new(
+                line,
+                1,
+                "point `drops=` expects `x`, `y`, `xy`, or `none`",
+            ));
+        }
+    };
+    let drop_z = attrs.z_index.saturating_sub(1);
+    let drop_stroke = StrokeStyle {
+        color: attrs
+            .drop_color
+            .clone()
+            .unwrap_or(ColorSpec::Role(ColorRole::Auxiliary)),
+        width: 1.2,
+        dash: attrs.drop_dash.clone().unwrap_or(DashPattern::Dashed),
+        opacity: 0.75,
+    };
+
+    let mut out = extra;
+    out.push(make_node(id, NodeKind::Point { def, marker, style }, attrs));
+
+    if let Some((dx, dy)) = drop_axes {
+        let mut add_drop = |to_axis: LineRef| {
+            let fid = ctx.next_drop(declared, &out);
+            let sid = ctx.next_drop(declared, &out);
+            out.push(SceneNode {
+                id: NodeId(fid.clone()),
+                visible: true,
+                interactive: false,
+                z_index: drop_z,
+                label: None,
+                kind: NodeKind::Point {
+                    def: PointDef::FootOfPerpendicular {
+                        point: NodeId(id.to_owned()),
+                        to: to_axis,
+                    },
+                    marker: PointMarker::None,
+                    style: PointStyle::default(),
+                },
+            });
+            out.push(SceneNode {
+                id: NodeId(sid),
+                visible: true,
+                interactive: false,
+                z_index: drop_z,
+                label: None,
+                kind: NodeKind::Segment {
+                    a: VecEndpoint2d::Node(NodeId(id.to_owned())),
+                    b: VecEndpoint2d::Node(NodeId(fid)),
+                    arrow_start: false,
+                    arrow_end: false,
+                    arrow_size_px: 7.5,
+                    ticks: 0,
+                    parallel_marks: 0,
+                    style: drop_stroke.clone(),
+                },
+            });
+        };
+        if dx {
+            add_drop(LineRef::XAxis);
+        }
+        if dy {
+            add_drop(LineRef::YAxis);
+        }
+    }
+
+    Ok(out)
 }
 
 pub(super) fn parse_tangent_stmt(rest: &str, line: usize) -> Result<SceneNode, DslError> {
@@ -883,12 +1072,14 @@ pub(super) fn parse_tangent_stmt(rest: &str, line: usize) -> Result<SceneNode, D
     ))
 }
 
-pub(super) fn parse_segment_stmt(rest: &str, line: usize) -> Result<SceneNode, DslError> {
+pub(super) fn parse_segment_stmt(
+    rest: &str,
+    line: usize,
+    declared: &HashSet<String>,
+    ctx: &mut DesugarCtx,
+) -> Result<SceneNode, DslError> {
     let (body, attrs) = split_body_and_attrs(rest, line)?;
-    let (id_part, rhs) = body
-        .split_once('=')
-        .ok_or_else(|| DslError::new(line, 1, "expected `segment <id> = <a> -- <b>`"))?;
-    let id = id_part.trim();
+    let (id, rhs) = split_opt_eq(&body, ctx, declared);
     let (a, b, arrow_start, arrow_end) = if let Some((l, r)) = rhs.split_once("<->") {
         (l.trim(), r.trim(), true, true)
     } else if let Some((l, r)) = rhs.split_once("->") {
@@ -905,39 +1096,43 @@ pub(super) fn parse_segment_stmt(rest: &str, line: usize) -> Result<SceneNode, D
         ));
     };
     let style = attrs.to_stroke(ColorRole::PrimaryCurve);
+    let arrow_end = arrow_end || (!arrow_start && attrs.arrow.is_some());
     let arrow_size_px = attrs.arrow.unwrap_or(7.5);
+    let ticks = attrs.ticks.unwrap_or(0);
+    let parallel_marks = attrs.parallel.unwrap_or(0);
     Ok(make_node(
-        id,
+        &id,
         NodeKind::Segment {
             a: parse_vec2_endpoint(a, line)?,
             b: parse_vec2_endpoint(b, line)?,
             arrow_start,
             arrow_end,
             arrow_size_px,
+            ticks,
+            parallel_marks,
             style,
         },
         attrs,
     ))
 }
 
-pub(super) fn parse_line_stmt(rest: &str, line: usize) -> Result<SceneNode, DslError> {
+pub(super) fn parse_line_stmt(
+    rest: &str,
+    line: usize,
+    declared: &HashSet<String>,
+    ctx: &mut DesugarCtx,
+) -> Result<Vec<SceneNode>, DslError> {
     let (body, attrs) = split_body_and_attrs(rest, line)?;
-    let (id_part, rhs) = body.split_once('=').ok_or_else(|| {
-        DslError::new(
-            line,
-            1,
-            "expected `line <id> = through(a, b)|ray(a, b)|perp(p, ref)|parallel(p, ref)`",
-        )
-    })?;
-    let id = id_part.trim();
+    let (id, rhs) = split_opt_eq(&body, ctx, declared);
+    let mut extra = Vec::new();
     let def = if let Some(inner) = strip_call(rhs, "through") {
         let p = split_top_level(inner, ',');
         if p.len() != 2 {
             return Err(DslError::new(line, 1, "through(a, b) requires 2 points"));
         }
         LineDef::Through {
-            a: NodeId(p[0].trim().to_owned()),
-            b: NodeId(p[1].trim().to_owned()),
+            a: ctx.materialize_point(p[0], line, declared, &mut extra)?,
+            b: ctx.materialize_point(p[1], line, declared, &mut extra)?,
         }
     } else if let Some(inner) = strip_call(rhs, "ray") {
         let p = split_top_level(inner, ',');
@@ -949,8 +1144,8 @@ pub(super) fn parse_line_stmt(rest: &str, line: usize) -> Result<SceneNode, DslE
             ));
         }
         LineDef::Ray {
-            origin: NodeId(p[0].trim().to_owned()),
-            through: NodeId(p[1].trim().to_owned()),
+            origin: ctx.materialize_point(p[0], line, declared, &mut extra)?,
+            through: ctx.materialize_point(p[1], line, declared, &mut extra)?,
         }
     } else if let Some(inner) = strip_call(rhs, "perp") {
         let p = split_top_level(inner, ',');
@@ -962,8 +1157,8 @@ pub(super) fn parse_line_stmt(rest: &str, line: usize) -> Result<SceneNode, DslE
             ));
         }
         LineDef::Perpendicular {
-            point: NodeId(p[0].trim().to_owned()),
-            to: parse_line_ref(p[1], line)?,
+            point: ctx.materialize_point(p[0], line, declared, &mut extra)?,
+            to: ctx.materialize_line_ref(p[1], line, declared, &mut extra)?,
         }
     } else if let Some(inner) = strip_call(rhs, "parallel") {
         let p = split_top_level(inner, ',');
@@ -975,23 +1170,26 @@ pub(super) fn parse_line_stmt(rest: &str, line: usize) -> Result<SceneNode, DslE
             ));
         }
         LineDef::Parallel {
-            point: NodeId(p[0].trim().to_owned()),
-            to: parse_line_ref(p[1], line)?,
+            point: ctx.materialize_point(p[0], line, declared, &mut extra)?,
+            to: ctx.materialize_line_ref(p[1], line, declared, &mut extra)?,
         }
     } else {
         return Err(DslError::new(line, 1, format!("unknown line def `{rhs}`")));
     };
     let style = attrs.to_stroke(ColorRole::Auxiliary);
-    Ok(make_node(id, NodeKind::Line { def, style }, attrs))
+    extra.push(make_node(&id, NodeKind::Line { def, style }, attrs));
+    Ok(extra)
 }
 
-pub(super) fn parse_circle_stmt(rest: &str, line: usize) -> Result<SceneNode, DslError> {
+pub(super) fn parse_circle_stmt(
+    rest: &str,
+    line: usize,
+    declared: &HashSet<String>,
+    ctx: &mut DesugarCtx,
+) -> Result<Vec<SceneNode>, DslError> {
     let (body, attrs) = split_body_and_attrs(rest, line)?;
-    let (id_part, raw_rhs) = body
-        .split_once('=')
-        .ok_or_else(|| DslError::new(line, 1, "expected `circle <id> = (center, radius)`"))?;
-    let id = id_part.trim();
-    let rhs = raw_rhs.trim();
+    let (id, rhs) = split_opt_eq(&body, ctx, declared);
+    let mut extra = Vec::new();
     let def = if let Some(inner) = strip_parens(rhs)
         .or_else(|| strip_call(rhs, "center_radius"))
         .or_else(|| strip_call(rhs, "center"))
@@ -1005,7 +1203,7 @@ pub(super) fn parse_circle_stmt(rest: &str, line: usize) -> Result<SceneNode, Ds
             ));
         }
         CircleDef::CenterRadius {
-            center: NodeId(p[0].trim().to_owned()),
+            center: ctx.materialize_point(p[0], line, declared, &mut extra)?,
             radius: parse_expr_or_num(p[1]),
         }
     } else if let Some(inner) = strip_call(rhs, "through") {
@@ -1018,8 +1216,17 @@ pub(super) fn parse_circle_stmt(rest: &str, line: usize) -> Result<SceneNode, Ds
             ));
         }
         CircleDef::CenterThrough {
-            center: NodeId(p[0].trim().to_owned()),
-            through: NodeId(p[1].trim().to_owned()),
+            center: ctx.materialize_point(p[0], line, declared, &mut extra)?,
+            through: ctx.materialize_point(p[1], line, declared, &mut extra)?,
+        }
+    } else if let Some(inner) = strip_call(rhs, "diameter") {
+        let p = split_top_level(inner, ',');
+        if p.len() != 2 {
+            return Err(DslError::new(line, 1, "diameter(a, b) requires 2 points"));
+        }
+        CircleDef::Diameter {
+            a: ctx.materialize_point(p[0], line, declared, &mut extra)?,
+            b: ctx.materialize_point(p[1], line, declared, &mut extra)?,
         }
     } else if let Some(inner) = strip_call(rhs, "circumcircle") {
         let p = split_top_level(inner, ',');
@@ -1031,58 +1238,175 @@ pub(super) fn parse_circle_stmt(rest: &str, line: usize) -> Result<SceneNode, Ds
             ));
         }
         CircleDef::Circumcircle {
-            a: NodeId(p[0].trim().to_owned()),
-            b: NodeId(p[1].trim().to_owned()),
-            c: NodeId(p[2].trim().to_owned()),
+            a: ctx.materialize_point(p[0], line, declared, &mut extra)?,
+            b: ctx.materialize_point(p[1], line, declared, &mut extra)?,
+            c: ctx.materialize_point(p[2], line, declared, &mut extra)?,
+        }
+    } else if let Some(inner) = strip_call(rhs, "incircle") {
+        let p = split_top_level(inner, ',');
+        if p.len() != 3 {
+            return Err(DslError::new(
+                line,
+                1,
+                "incircle(a, b, c) requires 3 points",
+            ));
+        }
+        CircleDef::Incircle {
+            a: ctx.materialize_point(p[0], line, declared, &mut extra)?,
+            b: ctx.materialize_point(p[1], line, declared, &mut extra)?,
+            c: ctx.materialize_point(p[2], line, declared, &mut extra)?,
         }
     } else {
-        return Err(DslError::new(
-            line,
-            1,
-            format!("unknown circle def `{rhs}`"),
-        ));
+        let p = split_top_level(rhs, ',');
+        if p.len() == 2 && (strip_parens(p[0]).is_some() || !p[0].contains('(')) {
+            CircleDef::CenterRadius {
+                center: ctx.materialize_point(p[0], line, declared, &mut extra)?,
+                radius: parse_expr_or_num(p[1]),
+            }
+        } else {
+            return Err(DslError::new(
+                line,
+                1,
+                format!("unknown circle def `{rhs}`"),
+            ));
+        }
     };
     let style = attrs.to_stroke(ColorRole::SecondaryCurve);
     let fill = attrs.optional_fill();
-    Ok(make_node(id, NodeKind::Circle { def, style, fill }, attrs))
+    extra.push(make_node(&id, NodeKind::Circle { def, style, fill }, attrs));
+    Ok(extra)
 }
 
-pub(super) fn parse_polygon_stmt(rest: &str, line: usize) -> Result<SceneNode, DslError> {
+pub(super) fn parse_arc_stmt(
+    rest: &str,
+    line: usize,
+    declared: &HashSet<String>,
+    ctx: &mut DesugarCtx,
+) -> Result<Vec<SceneNode>, DslError> {
     let (body, attrs) = split_body_and_attrs(rest, line)?;
-    let (id_part, rhs) = body
-        .split_once('=')
-        .ok_or_else(|| DslError::new(line, 1, "expected `polygon <id> = (A, B, C, ...)`"))?;
-    let id = id_part.trim();
+    let (id, rhs) = split_opt_eq(&body, ctx, declared);
+    let inner = strip_parens(rhs).unwrap_or(rhs);
+    let p = split_top_level(inner, ',');
+    let (center_s, radius_s, start_s, end_s) = match p.len() {
+        3 => {
+            let (s0, s1) = split_range_op(p[2]).ok_or_else(|| {
+                DslError::new(
+                    line,
+                    1,
+                    format!(
+                        "expected `<start>..<end>` angle range in arc, got `{}`",
+                        p[2]
+                    ),
+                )
+            })?;
+            (p[0], p[1], s0, s1)
+        }
+        4 => (p[0], p[1], p[2], p[3]),
+        _ => {
+            return Err(DslError::new(
+                line,
+                1,
+                "arc expects `(center, radius, start..end)` or `(center, radius, start, end)`",
+            ));
+        }
+    };
+    let mut extra = Vec::new();
+    let center = ctx.materialize_point(center_s, line, declared, &mut extra)?;
+    let style = attrs.to_stroke(ColorRole::SecondaryCurve);
+    let fill = attrs.optional_fill();
+    let arrow_end = attrs.arrow.is_some();
+    let arrow_size_px = attrs.arrow.unwrap_or(7.5);
+    extra.push(make_node(
+        &id,
+        NodeKind::Arc {
+            center,
+            radius: parse_expr_or_num(radius_s),
+            start_angle: parse_expr_or_num(start_s),
+            end_angle: parse_expr_or_num(end_s),
+            arrow_start: false,
+            arrow_end,
+            arrow_size_px,
+            style,
+            fill,
+        },
+        attrs,
+    ));
+    Ok(extra)
+}
+
+pub(super) fn parse_ellipse_stmt(
+    rest: &str,
+    line: usize,
+    declared: &HashSet<String>,
+    ctx: &mut DesugarCtx,
+) -> Result<Vec<SceneNode>, DslError> {
+    let (body, attrs) = split_body_and_attrs(rest, line)?;
+    let (id, rhs) = split_opt_eq(&body, ctx, declared);
+    let inner = strip_parens(rhs).unwrap_or(rhs);
+    let p = split_top_level(inner, ',');
+    if p.len() != 3 {
+        return Err(DslError::new(line, 1, "ellipse expects `(center, rx, ry)`"));
+    }
+    let mut extra = Vec::new();
+    let center = ctx.materialize_point(p[0], line, declared, &mut extra)?;
+    let rotation = attrs.rot.clone().unwrap_or(ExprOrNum::Num(0.0));
+    let style = attrs.to_stroke(ColorRole::SecondaryCurve);
+    let fill = attrs.optional_fill();
+    extra.push(make_node(
+        &id,
+        NodeKind::Ellipse {
+            center,
+            rx: parse_expr_or_num(p[1]),
+            ry: parse_expr_or_num(p[2]),
+            rotation,
+            style,
+            fill,
+        },
+        attrs,
+    ));
+    Ok(extra)
+}
+
+pub(super) fn parse_polygon_stmt(
+    rest: &str,
+    line: usize,
+    declared: &HashSet<String>,
+    ctx: &mut DesugarCtx,
+) -> Result<Vec<SceneNode>, DslError> {
+    let (body, attrs) = split_body_and_attrs(rest, line)?;
+    let (id, rhs) = split_opt_eq(&body, ctx, declared);
     let inner = strip_parens(rhs)
         .ok_or_else(|| DslError::new(line, 1, "expected `(v1, v2, ...)` in polygon"))?;
-    let vertices: Vec<NodeId> = split_top_level(inner, ',')
-        .into_iter()
-        .filter(|s| !s.is_empty())
-        .map(|s| NodeId(s.to_owned()))
-        .collect();
+    let mut extra = Vec::new();
+    let mut vertices = Vec::new();
+    for s in split_top_level(inner, ',') {
+        if !s.is_empty() {
+            vertices.push(ctx.materialize_point(s, line, declared, &mut extra)?);
+        }
+    }
     let fill = attrs.optional_fill();
     let stroke = Some(attrs.to_stroke(ColorRole::PrimaryCurve));
-    Ok(make_node(
-        id,
+    extra.push(make_node(
+        &id,
         NodeKind::Polygon {
             vertices,
             stroke,
             fill,
         },
         attrs,
-    ))
+    ));
+    Ok(extra)
 }
 
 pub(super) fn parse_angle_stmt(
     rest: &str,
     right_angle: bool,
     line: usize,
-) -> Result<SceneNode, DslError> {
+    declared: &HashSet<String>,
+    ctx: &mut DesugarCtx,
+) -> Result<Vec<SceneNode>, DslError> {
     let (body, attrs) = split_body_and_attrs(rest, line)?;
-    let (id_part, rhs) = body
-        .split_once('=')
-        .ok_or_else(|| DslError::new(line, 1, "expected `angle <id> = (A, V, B)`"))?;
-    let id = id_part.trim();
+    let (id, rhs) = split_opt_eq(&body, ctx, declared);
     let inner = strip_parens(rhs).ok_or_else(|| DslError::new(line, 1, "expected `(A, V, B)`"))?;
     let pts = split_top_level(inner, ',');
     if pts.len() != 3 {
@@ -1092,28 +1416,35 @@ pub(super) fn parse_angle_stmt(
             "angle requires 3 points `(A, V, B)`",
         ));
     }
+    let mut extra = Vec::new();
+    let a = ctx.materialize_point(pts[0], line, declared, &mut extra)?;
+    let vertex = ctx.materialize_point(pts[1], line, declared, &mut extra)?;
+    let b = ctx.materialize_point(pts[2], line, declared, &mut extra)?;
     let mark = if right_angle {
-        AngleMarkKind::RightAngle { size_px: 11.0 }
+        AngleMarkKind::RightAngle {
+            size_px: attrs.size.unwrap_or(11.0),
+        }
     } else {
         AngleMarkKind::Arc {
-            radius_px: 24.0,
-            count: 1,
+            radius_px: attrs.radius.unwrap_or(24.0),
+            count: attrs.marks.unwrap_or(1),
         }
     };
     let style = attrs.to_stroke(ColorRole::Accent);
     let fill = attrs.optional_fill();
-    Ok(make_node(
-        id,
+    extra.push(make_node(
+        &id,
         NodeKind::AngleMark {
-            a: NodeId(pts[0].trim().to_owned()),
-            vertex: NodeId(pts[1].trim().to_owned()),
-            b: NodeId(pts[2].trim().to_owned()),
+            a,
+            vertex,
+            b,
             mark,
             style,
             fill,
         },
         attrs,
-    ))
+    ));
+    Ok(extra)
 }
 
 pub(super) fn parse_brace_endpoint(s: &str, line: usize) -> Result<BraceEndpoint, DslError> {
@@ -1135,12 +1466,14 @@ pub(super) fn parse_brace_endpoint(s: &str, line: usize) -> Result<BraceEndpoint
     }
 }
 
-pub(super) fn parse_brace_stmt(rest: &str, line: usize) -> Result<SceneNode, DslError> {
+pub(super) fn parse_brace_stmt(
+    rest: &str,
+    line: usize,
+    declared: &HashSet<String>,
+    ctx: &mut DesugarCtx,
+) -> Result<SceneNode, DslError> {
     let (body, attrs) = split_body_and_attrs(rest, line)?;
-    let (id_part, rhs) = body
-        .split_once('=')
-        .ok_or_else(|| DslError::new(line, 1, "expected `brace <id> = (a, b)`"))?;
-    let id = id_part.trim();
+    let (id, rhs) = split_opt_eq(&body, ctx, declared);
     let inner =
         strip_parens(rhs).ok_or_else(|| DslError::new(line, 1, "expected `(a, b)` in brace"))?;
     let parts = split_top_level(inner, ',');
@@ -1156,7 +1489,7 @@ pub(super) fn parse_brace_stmt(rest: &str, line: usize) -> Result<SceneNode, Dsl
     let amplitude_px = attrs.amp.unwrap_or(10.0);
     let offset_px = attrs.offset.unwrap_or(4.0);
     Ok(make_node(
-        id,
+        &id,
         NodeKind::Brace {
             a: parse_brace_endpoint(parts[0], line)?,
             b: parse_brace_endpoint(parts[1], line)?,
@@ -1169,12 +1502,27 @@ pub(super) fn parse_brace_stmt(rest: &str, line: usize) -> Result<SceneNode, Dsl
     ))
 }
 
-pub(super) fn parse_label_stmt(rest: &str, line: usize) -> Result<SceneNode, DslError> {
+pub(super) fn parse_label_stmt(
+    rest: &str,
+    line: usize,
+    declared: &HashSet<String>,
+    ctx: &mut DesugarCtx,
+) -> Result<SceneNode, DslError> {
     let (body, attrs) = split_body_and_attrs(rest, line)?;
-    let idx_at = find_top_level_str(&body, " at ")
-        .ok_or_else(|| DslError::new(line, 1, "expected `label <id> at <anchor> \"<latex>\"`"))?;
-    let id = body[..idx_at].trim();
-    let after_at = body[idx_at + 4..].trim();
+    let trimmed_body = body.trim();
+    let (id, after_at) = if let Some(after) = trimmed_body.strip_prefix("at ")
+        && !after.trim_start().starts_with("at ")
+    {
+        (ctx.next_anon(declared, &[]), after.trim())
+    } else {
+        let idx_at = find_top_level_str(trimmed_body, " at ").ok_or_else(|| {
+            DslError::new(line, 1, "expected `label [<id>] at <anchor> \"<latex>\"`")
+        })?;
+        (
+            trimmed_body[..idx_at].trim().to_owned(),
+            trimmed_body[idx_at + 4..].trim(),
+        )
+    };
     let tokens = split_space_tokens(after_at);
     if tokens.len() < 2 {
         return Err(DslError::new(
@@ -1217,7 +1565,7 @@ pub(super) fn parse_label_stmt(rest: &str, line: usize) -> Result<SceneNode, Dsl
     let font_size = attrs.font_size;
     let placement = attrs.label_pos.clone().unwrap_or_default();
     Ok(make_node(
-        id,
+        &id,
         NodeKind::Label {
             anchor,
             latex,
@@ -1530,6 +1878,8 @@ pub(super) fn parse_vector2d_stmt(rest: &str, line: usize) -> Result<SceneNode, 
             arrow_start: false,
             arrow_end: true,
             arrow_size_px,
+            ticks: 0,
+            parallel_marks: 0,
             style,
         },
         attrs,

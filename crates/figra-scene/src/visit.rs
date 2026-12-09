@@ -197,13 +197,26 @@ impl SceneNode {
                     | IntersectionSelector::Topmost
                     | IntersectionSelector::Bottommost => {}
                 },
+                PointDef::Lerp { t, .. } => visit_eon(t, f)?,
+                PointDef::Polar { r, theta, .. } => {
+                    visit_eon(r, f)?;
+                    visit_eon(theta, f)?;
+                }
+                PointDef::Rotate { angle, .. } => visit_eon(angle, f)?,
                 PointDef::Midpoint { .. }
                 | PointDef::FootOfPerpendicular { .. }
-                | PointDef::Circumcenter { .. } => {}
+                | PointDef::Circumcenter { .. }
+                | PointDef::Centroid { .. }
+                | PointDef::Incenter { .. }
+                | PointDef::Orthocenter { .. }
+                | PointDef::Reflect { .. } => {}
             },
             NodeKind::Circle { def, .. } => match def {
                 CircleDef::CenterRadius { radius, .. } => visit_eon(radius, f)?,
-                CircleDef::CenterThrough { .. } | CircleDef::Circumcircle { .. } => {}
+                CircleDef::CenterThrough { .. }
+                | CircleDef::Circumcircle { .. }
+                | CircleDef::Diameter { .. }
+                | CircleDef::Incircle { .. } => {}
             },
             NodeKind::Arc {
                 radius,
@@ -214,6 +227,13 @@ impl SceneNode {
                 visit_eon(radius, f)?;
                 visit_eon(start_angle, f)?;
                 visit_eon(end_angle, f)?;
+            }
+            NodeKind::Ellipse {
+                rx, ry, rotation, ..
+            } => {
+                visit_eon(rx, f)?;
+                visit_eon(ry, f)?;
+                visit_eon(rotation, f)?;
             }
             NodeKind::Label { anchor, .. } => match anchor {
                 LabelAnchor::World { x, y } => {
@@ -271,9 +291,11 @@ impl SceneNode {
                     }
                 }
                 Solid3dDef::Prism { base, extrude } => {
-                    for pt in base {
-                        for v in pt {
-                            visit_eon(v, f)?;
+                    for ep in base {
+                        if let VecEndpoint3d::World(pt) = ep {
+                            for v in pt {
+                                visit_eon(v, f)?;
+                            }
                         }
                     }
                     for v in extrude {
@@ -281,13 +303,17 @@ impl SceneNode {
                     }
                 }
                 Solid3dDef::Pyramid { base, apex } => {
-                    for pt in base {
-                        for v in pt {
-                            visit_eon(v, f)?;
+                    for ep in base {
+                        if let VecEndpoint3d::World(pt) = ep {
+                            for v in pt {
+                                visit_eon(v, f)?;
+                            }
                         }
                     }
-                    for v in apex {
-                        visit_eon(v, f)?;
+                    if let VecEndpoint3d::World(ap) = apex {
+                        for v in ap {
+                            visit_eon(v, f)?;
+                        }
                     }
                 }
                 Solid3dDef::Cylinder {
@@ -476,5 +502,25 @@ mod tests {
         };
         pt.for_each_expr(|s| pt_exprs.push(s));
         assert_eq!(pt_exprs, vec!["lo", "hi"]);
+
+        let ellipse = SceneNode {
+            id: NodeId("E".into()),
+            visible: true,
+            interactive: false,
+            z_index: 0,
+            label: None,
+            kind: NodeKind::Ellipse {
+                center: NodeId("O".into()),
+                rx: ExprOrNum::Expr("a+1".into()),
+                ry: ExprOrNum::Expr("b".into()),
+                rotation: ExprOrNum::Expr("pi/6".into()),
+                style: StrokeStyle::default(),
+                fill: None,
+            },
+        };
+        let mut el_exprs = Vec::new();
+        ellipse.for_each_expr(|s| el_exprs.push(s));
+        assert_eq!(el_exprs, vec!["a+1", "b", "pi/6"]);
+        assert_eq!(ellipse.explicit_node_refs(), vec![&NodeId("O".into())]);
     }
 }

@@ -4,26 +4,32 @@ mod stmt_2d;
 mod stmt_3d;
 mod tokens;
 
-use attrs::ParsedAttrs;
+use attrs::{ParsedAttrs, split_body_and_attrs};
 use directives::{dsl_default_axes, parse_axes, parse_camera3d, parse_range, parse_size};
 use stmt_2d::{
-    parse_angle_stmt, parse_area_stmt, parse_asymptote_stmt, parse_band_stmt, parse_brace_stmt,
-    parse_cdf_stmt, parse_circle_stmt, parse_function_shorthand, parse_implicit_stmt,
-    parse_interval_stmt, parse_label_stmt, parse_line_stmt, parse_param_stmt,
-    parse_parametric_stmt, parse_piecewise_stmt, parse_pmf_stmt, parse_point_stmt,
-    parse_polar_area_stmt, parse_polar_slice_stmt, parse_polar_stmt, parse_polygon_stmt,
-    parse_region_stmt, parse_scan_arrow_stmt, parse_segment_stmt, parse_slice_stmt,
-    parse_slope_field_stmt, parse_tangent_stmt, parse_vector2d_stmt,
+    parse_angle_stmt, parse_arc_stmt, parse_area_stmt, parse_asymptote_stmt, parse_band_stmt,
+    parse_brace_stmt, parse_cdf_stmt, parse_circle_stmt, parse_ellipse_stmt,
+    parse_function_shorthand, parse_implicit_stmt, parse_interval_stmt, parse_label_stmt,
+    parse_line_stmt, parse_param_stmt, parse_parametric_stmt, parse_piecewise_stmt, parse_pmf_stmt,
+    parse_point_stmt, parse_polar_area_stmt, parse_polar_slice_stmt, parse_polar_stmt,
+    parse_polygon_stmt, parse_region_stmt, parse_scan_arrow_stmt, parse_segment_stmt,
+    parse_slice_stmt, parse_slope_field_stmt, parse_tangent_stmt, parse_vector2d_stmt,
 };
 use stmt_3d::{
     parse_curve3d_stmt, parse_point3d_stmt, parse_polygon3d_stmt, parse_projection3d_stmt,
     parse_revolve3d_stmt, parse_segment3d_stmt, parse_solid3d_stmt, parse_surface3d_stmt,
     parse_vector3d_stmt,
 };
-use tokens::{preprocess_statements, strip_kw};
+use tokens::{
+    parse_expr_or_num, preprocess_statements, split_range_op, split_top_level, strip_kw,
+    strip_parens,
+};
 
 use crate::error::{DslCompileReport, DslError, suggest_closest};
-use figra_scene::{NodeId, NodeKind, Scene, SceneError, SceneNode, ThemeMode, Viewport};
+use figra_scene::{
+    LineRef, NodeId, NodeKind, PointDef, PointMarker, PointStyle, Scene, SceneError, SceneNode,
+    ThemeMode, Viewport,
+};
 use std::collections::HashSet;
 
 const COLOR_ROLES: &[&str] = &[
@@ -79,12 +85,250 @@ const DSL_KEYWORDS: &[&str] = &[
     "segment",
     "line",
     "circle",
+    "arc",
+    "ellipse",
     "polygon",
     "angle",
     "right_angle",
     "brace",
     "label",
 ];
+
+#[derive(Default)]
+pub(super) struct DesugarCtx {
+    anon_seq: usize,
+    pt_seq: usize,
+    drop_seq: usize,
+    reserved: HashSet<String>,
+}
+
+impl DesugarCtx {
+    pub(super) fn with_reserved(reserved: HashSet<String>) -> Self {
+        Self {
+            reserved,
+            ..Default::default()
+        }
+    }
+
+    fn alloc_id(
+        seq: &mut usize,
+        prefix: &str,
+        reserved: &HashSet<String>,
+        declared: &HashSet<String>,
+        extra: &[SceneNode],
+    ) -> String {
+        loop {
+            *seq += 1;
+            let cand = format!("{prefix}{}", *seq);
+            if !reserved.contains(&cand)
+                && !declared.contains(&cand)
+                && !extra.iter().any(|n| n.id.0 == cand)
+            {
+                return cand;
+            }
+        }
+    }
+
+    pub(super) fn next_anon(&mut self, declared: &HashSet<String>, extra: &[SceneNode]) -> String {
+        Self::alloc_id(
+            &mut self.anon_seq,
+            "_anon_",
+            &self.reserved,
+            declared,
+            extra,
+        )
+    }
+
+    pub(super) fn next_drop(&mut self, declared: &HashSet<String>, extra: &[SceneNode]) -> String {
+        Self::alloc_id(
+            &mut self.drop_seq,
+            "_drop_",
+            &self.reserved,
+            declared,
+            extra,
+        )
+    }
+
+    pub(super) fn materialize_point(
+        &mut self,
+        expr: &str,
+        line: usize,
+        declared: &HashSet<String>,
+        extra: &mut Vec<SceneNode>,
+    ) -> Result<NodeId, DslError> {
+        let t = expr.trim();
+        if let Some(inner) = strip_parens(t) {
+            let parts = split_top_level(inner, ',');
+            if parts.len() != 2 {
+                return Err(DslError::new(
+                    line,
+                    1,
+                    format!("inline coordinate `{t}` requires `(x, y)`"),
+                ));
+            }
+            let pid = Self::alloc_id(&mut self.pt_seq, "_pt_", &self.reserved, declared, extra);
+            extra.push(SceneNode {
+                id: NodeId(pid.clone()),
+                visible: true,
+                interactive: false,
+                z_index: 0,
+                label: None,
+                kind: NodeKind::Point {
+                    def: PointDef::Free {
+                        x: parse_expr_or_num(parts[0]),
+                        y: parse_expr_or_num(parts[1]),
+                    },
+                    marker: PointMarker::None,
+                    style: PointStyle::default(),
+                },
+            });
+            return Ok(NodeId(pid));
+        }
+        if t.is_empty() {
+            return Err(DslError::new(line, 1, "expected point ID or `(x, y)`"));
+        }
+        Ok(NodeId(t.to_owned()))
+    }
+
+    pub(super) fn materialize_line_ref(
+        &mut self,
+        s: &str,
+        line: usize,
+        declared: &HashSet<String>,
+        extra: &mut Vec<SceneNode>,
+    ) -> Result<LineRef, DslError> {
+        let t = s.trim();
+        if t == "xaxis" || t == "x_axis" {
+            return Ok(LineRef::XAxis);
+        }
+        if t == "yaxis" || t == "y_axis" {
+            return Ok(LineRef::YAxis);
+        }
+        if let Some((a, b)) = split_range_op(t) {
+            let pa = self.materialize_point(a, line, declared, extra)?;
+            let pb = self.materialize_point(b, line, declared, extra)?;
+            return Ok(LineRef::Through([pa, pb]));
+        }
+        if t.is_empty() {
+            return Err(DslError::new(line, 1, "empty line reference"));
+        }
+        Ok(LineRef::Node(NodeId(t.to_owned())))
+    }
+}
+
+fn extract_explicit_id(stmt: &str, line: usize) -> Option<String> {
+    let trimmed = stmt.trim();
+    if trimmed.is_empty()
+        || strip_kw(trimmed, "size").is_some()
+        || strip_kw(trimmed, "range").is_some()
+        || strip_kw(trimmed, "theme").is_some()
+        || strip_kw(trimmed, "axes").is_some()
+        || strip_kw(trimmed, "camera").is_some()
+    {
+        return None;
+    }
+    let after_kw = [
+        "param",
+        "parametric",
+        "polar",
+        "piecewise",
+        "implicit",
+        "slope_field",
+        "area",
+        "polar_area",
+        "region",
+        "band",
+        "interval",
+        "asymptote",
+        "point3d",
+        "segment3d",
+        "polygon3d",
+        "solid",
+        "surface3d",
+        "revolve3d",
+        "curve3d",
+        "projection3d",
+        "scan_arrow",
+        "slice",
+        "polar_slice",
+        "pmf",
+        "cdf",
+        "vector3d",
+        "vector",
+        "point",
+        "tangent",
+        "segment",
+        "line",
+        "circle",
+        "arc",
+        "ellipse",
+        "polygon",
+        "angle",
+        "right_angle",
+        "brace",
+        "label",
+    ]
+    .iter()
+    .find_map(|kw| strip_kw(trimmed, kw).map(|rest| (*kw, rest)));
+
+    let (kw, rest) = match after_kw {
+        Some(pair) => pair,
+        None => {
+            let (body, _) = split_body_and_attrs(trimmed, line).ok()?;
+            let (lhs, _) = body.split_once('=')?;
+            let id = lhs.split('(').next()?.trim();
+            return (!id.is_empty()).then(|| id.to_owned());
+        }
+    };
+    let (body, _) = split_body_and_attrs(rest, line).ok()?;
+    let body = body.trim();
+    let id = match kw {
+        "asymptote" => body
+            .split_once(':')
+            .filter(|(l, _)| !l.contains('('))
+            .map(|(l, _)| l.trim())?,
+        "segment" | "circle" | "arc" | "ellipse" | "polygon" | "angle" | "right_angle"
+        | "brace" => tokens::find_top_level_str(body, "=").map(|idx| body[..idx].trim())?,
+        "label" => {
+            if let Some(after) = body.strip_prefix("at ") {
+                if after.trim_start().starts_with("at ") {
+                    "at"
+                } else {
+                    return None;
+                }
+            } else {
+                let idx = tokens::find_top_level_str(body, " at ")?;
+                body[..idx].trim()
+            }
+        }
+        "area" | "polar_area" | "slice" | "polar_slice" => {
+            if let Some(idx) = tokens::find_top_level_str(body, " between ") {
+                body[..idx].trim()
+            } else {
+                let idx = tokens::find_top_level_str(body, " of ")?;
+                body[..idx].trim()
+            }
+        }
+        "tangent" | "projection3d" => {
+            let idx = tokens::find_top_level_str(body, " of ")?;
+            body[..idx].trim()
+        }
+        "scan_arrow" => {
+            let idx = tokens::find_top_level_str(body, " in ")?;
+            body[..idx].trim()
+        }
+        "parametric" | "polar" | "piecewise" | "curve3d" => body.split('(').next()?.trim(),
+        "surface3d" | "revolve3d" | "implicit" | "slope_field" | "region" | "band" | "interval" => {
+            body.split([':', '(']).next()?.trim()
+        }
+        _ => body.split(['=', ':']).next()?.trim(),
+    };
+    (!id.is_empty()).then(|| id.to_owned())
+}
+
+fn is_internal_desugar_id(id: &str) -> bool {
+    id.starts_with("_anon_") || id.starts_with("_pt_") || id.starts_with("_drop_")
+}
 
 pub fn compile_dsl_source(source: &str) -> Result<Scene, DslError> {
     let report = compile_dsl_with_diagnostics(source);
@@ -144,7 +388,14 @@ pub fn compile_dsl_with_diagnostics(source: &str) -> DslCompileReport {
     };
     let mut range_count = 0usize;
     let mut declared_ids: HashSet<String> = HashSet::new();
+    let mut reserved_ids: HashSet<String> = HashSet::new();
+    for (line, stmt) in &stmts {
+        if let Some(id) = extract_explicit_id(stmt, *line) {
+            reserved_ids.insert(id);
+        }
+    }
     let mut node_lines: Vec<(String, usize)> = Vec::new();
+    let mut desugar = DesugarCtx::with_reserved(reserved_ids);
 
     for (line, stmt) in stmts {
         let trimmed = stmt.trim();
@@ -194,11 +445,13 @@ pub fn compile_dsl_with_diagnostics(source: &str) -> DslCompileReport {
                 Err(e) => errors.push(attach_snippet(e)),
             }
         } else {
-            match parse_node_stmt(trimmed, line, &declared_ids) {
-                Ok(node) => {
-                    declared_ids.insert(node.id.0.clone());
-                    node_lines.push((node.id.0.clone(), line));
-                    scene.nodes.push(node);
+            match parse_node_stmt(trimmed, line, &declared_ids, &mut desugar) {
+                Ok(nodes) => {
+                    for node in nodes {
+                        declared_ids.insert(node.id.0.clone());
+                        node_lines.push((node.id.0.clone(), line));
+                        scene.nodes.push(node);
+                    }
                 }
                 Err(e) => {
                     errors.push(attach_snippet(e));
@@ -212,7 +465,11 @@ pub fn compile_dsl_with_diagnostics(source: &str) -> DslCompileReport {
         scene.viewport.auto_y = true;
     }
 
-    let id_refs: Vec<&str> = node_lines.iter().map(|(id, _)| id.as_str()).collect();
+    let id_refs: Vec<&str> = node_lines
+        .iter()
+        .map(|(id, _)| id.as_str())
+        .filter(|id| !is_internal_desugar_id(id))
+        .collect();
     for scene_err in scene.validate_all() {
         errors.push(attach_snippet(map_scene_error(
             scene_err,
@@ -300,119 +557,126 @@ fn parse_node_stmt(
     stmt: &str,
     line: usize,
     declared_ids: &HashSet<String>,
-) -> Result<SceneNode, DslError> {
+    ctx: &mut DesugarCtx,
+) -> Result<Vec<SceneNode>, DslError> {
     if let Some(rest) = strip_kw(stmt, "param") {
-        return parse_param_stmt(rest, line);
+        return Ok(vec![parse_param_stmt(rest, line)?]);
     }
     if let Some(rest) = strip_kw(stmt, "parametric") {
-        return parse_parametric_stmt(rest, line);
+        return Ok(vec![parse_parametric_stmt(rest, line)?]);
     }
     if let Some(rest) = strip_kw(stmt, "polar") {
-        return parse_polar_stmt(rest, line);
+        return Ok(vec![parse_polar_stmt(rest, line)?]);
     }
     if let Some(rest) = strip_kw(stmt, "piecewise") {
-        return parse_piecewise_stmt(rest, line);
+        return Ok(vec![parse_piecewise_stmt(rest, line)?]);
     }
     if let Some(rest) = strip_kw(stmt, "implicit") {
-        return parse_implicit_stmt(rest, line);
+        return Ok(vec![parse_implicit_stmt(rest, line)?]);
     }
     if let Some(rest) = strip_kw(stmt, "slope_field") {
-        return parse_slope_field_stmt(rest, line);
+        return Ok(vec![parse_slope_field_stmt(rest, line)?]);
     }
     if let Some(rest) = strip_kw(stmt, "area") {
-        return parse_area_stmt(rest, line, declared_ids);
+        return Ok(vec![parse_area_stmt(rest, line, declared_ids)?]);
     }
     if let Some(rest) = strip_kw(stmt, "polar_area") {
-        return parse_polar_area_stmt(rest, line, declared_ids);
+        return Ok(vec![parse_polar_area_stmt(rest, line, declared_ids)?]);
     }
     if let Some(rest) = strip_kw(stmt, "region") {
-        return parse_region_stmt(rest, line);
+        return Ok(vec![parse_region_stmt(rest, line)?]);
     }
     if let Some(rest) = strip_kw(stmt, "band") {
-        return parse_band_stmt(rest, line);
+        return Ok(vec![parse_band_stmt(rest, line)?]);
     }
     if let Some(rest) = strip_kw(stmt, "interval") {
-        return parse_interval_stmt(rest, line);
+        return Ok(vec![parse_interval_stmt(rest, line)?]);
     }
     if let Some(rest) = strip_kw(stmt, "asymptote") {
-        return parse_asymptote_stmt(rest, line);
+        return Ok(vec![parse_asymptote_stmt(rest, line, declared_ids, ctx)?]);
     }
     if let Some(rest) = strip_kw(stmt, "point3d") {
-        return parse_point3d_stmt(rest, line);
+        return Ok(vec![parse_point3d_stmt(rest, line)?]);
     }
     if let Some(rest) = strip_kw(stmt, "segment3d") {
-        return parse_segment3d_stmt(rest, line);
+        return Ok(vec![parse_segment3d_stmt(rest, line)?]);
     }
     if let Some(rest) = strip_kw(stmt, "polygon3d") {
-        return parse_polygon3d_stmt(rest, line);
+        return Ok(vec![parse_polygon3d_stmt(rest, line)?]);
     }
     if let Some(rest) = strip_kw(stmt, "solid") {
-        return parse_solid3d_stmt(rest, line);
+        return Ok(vec![parse_solid3d_stmt(rest, line)?]);
     }
     if let Some(rest) = strip_kw(stmt, "surface3d") {
-        return parse_surface3d_stmt(rest, line);
+        return Ok(vec![parse_surface3d_stmt(rest, line)?]);
     }
     if let Some(rest) = strip_kw(stmt, "revolve3d") {
-        return parse_revolve3d_stmt(rest, line);
+        return Ok(vec![parse_revolve3d_stmt(rest, line)?]);
     }
     if let Some(rest) = strip_kw(stmt, "curve3d") {
-        return parse_curve3d_stmt(rest, line);
+        return Ok(vec![parse_curve3d_stmt(rest, line)?]);
     }
     if let Some(rest) = strip_kw(stmt, "projection3d") {
-        return parse_projection3d_stmt(rest, line);
+        return Ok(vec![parse_projection3d_stmt(rest, line)?]);
     }
     if let Some(rest) = strip_kw(stmt, "scan_arrow") {
-        return parse_scan_arrow_stmt(rest, line);
+        return Ok(vec![parse_scan_arrow_stmt(rest, line)?]);
     }
     if let Some(rest) = strip_kw(stmt, "slice") {
-        return parse_slice_stmt(rest, line, declared_ids);
+        return Ok(vec![parse_slice_stmt(rest, line, declared_ids)?]);
     }
     if let Some(rest) = strip_kw(stmt, "polar_slice") {
-        return parse_polar_slice_stmt(rest, line, declared_ids);
+        return Ok(vec![parse_polar_slice_stmt(rest, line, declared_ids)?]);
     }
     if let Some(rest) = strip_kw(stmt, "pmf") {
-        return parse_pmf_stmt(rest, line);
+        return Ok(vec![parse_pmf_stmt(rest, line)?]);
     }
     if let Some(rest) = strip_kw(stmt, "cdf") {
-        return parse_cdf_stmt(rest, line);
+        return Ok(vec![parse_cdf_stmt(rest, line)?]);
     }
     if let Some(rest) = strip_kw(stmt, "vector3d") {
-        return parse_vector3d_stmt(rest, line);
+        return Ok(vec![parse_vector3d_stmt(rest, line)?]);
     }
     if let Some(rest) = strip_kw(stmt, "vector") {
-        return parse_vector2d_stmt(rest, line);
+        return Ok(vec![parse_vector2d_stmt(rest, line)?]);
     }
     if let Some(rest) = strip_kw(stmt, "point") {
-        return parse_point_stmt(rest, line);
+        return parse_point_stmt(rest, line, declared_ids, ctx);
     }
     if let Some(rest) = strip_kw(stmt, "tangent") {
-        return parse_tangent_stmt(rest, line);
+        return Ok(vec![parse_tangent_stmt(rest, line)?]);
     }
     if let Some(rest) = strip_kw(stmt, "segment") {
-        return parse_segment_stmt(rest, line);
+        return Ok(vec![parse_segment_stmt(rest, line, declared_ids, ctx)?]);
     }
     if let Some(rest) = strip_kw(stmt, "line") {
-        return parse_line_stmt(rest, line);
+        return parse_line_stmt(rest, line, declared_ids, ctx);
     }
     if let Some(rest) = strip_kw(stmt, "circle") {
-        return parse_circle_stmt(rest, line);
+        return parse_circle_stmt(rest, line, declared_ids, ctx);
+    }
+    if let Some(rest) = strip_kw(stmt, "arc") {
+        return parse_arc_stmt(rest, line, declared_ids, ctx);
+    }
+    if let Some(rest) = strip_kw(stmt, "ellipse") {
+        return parse_ellipse_stmt(rest, line, declared_ids, ctx);
     }
     if let Some(rest) = strip_kw(stmt, "polygon") {
-        return parse_polygon_stmt(rest, line);
+        return parse_polygon_stmt(rest, line, declared_ids, ctx);
     }
     if let Some(rest) = strip_kw(stmt, "angle") {
-        return parse_angle_stmt(rest, false, line);
+        return parse_angle_stmt(rest, false, line, declared_ids, ctx);
     }
     if let Some(rest) = strip_kw(stmt, "right_angle") {
-        return parse_angle_stmt(rest, true, line);
+        return parse_angle_stmt(rest, true, line, declared_ids, ctx);
     }
     if let Some(rest) = strip_kw(stmt, "brace") {
-        return parse_brace_stmt(rest, line);
+        return Ok(vec![parse_brace_stmt(rest, line, declared_ids, ctx)?]);
     }
     if let Some(rest) = strip_kw(stmt, "label") {
-        return parse_label_stmt(rest, line);
+        return Ok(vec![parse_label_stmt(rest, line, declared_ids, ctx)?]);
     }
-    parse_function_shorthand(stmt, line)
+    Ok(vec![parse_function_shorthand(stmt, line)?])
 }
 
 fn make_node(id: &str, kind: NodeKind, attrs: ParsedAttrs) -> SceneNode {

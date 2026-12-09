@@ -252,6 +252,30 @@ impl SceneSession {
                             reason: "collinear points have no circumcircle".to_owned(),
                         })?
                     }
+                    CircleDef::Diameter { a, b } => {
+                        let pa = self.require_point(id, a)?;
+                        let pb = self.require_point(id, b)?;
+                        let radius = 0.5 * (pb.x - pa.x).hypot(pb.y - pa.y);
+                        if !radius.is_finite() || radius < 1e-12 {
+                            return Err(CoreError::Eval {
+                                node: id.to_owned(),
+                                reason: "diameter endpoints must be distinct".to_owned(),
+                            });
+                        }
+                        CircleGeom {
+                            center: midpoint(pa, pb),
+                            radius,
+                        }
+                    }
+                    CircleDef::Incircle { a, b, c } => {
+                        let pa = self.require_point(id, a)?;
+                        let pb = self.require_point(id, b)?;
+                        let pc = self.require_point(id, c)?;
+                        incircle(pa, pb, pc).ok_or_else(|| CoreError::Eval {
+                            node: id.to_owned(),
+                            reason: "collinear points have no incircle".to_owned(),
+                        })?
+                    }
                 };
                 Ok(EvaluatedNode::Circle(cg))
             }
@@ -261,12 +285,45 @@ impl SceneSession {
                 start_angle,
                 end_angle,
                 ..
-            } => Ok(EvaluatedNode::Arc {
-                center: self.require_point(id, center)?,
-                radius: self.eval_expr_or_num(id, radius, params)?,
-                start_angle: self.eval_expr_or_num(id, start_angle, params)?,
-                end_angle: self.eval_expr_or_num(id, end_angle, params)?,
-            }),
+            } => {
+                let r = self.eval_expr_or_num(id, radius, params)?;
+                if !r.is_finite() || r <= 0.0 {
+                    return Err(CoreError::Eval {
+                        node: id.to_owned(),
+                        reason: "arc radius must be positive and finite".to_owned(),
+                    });
+                }
+                Ok(EvaluatedNode::Arc {
+                    center: self.require_point(id, center)?,
+                    radius: r,
+                    start_angle: self.eval_expr_or_num(id, start_angle, params)?,
+                    end_angle: self.eval_expr_or_num(id, end_angle, params)?,
+                })
+            }
+            NodeKind::Ellipse {
+                center,
+                rx,
+                ry,
+                rotation,
+                ..
+            } => {
+                let c = self.require_point(id, center)?;
+                let rx_v = self.eval_expr_or_num(id, rx, params)?;
+                let ry_v = self.eval_expr_or_num(id, ry, params)?;
+                let rot_v = self.eval_expr_or_num(id, rotation, params)?;
+                if !rx_v.is_finite() || rx_v <= 0.0 || !ry_v.is_finite() || ry_v <= 0.0 {
+                    return Err(CoreError::Eval {
+                        node: id.to_owned(),
+                        reason: "ellipse radii rx and ry must be positive and finite".to_owned(),
+                    });
+                }
+                Ok(EvaluatedNode::Ellipse {
+                    center: c,
+                    rx: rx_v,
+                    ry: ry_v,
+                    rotation: rot_v,
+                })
+            }
             NodeKind::AreaBetween {
                 upper,
                 lower,
@@ -792,6 +849,20 @@ impl SceneSession {
                         c.center.x + c.radius * t.cos(),
                         c.center.y + c.radius * t.sin(),
                     )),
+                    Some(EvaluatedNode::Ellipse {
+                        center,
+                        rx,
+                        ry,
+                        rotation,
+                    }) => {
+                        let lx = rx * t.cos();
+                        let ly = ry * t.sin();
+                        let (s, c) = rotation.sin_cos();
+                        Ok(WorldPoint::new(
+                            center.x + lx * c - ly * s,
+                            center.y + lx * s + ly * c,
+                        ))
+                    }
                     _ => Err(CoreError::Eval {
                         node: id.to_owned(),
                         reason: format!("`{}` is not a parametric/function/polar curve", curve.0),
@@ -849,6 +920,68 @@ impl SceneSession {
             PointDef::Intersection { a, b, selector } => {
                 let candidates = self.solve_intersections(id, a, b, params, tf)?;
                 self.select_intersection(id, candidates, selector, params)
+            }
+            PointDef::Lerp { a, b, t } => {
+                let pa = self.require_point(id, a)?;
+                let pb = self.require_point(id, b)?;
+                let tv = self.eval_expr_or_num(id, t, params)?;
+                Ok(WorldPoint::new(
+                    pa.x + tv * (pb.x - pa.x),
+                    pa.y + tv * (pb.y - pa.y),
+                ))
+            }
+            PointDef::Polar { origin, r, theta } => {
+                let orig = if let Some(oid) = origin {
+                    self.require_point(id, oid)?
+                } else {
+                    WorldPoint::new(0.0, 0.0)
+                };
+                let rv = self.eval_expr_or_num(id, r, params)?;
+                let th = self.eval_expr_or_num(id, theta, params)?;
+                Ok(WorldPoint::new(
+                    orig.x + rv * th.cos(),
+                    orig.y + rv * th.sin(),
+                ))
+            }
+            PointDef::Centroid { a, b, c } => Ok(centroid(
+                self.require_point(id, a)?,
+                self.require_point(id, b)?,
+                self.require_point(id, c)?,
+            )),
+            PointDef::Incenter { a, b, c } => {
+                let pa = self.require_point(id, a)?;
+                let pb = self.require_point(id, b)?;
+                let pc = self.require_point(id, c)?;
+                incircle(pa, pb, pc)
+                    .map(|cc| cc.center)
+                    .ok_or_else(|| CoreError::Eval {
+                        node: id.to_owned(),
+                        reason: "collinear points have no incenter".to_owned(),
+                    })
+            }
+            PointDef::Orthocenter { a, b, c } => {
+                let pa = self.require_point(id, a)?;
+                let pb = self.require_point(id, b)?;
+                let pc = self.require_point(id, c)?;
+                orthocenter(pa, pb, pc).ok_or_else(|| CoreError::Eval {
+                    node: id.to_owned(),
+                    reason: "collinear points have no orthocenter".to_owned(),
+                })
+            }
+            PointDef::Reflect { point, over } => {
+                let p = self.require_point(id, point)?;
+                let line = self.resolve_line_ref(id, over)?;
+                Ok(reflect_point(p, line))
+            }
+            PointDef::Rotate {
+                point,
+                center,
+                angle,
+            } => {
+                let p = self.require_point(id, point)?;
+                let c = self.require_point(id, center)?;
+                let ang = self.eval_expr_or_num(id, angle, params)?;
+                Ok(rotate_point(p, c, ang))
             }
         }
     }

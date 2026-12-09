@@ -86,6 +86,7 @@ pub fn validate_scene_all(scene: &Scene) -> Vec<SceneError> {
     }
 
     let mut seen_ids = HashSet::with_capacity(scene.nodes.len());
+    let mut node_kinds = std::collections::HashMap::with_capacity(scene.nodes.len());
     for node in &scene.nodes {
         if !node.id.is_valid() {
             errors.push(SceneError::InvalidNodeId(node.id.0.clone()));
@@ -93,6 +94,7 @@ pub fn validate_scene_all(scene: &Scene) -> Vec<SceneError> {
         if !seen_ids.insert(node.id.0.as_str()) {
             errors.push(SceneError::DuplicateNodeId(node.id.0.clone()));
         }
+        node_kinds.entry(node.id.0.as_str()).or_insert(&node.kind);
         if matches!(node.kind, NodeKind::Param { .. })
             && RESERVED_PARAM_NAMES.contains(&node.id.as_str())
         {
@@ -114,6 +116,43 @@ pub fn validate_scene_all(scene: &Scene) -> Vec<SceneError> {
                     node: node.id.0.clone(),
                     target: target.0.clone(),
                 });
+            }
+        }
+        if let NodeKind::Solid3d { solid, .. } = &node.kind {
+            let check_pt3d = |vid: &NodeId, errors: &mut Vec<SceneError>| {
+                if let Some(kind) = node_kinds.get(vid.as_str())
+                    && !matches!(kind, NodeKind::Point3d { .. })
+                {
+                    errors.push(SceneError::InvalidNode {
+                        node: node.id.0.clone(),
+                        reason: format!("solid3d vertex `{}` must be a point3d node", vid.0),
+                    });
+                }
+            };
+            match solid {
+                Solid3dDef::Prism { base, .. } => {
+                    for ep in base {
+                        if let crate::VecEndpoint3d::Node(vid) = ep {
+                            check_pt3d(vid, &mut errors);
+                        }
+                    }
+                }
+                Solid3dDef::Pyramid { base, apex } => {
+                    for ep in base {
+                        if let crate::VecEndpoint3d::Node(vid) = ep {
+                            check_pt3d(vid, &mut errors);
+                        }
+                    }
+                    if let crate::VecEndpoint3d::Node(vid) = apex {
+                        check_pt3d(vid, &mut errors);
+                    }
+                }
+                Solid3dDef::Polyhedron { vertices, .. } => {
+                    for vid in vertices {
+                        check_pt3d(vid, &mut errors);
+                    }
+                }
+                _ => {}
             }
         }
     }
@@ -391,9 +430,71 @@ fn validate_node_fields(node: &SceneNode) -> Result<(), SceneError> {
         | NodeKind::ImplicitPlot { style, .. }
         | NodeKind::TangentLine { style, .. }
         | NodeKind::Asymptote { style, .. }
-        | NodeKind::Line { style, .. }
-        | NodeKind::Arc { style, .. } => {
+        | NodeKind::Line { style, .. } => {
             validate_color(&style.color)?;
+        }
+        NodeKind::Arc {
+            radius,
+            start_angle,
+            end_angle,
+            arrow_size_px,
+            style,
+            fill,
+            ..
+        } => {
+            validate_finite_expr_or_num(id, radius, "radius")?;
+            validate_finite_expr_or_num(id, start_angle, "start_angle")?;
+            validate_finite_expr_or_num(id, end_angle, "end_angle")?;
+            if let crate::ExprOrNum::Num(r) = radius
+                && *r <= 0.0
+            {
+                return Err(SceneError::InvalidNode {
+                    node: id.clone(),
+                    reason: "arc radius must be positive".to_owned(),
+                });
+            }
+            if !arrow_size_px.is_finite() || *arrow_size_px <= 0.0 {
+                return Err(SceneError::InvalidNode {
+                    node: id.clone(),
+                    reason: "arc arrow_size_px must be positive and finite".to_owned(),
+                });
+            }
+            validate_color(&style.color)?;
+            if let Some(f) = fill {
+                validate_fill(id, f)?;
+            }
+        }
+        NodeKind::Ellipse {
+            rx,
+            ry,
+            rotation,
+            style,
+            fill,
+            ..
+        } => {
+            validate_finite_expr_or_num(id, rx, "rx")?;
+            validate_finite_expr_or_num(id, ry, "ry")?;
+            validate_finite_expr_or_num(id, rotation, "rotation")?;
+            if let crate::ExprOrNum::Num(v) = rx
+                && *v <= 0.0
+            {
+                return Err(SceneError::InvalidNode {
+                    node: id.clone(),
+                    reason: "ellipse rx must be positive".to_owned(),
+                });
+            }
+            if let crate::ExprOrNum::Num(v) = ry
+                && *v <= 0.0
+            {
+                return Err(SceneError::InvalidNode {
+                    node: id.clone(),
+                    reason: "ellipse ry must be positive".to_owned(),
+                });
+            }
+            validate_color(&style.color)?;
+            if let Some(f) = fill {
+                validate_fill(id, f)?;
+            }
         }
         NodeKind::Band { fill, border, .. } => {
             validate_fill(id, fill)?;
@@ -406,6 +507,8 @@ fn validate_node_fields(node: &SceneNode) -> Result<(), SceneError> {
             b,
             style,
             arrow_size_px,
+            ticks,
+            parallel_marks,
             ..
         } => {
             for (end_name, ep) in [("a", a), ("b", b)] {
@@ -419,6 +522,18 @@ fn validate_node_fields(node: &SceneNode) -> Result<(), SceneError> {
                 return Err(SceneError::InvalidNode {
                     node: id.clone(),
                     reason: "segment arrow_size_px must be positive and finite".to_owned(),
+                });
+            }
+            if *ticks > 3 {
+                return Err(SceneError::InvalidNode {
+                    node: id.clone(),
+                    reason: "segment ticks must be in 0..=3".to_owned(),
+                });
+            }
+            if *parallel_marks > 2 {
+                return Err(SceneError::InvalidNode {
+                    node: id.clone(),
+                    reason: "segment parallel_marks must be in 0..=2".to_owned(),
                 });
             }
         }
@@ -635,12 +750,39 @@ fn validate_node_fields(node: &SceneNode) -> Result<(), SceneError> {
             }
             match solid {
                 Solid3dDef::Box { .. } => {}
-                Solid3dDef::Prism { base, .. } | Solid3dDef::Pyramid { base, .. } => {
+                Solid3dDef::Prism { base, .. } => {
                     if base.len() < 3 {
                         return Err(SceneError::InvalidNode {
                             node: id.clone(),
-                            reason: "prism/pyramid base requires at least 3 vertices".to_owned(),
+                            reason: "prism base requires at least 3 vertices".to_owned(),
                         });
+                    }
+                    for ep in base {
+                        if let crate::VecEndpoint3d::World([x, y, z]) = ep {
+                            validate_finite_expr_or_num(id, x, "base")?;
+                            validate_finite_expr_or_num(id, y, "base")?;
+                            validate_finite_expr_or_num(id, z, "base")?;
+                        }
+                    }
+                }
+                Solid3dDef::Pyramid { base, apex } => {
+                    if base.len() < 3 {
+                        return Err(SceneError::InvalidNode {
+                            node: id.clone(),
+                            reason: "pyramid base requires at least 3 vertices".to_owned(),
+                        });
+                    }
+                    for ep in base {
+                        if let crate::VecEndpoint3d::World([x, y, z]) = ep {
+                            validate_finite_expr_or_num(id, x, "base")?;
+                            validate_finite_expr_or_num(id, y, "base")?;
+                            validate_finite_expr_or_num(id, z, "base")?;
+                        }
+                    }
+                    if let crate::VecEndpoint3d::World([x, y, z]) = apex {
+                        validate_finite_expr_or_num(id, x, "apex")?;
+                        validate_finite_expr_or_num(id, y, "apex")?;
+                        validate_finite_expr_or_num(id, z, "apex")?;
                     }
                 }
                 Solid3dDef::Cylinder { segments, .. }

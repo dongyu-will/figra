@@ -63,16 +63,21 @@ polar_slice dth of r on 0.5..0.75, fill=accent, fill_opacity=0.38
 
 ### 3.3 2D 几何、概率与向量
 ```text
-point P = (1, 1), label="P", pos=ne
+point P = (1, 1), label="P", pos=ne, radius=4.5, drops=xy   # drops=x|y|xy 自动生成向坐标轴的虚线垂线
 point Q = on(f, a), color=accent
-point I = intersect(f, g, rightmost), label="I"
+point I = intersect(f, g, nearest(2, 3)), label="I"        # unique|leftmost|rightmost|topmost|bottommost|index(i)|bracket(lo..hi)|nearest(x,y)
 point H = foot(P, x_axis), marker=hollow
+point M = lerp(A, B, 0.3)                                  # 或 mid(A,B) / polar([O,] r, theta) / reflect(P, line) / rotate(P, C, ang)
+point G = centroid(A, B, C)                                # 支持 centroid / circumcenter / incenter / orthocenter
 tangent T of f at Q, span=local(0.8, 0.8), color=accent
-segment s = P -- H, dash=dashed, color=auxiliary
-circle C = center_radius(P, 2)
-angle a1 = (A, B, C)
-right_angle ra = (P, H, O)
-brace br = (O, H), side=right, offset=12, label="x"
+segment A -- B, ticks=2, parallel=1                        # ID 可省略；支持 arrow=true/7.5, ticks=1..3, parallel=1..2
+circle C = incircle(A, B, C)                               # 支持 center_radius / through / diameter / circumcircle / incircle；ID 可省略
+arc a1 = (O, 2, 0..pi/2), arrow=true, fill=accent, label="\\theta"
+ellipse E = ((0, 0), 3, 1.5), rot=pi/6, fill=shaded_fill   # 支持旋转椭圆，支持 on(E, t) 与 inline 坐标 (x,y)
+asymptote x = 1                                            # 装饰节点（asymptote/segment/circle/arc/ellipse/polygon/angle/right_angle/brace/label）均可省略 ID
+angle (A, B, C), marks=2, radius=24                        # 1..3 道等角弧线
+right_angle (P, H, O), size=11
+brace (O, H), side=right, offset=12, label="x"
 
 pmf dist = [(0, 0.25), (1, 0.5), (2, 0.25)], color=primary_curve, label="P(X=k)"
 cdf F = [(0, 0.25), (1, 0.75), (2, 1.0)] on -1..3, color=secondary_curve, label="F(x)"
@@ -88,6 +93,8 @@ revolve3d rev: sqrt(x) on 0..4 around x, grid=14x18, caps=true, label="V_x"
 curve3d helix(t) = (cos(t), sin(t), 0.25*t) on 0..4*pi, res=96, arrow=7.5
 projection3d Dxy of par onto xy, coord=0, drops=4, drop_dash=dashed, label="D_{xy}"
 solid box1 = box((0,0,0), (1,1,1)), hidden_dash=dashed
+solid pyr = pyramid(base=[A, B, C], apex=S), fill=primary_curve, fill_opacity=0.22    # prism/pyramid 支持引用 point3d
+solid tet = polyhedron(verts=[A, B, C, S], faces=[[0,1,2],[0,1,3],[1,2,3],[2,0,3]])
 point3d A = (1, 0, 1), label="A"
 segment3d s3 = O -- A, dash=dashed
 polygon3d sec = (A, B, C), fill=accent, fill_opacity=0.25

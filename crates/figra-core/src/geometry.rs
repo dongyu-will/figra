@@ -46,6 +46,49 @@ pub fn midpoint(a: WorldPoint, b: WorldPoint) -> WorldPoint {
     WorldPoint::new(0.5 * (a.x + b.x), 0.5 * (a.y + b.y))
 }
 
+pub fn centroid(a: WorldPoint, b: WorldPoint, c: WorldPoint) -> WorldPoint {
+    WorldPoint::new((a.x + b.x + c.x) / 3.0, (a.y + b.y + c.y) / 3.0)
+}
+
+pub fn incircle(a: WorldPoint, b: WorldPoint, c: WorldPoint) -> Option<CircleGeom> {
+    let la = (c.x - b.x).hypot(c.y - b.y);
+    let lb = (c.x - a.x).hypot(c.y - a.y);
+    let lc = (b.x - a.x).hypot(b.y - a.y);
+    let perim = la + lb + lc;
+    let twice_area = ((b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)).abs();
+    if perim < 1e-12 || twice_area <= 1e-12 * perim * perim {
+        return None;
+    }
+    let center = WorldPoint::new(
+        (la * a.x + lb * b.x + lc * c.x) / perim,
+        (la * a.y + lb * b.y + lc * c.y) / perim,
+    );
+    Some(CircleGeom {
+        center,
+        radius: twice_area / perim,
+    })
+}
+
+pub fn orthocenter(a: WorldPoint, b: WorldPoint, c: WorldPoint) -> Option<WorldPoint> {
+    let bc = InfiniteLine::from_two_points(b, c)?;
+    let ac = InfiniteLine::from_two_points(a, c)?;
+    let alt_a = InfiniteLine::perpendicular_through(a, bc);
+    let alt_b = InfiniteLine::perpendicular_through(b, ac);
+    line_line_intersection(alt_a, alt_b)
+}
+
+pub fn reflect_point(p: WorldPoint, line: InfiniteLine) -> WorldPoint {
+    let f = foot_of_perpendicular(p, line);
+    WorldPoint::new(2.0 * f.x - p.x, 2.0 * f.y - p.y)
+}
+
+pub fn rotate_point(p: WorldPoint, center: WorldPoint, angle_rad: f64) -> WorldPoint {
+    let (s, c) = angle_rad.sin_cos();
+    let dx = p.x - center.x;
+    let dy = p.y - center.y;
+    WorldPoint::new(center.x + dx * c - dy * s, center.y + dx * s + dy * c)
+}
+
 pub fn foot_of_perpendicular(p: WorldPoint, line: InfiniteLine) -> WorldPoint {
     let vx = p.x - line.p.x;
     let vy = p.y - line.p.y;

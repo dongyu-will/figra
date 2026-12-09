@@ -293,6 +293,8 @@ mod tests {
                     arrow_start: false,
                     arrow_end: true,
                     arrow_size_px: 7.5,
+                    ticks: 0,
+                    parallel_marks: 0,
                     style: StrokeStyle::default(),
                 },
             }],

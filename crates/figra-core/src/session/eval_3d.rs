@@ -81,13 +81,13 @@ impl SceneSession {
                         ],
                     ),
                     Solid3dDef::Prism { base, extrude } => {
-                        let base_v = self.eval_vec3_list(id, base, params)?;
+                        let base_v = self.eval_vec3_endpoint_list(id, base, params)?;
                         let ext = self.eval_vec3(id, extrude, params)?;
                         build_prism_mesh(&base_v, ext)
                     }
                     Solid3dDef::Pyramid { base, apex } => {
-                        let base_v = self.eval_vec3_list(id, base, params)?;
-                        let ap = self.eval_vec3(id, apex, params)?;
+                        let base_v = self.eval_vec3_endpoint_list(id, base, params)?;
+                        let ap = self.eval_vec3_endpoint(id, apex, params)?;
                         build_pyramid_mesh(&base_v, ap)
                     }
                     Solid3dDef::Cylinder {
@@ -495,15 +495,15 @@ impl SceneSession {
         ))
     }
 
-    pub(super) fn eval_vec3_list(
+    pub(super) fn eval_vec3_endpoint_list(
         &self,
         caller: &str,
-        list: &[[ExprOrNum; 3]],
+        list: &[VecEndpoint3d],
         params: &HashMap<String, f64>,
     ) -> Result<Vec<Vec3>, CoreError> {
         let mut out = Vec::with_capacity(list.len());
-        for coords in list {
-            out.push(self.eval_vec3(caller, coords, params)?);
+        for ep in list {
+            out.push(self.eval_vec3_endpoint(caller, ep, params)?);
         }
         Ok(out)
     }

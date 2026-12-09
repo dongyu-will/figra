@@ -1011,3 +1011,197 @@ fn phase1_pi_ticks_polar_grid_3d_shading_and_alt_label_placement() {
         "narrow viewport [0.1, 0.4] should still get pi ticks"
     );
 }
+
+#[test]
+fn phase2_plane_geometry_ellipse_arc_and_3d_point_refs_pass_quality() {
+    // 1. Plane geometry: triangle centers, incircle, diameter, reflect, rotate, ticks, parallel marks, multi-arc
+    let geom_json = r#"{
+        "viewport": { "width": 540, "height": 380, "x_range": [-2.5, 5.5], "y_range": [-3.6, 4.0], "aspect_lock": true },
+        "axes": null,
+        "nodes": [
+            { "id": "A", "kind": "point", "def": { "type": "free", "x": 0, "y": 0 }, "label": { "latex": "A", "pos": { "type": "auto", "prefer": "sw", "offset_px": 8 } } },
+            { "id": "B", "kind": "point", "def": { "type": "free", "x": 4, "y": 0 }, "label": { "latex": "B", "pos": { "type": "auto", "prefer": "se", "offset_px": 8 } } },
+            { "id": "C", "kind": "point", "def": { "type": "free", "x": 1.2, "y": 3.0 }, "label": { "latex": "C", "pos": { "type": "auto", "prefer": "n", "offset_px": 8 } } },
+            { "id": "G", "kind": "point", "def": { "type": "centroid", "a": "A", "b": "B", "c": "C" }, "label": { "latex": "G" } },
+            { "id": "I", "kind": "point", "def": { "type": "incenter", "a": "A", "b": "B", "c": "C" }, "label": { "latex": "I" } },
+            { "id": "H", "kind": "point", "def": { "type": "orthocenter", "a": "A", "b": "B", "c": "C" }, "label": { "latex": "H" } },
+            { "id": "M", "kind": "point", "def": { "type": "lerp", "a": "A", "b": "B", "t": 0.5 } },
+            { "id": "P_pol", "kind": "point", "def": { "type": "polar", "origin": "A", "r": 1.5, "theta": "pi/3" } },
+            { "id": "C_ref", "kind": "point", "def": { "type": "reflect", "point": "C", "over": { "through": ["A", "B"] } } },
+            { "id": "B_rot", "kind": "point", "def": { "type": "rotate", "point": "B", "center": "A", "angle": "pi/4" } },
+            { "id": "inc", "kind": "circle", "def": { "type": "incircle", "a": "A", "b": "B", "c": "C" }, "style": { "color": "secondary_curve" } },
+            { "id": "diam", "kind": "circle", "def": { "type": "diameter", "a": "A", "b": "B" }, "style": { "color": "auxiliary", "dash": "dashed" } },
+            { "id": "ab", "kind": "segment", "a": "A", "b": "B", "ticks": 2, "parallel_marks": 1 },
+            { "id": "angA", "kind": "angle_mark", "a": "B", "vertex": "A", "b": "C", "mark": { "arc": { "radius_px": 22, "count": 2 } } }
+        ]
+    }"#;
+    let mut sg = SceneSession::new(
+        CompiledScene::compile(Scene::from_json_str(geom_json).unwrap()).unwrap(),
+    );
+    let rg = sg.render_with_quality(&HeuristicLabelMeasurer).unwrap();
+    assert_eq!(rg.quality.status, QualityStatus::Pass, "{:?}", rg.quality);
+    assert!(
+        rg.display_list
+            .items
+            .iter()
+            .filter(|it| matches!(it, DisplayItem::Path { source: Some(id), .. } if id.0 == "ab"))
+            .count()
+            >= 4,
+        "segment with ticks=2 and parallel_marks=1 must emit shaft + tick + chevron paths"
+    );
+    assert_eq!(
+        rg.display_list
+            .items
+            .iter()
+            .filter(|it| matches!(it, DisplayItem::Path { source: Some(id), .. } if id.0 == "angA"))
+            .count(),
+        2,
+        "count=2 angle mark should emit 2 arcs"
+    );
+
+    // 2. Rotated ellipse + on(E, t) + arc with fill, arrow & label + QualityStatus::Pass
+    let conic_json = r#"{
+        "viewport": { "width": 540, "height": 360, "auto_x": true, "auto_y": true, "aspect_lock": true },
+        "axes": { "grid": true },
+        "nodes": [
+            { "id": "O", "kind": "point", "def": { "type": "free", "x": 0, "y": 0 }, "label": { "latex": "O", "pos": { "type": "auto", "prefer": "sw", "offset_px": 8 } } },
+            {
+                "id": "E",
+                "kind": "ellipse",
+                "center": "O",
+                "rx": 2.4,
+                "ry": 1.3,
+                "rotation": "pi/6",
+                "fill": { "color": "shaded_fill", "opacity": 0.14 },
+                "label": { "latex": "E" }
+            },
+            { "id": "P", "kind": "point", "def": { "type": "on_curve", "curve": "E", "param": "pi/3" }, "label": { "latex": "P" } },
+            {
+                "id": "a1",
+                "kind": "arc",
+                "center": "O",
+                "radius": 1.1,
+                "start_angle": 0,
+                "end_angle": "pi/2",
+                "arrow_end": true,
+                "fill": { "color": "accent", "opacity": 0.18 },
+                "label": { "latex": "\\theta" }
+            }
+        ]
+    }"#;
+    let mut sc = SceneSession::new(
+        CompiledScene::compile(Scene::from_json_str(conic_json).unwrap()).unwrap(),
+    );
+    let rc = sc.render_with_quality(&HeuristicLabelMeasurer).unwrap();
+    assert_eq!(rc.quality.status, QualityStatus::Pass, "{:?}", rc.quality);
+    assert!(
+        rc.display_list.items.iter().any(
+            |it| matches!(it, DisplayItem::ArrowHead { source: Some(id), .. } if id.0 == "a1")
+        ),
+        "arc with arrow_end should emit ArrowHead"
+    );
+    assert!(
+        rc.display_list
+            .items
+            .iter()
+            .any(|it| matches!(it, DisplayItem::Fill { source: Some(id), .. } if id.0 == "E")),
+        "ellipse with fill should emit Fill"
+    );
+
+    // 3. Prism and Pyramid referencing point3d vertices
+    let solid3d_json = r#"{
+        "viewport": { "width": 540, "height": 380, "x_range": [-2, 2], "y_range": [-2, 2], "aspect_lock": true },
+        "axes": null,
+        "camera3d": { "yaw_deg": -52, "pitch_deg": 24, "auto_fit": true, "show_axes": true, "axis_length": 2.5 },
+        "nodes": [
+            { "id": "A", "kind": "point3d", "def": { "type": "free", "x": 0, "y": 0, "z": 0 } },
+            { "id": "B", "kind": "point3d", "def": { "type": "free", "x": 2, "y": 0, "z": 0 } },
+            { "id": "C", "kind": "point3d", "def": { "type": "free", "x": 1, "y": 1.6, "z": 0 } },
+            { "id": "S", "kind": "point3d", "def": { "type": "free", "x": 1, "y": 0.6, "z": 2.0 } },
+            {
+                "id": "pyr",
+                "kind": "solid3d",
+                "solid": { "type": "pyramid", "base": ["A", "B", "C"], "apex": "S" },
+                "fill": { "color": "primary_curve", "opacity": 0.22 }
+            }
+        ]
+    }"#;
+    let mut s3 = SceneSession::new(
+        CompiledScene::compile(Scene::from_json_str(solid3d_json).unwrap()).unwrap(),
+    );
+    let r3 = s3.render_with_quality(&HeuristicLabelMeasurer).unwrap();
+    assert_eq!(r3.quality.status, QualityStatus::Pass, "{:?}", r3.quality);
+
+    // 4. Phase 2 review regressions: filled short arc auto_viewport keeps center inside,
+    // ellipse param controls label position, and small-scale incircle succeeds.
+    let small_incircle = figra_core::geometry::incircle(
+        figra_scene::WorldPoint::new(0.0, 0.0),
+        figra_scene::WorldPoint::new(5e-7, 0.0),
+        figra_scene::WorldPoint::new(0.0, 5e-7),
+    );
+    assert!(
+        small_incircle.is_some(),
+        "small-scale valid triangle must have incircle"
+    );
+
+    let short_filled_arc_json = r#"{
+        "viewport": { "width": 540, "height": 360, "auto_x": true, "auto_y": true, "aspect_lock": true },
+        "axes": null,
+        "nodes": [
+            { "id": "O", "kind": "point", "def": { "type": "free", "x": 0, "y": 0 }, "marker": "none" },
+            { "id": "s", "kind": "arc", "center": "O", "radius": 10, "start_angle": 0, "end_angle": 0.1, "fill": { "color": "accent", "opacity": 0.25 } }
+        ]
+    }"#;
+    let mut s_arc = SceneSession::new(
+        CompiledScene::compile(Scene::from_json_str(short_filled_arc_json).unwrap()).unwrap(),
+    );
+    let dl_arc = s_arc.render(&HeuristicLabelMeasurer).unwrap();
+    assert!(
+        dl_arc.world_x_range[0] <= 0.0 && dl_arc.world_x_range[1] >= 10.0,
+        "filled arc sector auto_viewport must include center, got {:?}",
+        dl_arc.world_x_range
+    );
+
+    let ellipse_param_json = |p: &str| {
+        format!(
+            r#"{{
+                "viewport": {{ "width": 500, "height": 360, "x_range": [-4, 4], "y_range": [-3, 3], "aspect_lock": true }},
+                "axes": null,
+                "nodes": [
+                    {{ "id": "O", "kind": "point", "def": {{ "type": "free", "x": 0, "y": 0 }}, "marker": "none" }},
+                    {{ "id": "E", "kind": "ellipse", "center": "O", "rx": 3, "ry": 1.2, "label": {{ "latex": "L", "param": "{p}" }} }}
+                ]
+            }}"#
+        )
+    };
+    let dl_e0 = SceneSession::new(
+        CompiledScene::compile(Scene::from_json_str(&ellipse_param_json("0")).unwrap()).unwrap(),
+    )
+    .render(&HeuristicLabelMeasurer)
+    .unwrap();
+    let dl_epi = SceneSession::new(
+        CompiledScene::compile(Scene::from_json_str(&ellipse_param_json("pi")).unwrap()).unwrap(),
+    )
+    .render(&HeuristicLabelMeasurer)
+    .unwrap();
+    let ax0 = dl_e0
+        .items
+        .iter()
+        .find_map(|i| match i {
+            DisplayItem::MathLabel { anchor, .. } => Some(anchor.x),
+            _ => None,
+        })
+        .unwrap();
+    let ax1 = dl_epi
+        .items
+        .iter()
+        .find_map(|i| match i {
+            DisplayItem::MathLabel { anchor, .. } => Some(anchor.x),
+            _ => None,
+        })
+        .unwrap();
+    assert!(
+        (ax0 - ax1).abs() > 150.0,
+        "ellipse param=0 vs param=pi must move label across x-span: {ax0} vs {ax1}"
+    );
+}

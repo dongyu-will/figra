@@ -82,6 +82,54 @@ impl SceneSession {
                 });
             }
             (
+                NodeKind::Arc {
+                    fill: Some(style), ..
+                },
+                EvaluatedNode::Arc {
+                    center,
+                    radius,
+                    start_angle,
+                    end_angle,
+                },
+            ) => {
+                let steps = 48usize;
+                let mut sector = Vec::with_capacity(steps + 2);
+                sector.push(tf.world_to_screen(*center));
+                for i in 0..=steps {
+                    let t = i as f64 / steps as f64;
+                    let ang = start_angle + t * (end_angle - start_angle);
+                    sector.push(tf.world_to_screen(WorldPoint::new(
+                        center.x + radius * ang.cos(),
+                        center.y + radius * ang.sin(),
+                    )));
+                }
+                items.push(DisplayItem::Fill {
+                    source: Some(node.id.clone()),
+                    commands: polyline_to_closed_path(&sector),
+                    fill: FillPaint::from(style),
+                    clipped: false,
+                });
+            }
+            (
+                NodeKind::Ellipse {
+                    fill: Some(style), ..
+                },
+                EvaluatedNode::Ellipse {
+                    center,
+                    rx,
+                    ry,
+                    rotation,
+                },
+            ) => {
+                let pts = sample_ellipse_screen(*center, *rx, *ry, *rotation, tf);
+                items.push(DisplayItem::Fill {
+                    source: Some(node.id.clone()),
+                    commands: polyline_to_closed_path(&pts),
+                    fill: FillPaint::from(style),
+                    clipped: false,
+                });
+            }
+            (
                 NodeKind::InequalityRegion { style, .. },
                 EvaluatedNode::InequalityRegion { polygons, .. },
             ) => {
@@ -382,6 +430,8 @@ impl SceneSession {
                         arrow_start,
                         arrow_end,
                         arrow_size_px,
+                        ticks,
+                        parallel_marks,
                         ..
                     } = &node.kind
                     {
@@ -407,6 +457,100 @@ impl SceneSession {
                                     size_px: *arrow_size_px,
                                     color: style.color.clone(),
                                 });
+                            }
+                            if (*ticks > 0 || *parallel_marks > 0) && len > 12.0 {
+                                let ux = dir[0];
+                                let uy = dir[1];
+                                let nx = -uy;
+                                let ny = ux;
+                                let mid_x = 0.5 * (sa.x + sb.x);
+                                let mid_y = 0.5 * (sa.y + sb.y);
+                                let mark_stroke = StrokePaint {
+                                    color: style.color.clone(),
+                                    width: (style.width * 0.9).clamp(1.2, 2.0),
+                                    dash: DashPattern::Solid,
+                                    opacity: style.opacity,
+                                };
+                                let t_count = (*ticks).min(3) as usize;
+                                let p_count = (*parallel_marks).min(2) as usize;
+                                let t_spacing_base = 4.5;
+                                let p_spacing_base = 5.0;
+                                let t_half_span = if t_count > 1 {
+                                    0.5 * (t_count - 1) as f64 * t_spacing_base
+                                } else {
+                                    0.0
+                                };
+                                let p_half_span = if p_count > 1 {
+                                    0.5 * (p_count - 1) as f64 * p_spacing_base
+                                } else {
+                                    0.0
+                                };
+                                let raw_reach = if t_count > 0 && p_count > 0 {
+                                    (6.0 + t_half_span).max(9.0 + p_half_span)
+                                } else if t_count > 0 {
+                                    t_half_span + 1.5
+                                } else {
+                                    p_half_span + 2.5
+                                };
+                                let avail_half = (0.5 * len - 3.5).max(1.0);
+                                let fit = if raw_reach > avail_half {
+                                    (avail_half / raw_reach).clamp(0.35, 1.0)
+                                } else {
+                                    1.0
+                                };
+                                if t_count > 0 {
+                                    let shift = if p_count > 0 { -6.0 * fit } else { 0.0 };
+                                    let spacing = t_spacing_base * fit;
+                                    let half_h = 5.0 * fit.max(0.65);
+                                    for i in 0..t_count {
+                                        let off = shift
+                                            + (i as f64 - 0.5 * (t_count - 1) as f64) * spacing;
+                                        let cx = mid_x + ux * off;
+                                        let cy = mid_y + uy * off;
+                                        items.push(DisplayItem::Path {
+                                            source: Some(node.id.clone()),
+                                            commands: vec![
+                                                PathCommand::MoveTo {
+                                                    x: cx - nx * half_h,
+                                                    y: cy - ny * half_h,
+                                                },
+                                                PathCommand::LineTo {
+                                                    x: cx + nx * half_h,
+                                                    y: cy + ny * half_h,
+                                                },
+                                            ],
+                                            stroke: mark_stroke.clone(),
+                                            clipped,
+                                        });
+                                    }
+                                }
+                                if p_count > 0 {
+                                    let shift = if t_count > 0 { 7.0 * fit } else { 0.0 };
+                                    let spacing = p_spacing_base * fit;
+                                    let wing_back = 4.8 * fit.max(0.65);
+                                    let wing_side = 3.8 * fit.max(0.65);
+                                    for i in 0..p_count {
+                                        let off = shift
+                                            + (i as f64 - 0.5 * (p_count - 1) as f64) * spacing
+                                            + 2.0 * fit;
+                                        let tip_x = mid_x + ux * off;
+                                        let tip_y = mid_y + uy * off;
+                                        let lx = tip_x - ux * wing_back + nx * wing_side;
+                                        let ly = tip_y - uy * wing_back + ny * wing_side;
+                                        let rx = tip_x - ux * wing_back - nx * wing_side;
+                                        let ry = tip_y - uy * wing_back - ny * wing_side;
+                                        items.push(DisplayItem::Path {
+                                            source: Some(node.id.clone()),
+                                            commands: vec![
+                                                PathCommand::MoveTo { x: lx, y: ly },
+                                                PathCommand::LineTo { x: tip_x, y: tip_y },
+                                                PathCommand::LineTo { x: rx, y: ry },
+                                            ],
+                                            stroke: mark_stroke.clone(),
+                                            clipped,
+                                        });
+                                    }
+                                }
                             }
                         }
                     }
@@ -463,24 +607,36 @@ impl SceneSession {
                     }
                 }
             }
-            (
-                NodeKind::Polygon {
-                    stroke: Some(style),
-                    ..
-                },
-                EvaluatedNode::Polygon(pts_w),
-            ) => {
+            (NodeKind::Polygon { stroke, .. }, EvaluatedNode::Polygon(pts_w)) => {
                 let pts: Vec<ScreenPoint> = pts_w.iter().map(|p| tf.world_to_screen(*p)).collect();
-                obstacles.add_polyline(&pts);
-                if let (Some(first), Some(last)) = (pts.first(), pts.last()) {
-                    obstacles.add_polyline(&[*last, *first]);
+                if let Some(style) = stroke {
+                    obstacles.add_polyline(&pts);
+                    if let (Some(first), Some(last)) = (pts.first(), pts.last()) {
+                        obstacles.add_polyline(&[*last, *first]);
+                    }
+                    items.push(DisplayItem::Path {
+                        source: Some(node.id.clone()),
+                        commands: polyline_to_closed_path(&pts),
+                        stroke: StrokePaint::from(style),
+                        clipped: false,
+                    });
                 }
-                items.push(DisplayItem::Path {
-                    source: Some(node.id.clone()),
-                    commands: polyline_to_closed_path(&pts),
-                    stroke: StrokePaint::from(style),
-                    clipped: false,
-                });
+                if let Some(lbl) = &node.label
+                    && !pts.is_empty()
+                {
+                    let n = pts.len() as f64;
+                    let cx = pts.iter().map(|p| p.x).sum::<f64>() / n;
+                    let cy = pts.iter().map(|p| p.y).sum::<f64>() / n;
+                    self.queue_node_label(
+                        &node.id,
+                        lbl,
+                        ScreenPoint::new(cx, cy),
+                        LabelPriority::CurveOrRegion,
+                        true,
+                        measurer,
+                        pending_labels,
+                    )?;
+                }
             }
             (NodeKind::Circle { style, .. }, EvaluatedNode::Circle(c)) => {
                 let pts = sample_circle_screen(&c, tf);
@@ -508,7 +664,13 @@ impl SceneSession {
                 }
             }
             (
-                NodeKind::Arc { style, .. },
+                NodeKind::Arc {
+                    arrow_start,
+                    arrow_end,
+                    arrow_size_px,
+                    style,
+                    ..
+                },
                 EvaluatedNode::Arc {
                     center,
                     radius,
@@ -527,12 +689,163 @@ impl SceneSession {
                     )));
                 }
                 obstacles.add_polyline(&pts);
+                let mut draw_pts = pts.clone();
+                let n = draw_pts.len();
+                if n >= 2 {
+                    let s_start = pts[0];
+                    let s_next = pts[1];
+                    let ds_len = (s_start.x - s_next.x).hypot(s_start.y - s_next.y);
+                    let e_prev = pts[n - 2];
+                    let e_end = pts[n - 1];
+                    let de_len = (e_end.x - e_prev.x).hypot(e_end.y - e_prev.y);
+                    if *arrow_start && ds_len > 1e-4 {
+                        let dir = [
+                            (s_start.x - s_next.x) / ds_len,
+                            (s_start.y - s_next.y) / ds_len,
+                        ];
+                        let (trimmed_a, _) = trim_segment_screen(
+                            draw_pts[0],
+                            draw_pts[1],
+                            *arrow_size_px * 0.55,
+                            0.0,
+                        );
+                        draw_pts[0] = trimmed_a;
+                        items.push(DisplayItem::ArrowHead {
+                            source: Some(node.id.clone()),
+                            tip: s_start,
+                            dir,
+                            size_px: *arrow_size_px,
+                            color: style.color.clone(),
+                        });
+                    }
+                    if *arrow_end && de_len > 1e-4 {
+                        let dir = [(e_end.x - e_prev.x) / de_len, (e_end.y - e_prev.y) / de_len];
+                        let (_, trimmed_b) = trim_segment_screen(
+                            draw_pts[n - 2],
+                            draw_pts[n - 1],
+                            0.0,
+                            *arrow_size_px * 0.55,
+                        );
+                        draw_pts[n - 1] = trimmed_b;
+                        items.push(DisplayItem::ArrowHead {
+                            source: Some(node.id.clone()),
+                            tip: e_end,
+                            dir,
+                            size_px: *arrow_size_px,
+                            color: style.color.clone(),
+                        });
+                    }
+                }
                 items.push(DisplayItem::Path {
                     source: Some(node.id.clone()),
-                    commands: polyline_to_open_path(&pts),
+                    commands: polyline_to_open_path(&draw_pts),
                     stroke: StrokePaint::from(style),
                     clipped: false,
                 });
+                if let Some(lbl) = &node.label {
+                    let frac = if let Some(p_expr) = &lbl.param {
+                        self.eval_expr_or_num(node.id.as_str(), p_expr, params)?
+                            .clamp(0.0, 1.0)
+                    } else {
+                        0.5
+                    };
+                    let pt_at = |u: f64| {
+                        let ang = start_angle + u * (end_angle - start_angle);
+                        tf.world_to_screen(WorldPoint::new(
+                            center.x + radius * ang.cos(),
+                            center.y + radius * ang.sin(),
+                        ))
+                    };
+                    let anchor = pt_at(frac);
+                    let alts = if lbl.param.is_some() {
+                        Vec::new()
+                    } else {
+                        vec![pt_at(0.35), pt_at(0.65)]
+                    };
+                    let mut resolved_lbl = lbl.clone();
+                    let s_center = tf.world_to_screen(center);
+                    let rdx = anchor.x - s_center.x;
+                    let rdy = anchor.y - s_center.y;
+                    if rdx.hypot(rdy) > 1e-4
+                        && let LabelPlacement::Auto { prefer, .. } = &mut resolved_lbl.placement
+                        && prefer.is_none()
+                    {
+                        *prefer = Some(direction_from_vec(rdx, rdy));
+                    }
+                    self.queue_node_label_with_alts(
+                        &node.id,
+                        &resolved_lbl,
+                        anchor,
+                        alts,
+                        LabelPriority::CurveOrRegion,
+                        false,
+                        measurer,
+                        pending_labels,
+                    )?;
+                }
+            }
+            (
+                NodeKind::Ellipse { style, .. },
+                EvaluatedNode::Ellipse {
+                    center,
+                    rx,
+                    ry,
+                    rotation,
+                },
+            ) => {
+                let pts = sample_ellipse_screen(center, rx, ry, rotation, tf);
+                obstacles.add_polyline(&pts);
+                items.push(DisplayItem::Path {
+                    source: Some(node.id.clone()),
+                    commands: polyline_to_closed_path(&pts),
+                    stroke: StrokePaint::from(style),
+                    clipped: false,
+                });
+                if let Some(lbl) = &node.label {
+                    let pt_at = |t: f64| {
+                        let lx = rx * t.cos();
+                        let ly = ry * t.sin();
+                        let (s, c) = rotation.sin_cos();
+                        tf.world_to_screen(WorldPoint::new(
+                            center.x + lx * c - ly * s,
+                            center.y + lx * s + ly * c,
+                        ))
+                    };
+                    let (anchor, alts) = if let Some(p_expr) = &lbl.param {
+                        let t = self.eval_expr_or_num(node.id.as_str(), p_expr, params)?;
+                        (pt_at(t), Vec::new())
+                    } else {
+                        let frac = std::f64::consts::FRAC_PI_4;
+                        (
+                            pt_at(frac),
+                            vec![
+                                pt_at(3.0 * std::f64::consts::FRAC_PI_4),
+                                pt_at(5.0 * std::f64::consts::FRAC_PI_4),
+                                pt_at(7.0 * std::f64::consts::FRAC_PI_4),
+                            ],
+                        )
+                    };
+                    let mut resolved_lbl = lbl.clone();
+                    let s_center = tf.world_to_screen(center);
+                    let rdx = anchor.x - s_center.x;
+                    let rdy = anchor.y - s_center.y;
+                    if rdx.hypot(rdy) > 1e-4
+                        && let LabelPlacement::Auto { prefer, .. } = &mut resolved_lbl.placement
+                        && prefer.is_none()
+                    {
+                        *prefer = Some(direction_from_vec(rdx, rdy));
+                    }
+                    self.queue_node_label_with_alts(
+                        &node.id,
+                        &resolved_lbl,
+                        anchor,
+                        alts,
+                        LabelPriority::CurveOrRegion,
+                        false,
+                        measurer,
+                        pending_labels,
+                    )?;
+                }
             }
             (
                 NodeKind::AngleMark {
@@ -1535,6 +1848,28 @@ pub(super) fn sample_circle_screen(c: &CircleGeom, tf: &ViewportTransform) -> Ve
         pts.push(tf.world_to_screen(WorldPoint::new(
             c.center.x + c.radius * ang.cos(),
             c.center.y + c.radius * ang.sin(),
+        )));
+    }
+    pts
+}
+
+pub(super) fn sample_ellipse_screen(
+    center: WorldPoint,
+    rx: f64,
+    ry: f64,
+    rotation: f64,
+    tf: &ViewportTransform,
+) -> Vec<ScreenPoint> {
+    let steps = 96usize;
+    let mut pts = Vec::with_capacity(steps);
+    let (s, c) = rotation.sin_cos();
+    for i in 0..steps {
+        let ang = (i as f64 / steps as f64) * std::f64::consts::TAU;
+        let lx = rx * ang.cos();
+        let ly = ry * ang.sin();
+        pts.push(tf.world_to_screen(WorldPoint::new(
+            center.x + lx * c - ly * s,
+            center.y + lx * s + ly * c,
         )));
     }
     pts

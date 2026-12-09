@@ -265,15 +265,59 @@ pub(super) fn parse_bool(s: &str, line: usize, field: &str) -> Result<bool, DslE
     }
 }
 
+fn has_single_outer_parens(t: &str) -> bool {
+    if !t.starts_with('(') || !t.ends_with(')') {
+        return false;
+    }
+    let mut stack: Vec<char> = Vec::new();
+    let mut in_quotes = false;
+    let mut escaped = false;
+    let last_idx = t.len().saturating_sub(1);
+    for (i, ch) in t.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if ch == '\\' && in_quotes {
+            escaped = true;
+            continue;
+        }
+        if ch == '"' {
+            in_quotes = !in_quotes;
+            continue;
+        }
+        if in_quotes {
+            continue;
+        }
+        match ch {
+            '(' | '[' | '{' => stack.push(ch),
+            ')' | ']' | '}' => {
+                pop_delim(&mut stack, ch);
+                if stack.is_empty() && i != last_idx {
+                    return false;
+                }
+            }
+            _ => {}
+        }
+    }
+    !in_quotes && stack.is_empty()
+}
+
 pub(super) fn strip_call<'a>(s: &'a str, name: &str) -> Option<&'a str> {
     let t = s.trim();
     let rest = t.strip_prefix(name)?.trim_start();
-    rest.strip_prefix('(')?.strip_suffix(')')
+    if !has_single_outer_parens(rest) {
+        return None;
+    }
+    Some(&rest[1..rest.len() - 1])
 }
 
 pub(super) fn strip_parens(s: &str) -> Option<&str> {
     let t = s.trim();
-    t.strip_prefix('(')?.strip_suffix(')')
+    if !has_single_outer_parens(t) {
+        return None;
+    }
+    Some(&t[1..t.len() - 1])
 }
 
 pub(super) fn parse_expr_or_num(s: &str) -> ExprOrNum {

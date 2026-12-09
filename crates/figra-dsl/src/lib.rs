@@ -341,4 +341,117 @@ mod tests {
             } if commands.iter().any(|c| matches!(c, figra_core::PathCommand::Close))
         )));
     }
+
+    #[test]
+    fn phase2_plane_geometry_conics_drops_inline_and_anonymous_dsl() {
+        let dsl = r#"
+            size 540 380
+            range auto aspect=lock
+            axes grid=true x="x" y="y" origin="O"
+            point O = (0, 0), label="O", pos=sw
+            point A = (0, 0)
+            point B = (4, 0), label="B", pos=se, radius=5.0
+            point C = (1.5, 3.0), label="C", pos=n, drops=xy, drop_dash=dotted
+            point G = centroid(A, B, C), label="G"
+            point I = incenter(A, B, C), label="I"
+            point H = orthocenter(A, B, C)
+            point M = lerp(A, B, 0.5)
+            point P = polar(O, 1.5, pi/4)
+            point Cr = reflect(C, (0, 0)..(4, 0))
+            point Brot = rotate(B, O, pi/6)
+            circle inc = incircle(A, B, C), color=secondary_curve
+            circle diam = diameter(A, B), dash=dashed, color=auxiliary
+            circle (2, 1), 0.5
+            ellipse E = ((1, 1), 2.2, 1.2), rot=pi/8, fill=shaded_fill, fill_opacity=0.12
+            arc a1 = (O, 1.0, 0..pi/3), arrow=true, fill=accent, fill_opacity=0.2, label="\\theta"
+            arc ((0, 0), 0.7, 0, pi/2)
+            segment A -- B, ticks=2, parallel=1
+            segment (0, 0) -- (2, 1), dash=dashed
+            angle (B, A, C), marks=2, radius=20
+            right_angle (C, M, B), size=13
+            asymptote x = 4.5, color=auxiliary
+            brace (A, B), side=right, offset=10, label="4"
+            label at G "G"
+            f(x) = x^2 - 1 on -2..3
+            g(x) = x + 1 on -2..3
+            point I2 = intersect(f, g, nearest(2, 3)), color=accent, label="I_2"
+        "#;
+        let scene = compile_dsl(dsl).expect("Phase 2 DSL compiles");
+        let mut session = SceneSession::new(CompiledScene::compile(scene).unwrap());
+        let rep = session
+            .render_with_quality(&HeuristicLabelMeasurer)
+            .unwrap();
+        assert_ne!(
+            rep.quality.status,
+            figra_core::QualityStatus::Fail,
+            "Phase 2 DSL should not fail audit: {:?}",
+            rep.quality
+        );
+
+        let dsl3 = r#"
+            axes off
+            camera auto yaw=-52 pitch=24 proj=persp(10) axes=true
+            point3d A = (0, 0, 0), label="A"
+            point3d B = (2, 0, 0), label="B"
+            point3d C = (1, 1.6, 0), label="C"
+            point3d S = (1, 0.5, 2.2), label="S"
+            solid pyr = pyramid(base=[A, B, C], apex=S), fill=primary_curve, fill_opacity=0.22
+            solid prism1 = prism(base=[A, B, C], extrude=(0, 0, 1.0)), fill=secondary_curve, fill_opacity=0.14
+            solid tet = polyhedron(verts=[A, B, C, S], faces=[[0,1,2],[0,1,3],[1,2,3],[2,0,3]]), color=accent
+        "#;
+        let scene3 = compile_dsl(dsl3).expect("3D point-referenced solid DSL compiles");
+        let mut s3 = SceneSession::new(CompiledScene::compile(scene3).unwrap());
+        let r3 = s3.render_with_quality(&HeuristicLabelMeasurer).unwrap();
+        assert_eq!(
+            r3.quality.status,
+            figra_core::QualityStatus::Pass,
+            "{:?}",
+            r3.quality
+        );
+
+        // Numeric `drops=4` on point returns an explicit error
+        let bad_drop = compile_dsl("point P = (1, 1), drops=4");
+        assert!(bad_drop.is_err(), "point drops=4 should be rejected");
+
+        // Phase 2 review regressions:
+        // 1) Forward-declared `_anon_1` does not collide with anonymous segment before it
+        let reserved_ok = compile_dsl("segment (0, 0) -- (2, 1)\npoint _anon_1 = (1, 1)")
+            .expect("pre-reserved user _anon_1 compiles without collision");
+        assert_eq!(reserved_ok.nodes[1].id.0, "_anon_1");
+        assert_ne!(reserved_ok.nodes[0].id.0, "_anon_1");
+
+        // 2) `segment A -- B, arrow=true` sets arrow_end = true
+        let seg_arrow =
+            compile_dsl("point A = (0, 0)\npoint B = (2, 1)\nsegment s = A -- B, arrow=true")
+                .unwrap();
+        assert!(matches!(
+            seg_arrow.nodes[2].kind,
+            figra_scene::NodeKind::Segment {
+                arrow_end: true,
+                ..
+            }
+        ));
+
+        // 3) Default point radius matches PointStyle::default() (3.8)
+        let pt_default = compile_dsl("point P = (1, 1)").unwrap();
+        match &pt_default.nodes[0].kind {
+            figra_scene::NodeKind::Point { style, .. } => {
+                assert!((style.radius_px - 3.8).abs() < 1e-12);
+            }
+            other => panic!("expected point, got {other:?}"),
+        }
+
+        // 4) Explicit label named `at` still compiles cleanly
+        let lbl_at = compile_dsl("point P = (1, 1)\nlabel at at P \"P\"").unwrap();
+        assert_eq!(lbl_at.nodes[1].id.0, "at");
+
+        // 5) Non-positive arc radius is rejected at compile/validate time
+        assert!(compile_dsl("arc ((0, 0), 0, 0..pi/2)").is_err());
+        assert!(compile_dsl("arc ((0, 0), -1, 0..pi/2)").is_err());
+
+        // 6) Non-point3d vertex in solid3d prism/pyramid is rejected at compile time
+        assert!(
+            compile_dsl("point A = (0,0)\npoint B = (1,0)\npoint C = (0,1)\nsolid s = prism(base=[A, B, C], extrude=(0,0,1))").is_err()
+        );
+    }
 }

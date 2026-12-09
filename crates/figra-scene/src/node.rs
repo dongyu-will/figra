@@ -125,6 +125,10 @@ pub enum NodeKind {
         #[serde(default = "default_arrow_size_px")]
         arrow_size_px: f64,
         #[serde(default)]
+        ticks: u8,
+        #[serde(default)]
+        parallel_marks: u8,
+        #[serde(default)]
         style: StrokeStyle,
     },
     Line {
@@ -152,7 +156,26 @@ pub enum NodeKind {
         start_angle: ExprOrNum,
         end_angle: ExprOrNum,
         #[serde(default)]
+        arrow_start: bool,
+        #[serde(default)]
+        arrow_end: bool,
+        #[serde(default = "default_arrow_size_px")]
+        arrow_size_px: f64,
+        #[serde(default)]
         style: StrokeStyle,
+        #[serde(default)]
+        fill: Option<FillStyle>,
+    },
+    Ellipse {
+        center: NodeId,
+        rx: ExprOrNum,
+        ry: ExprOrNum,
+        #[serde(default = "default_zero_eon")]
+        rotation: ExprOrNum,
+        #[serde(default)]
+        style: StrokeStyle,
+        #[serde(default)]
+        fill: Option<FillStyle>,
     },
     AngleMark {
         a: NodeId,
@@ -404,6 +427,41 @@ pub enum PointDef {
         x_bracket: [ExprOrNum; 2],
         mode: ExtremaMode,
     },
+    Lerp {
+        a: NodeId,
+        b: NodeId,
+        t: ExprOrNum,
+    },
+    Polar {
+        #[serde(default)]
+        origin: Option<NodeId>,
+        r: ExprOrNum,
+        theta: ExprOrNum,
+    },
+    Centroid {
+        a: NodeId,
+        b: NodeId,
+        c: NodeId,
+    },
+    Incenter {
+        a: NodeId,
+        b: NodeId,
+        c: NodeId,
+    },
+    Orthocenter {
+        a: NodeId,
+        b: NodeId,
+        c: NodeId,
+    },
+    Reflect {
+        point: NodeId,
+        over: LineRef,
+    },
+    Rotate {
+        point: NodeId,
+        center: NodeId,
+        angle: ExprOrNum,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -522,6 +580,8 @@ pub enum CircleDef {
     CenterRadius { center: NodeId, radius: ExprOrNum },
     CenterThrough { center: NodeId, through: NodeId },
     Circumcircle { a: NodeId, b: NodeId, c: NodeId },
+    Diameter { a: NodeId, b: NodeId },
+    Incircle { a: NodeId, b: NodeId, c: NodeId },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -711,12 +771,12 @@ pub enum Solid3dDef {
         max: [ExprOrNum; 3],
     },
     Prism {
-        base: Vec<[ExprOrNum; 3]>,
+        base: Vec<VecEndpoint3d>,
         extrude: [ExprOrNum; 3],
     },
     Pyramid {
-        base: Vec<[ExprOrNum; 3]>,
-        apex: [ExprOrNum; 3],
+        base: Vec<VecEndpoint3d>,
+        apex: VecEndpoint3d,
     },
     Cylinder {
         center: [ExprOrNum; 3],
@@ -865,15 +925,30 @@ impl SceneNode {
                 PointDef::OnCurve { curve, .. } | PointDef::Extrema { curve, .. } => {
                     refs.push(curve);
                 }
-                PointDef::Midpoint { a, b } | PointDef::Intersection { a, b, .. } => {
+                PointDef::Midpoint { a, b }
+                | PointDef::Intersection { a, b, .. }
+                | PointDef::Lerp { a, b, .. } => {
                     refs.push(a);
                     refs.push(b);
                 }
-                PointDef::FootOfPerpendicular { point, to } => {
+                PointDef::Polar { origin, .. } => {
+                    if let Some(id) = origin {
+                        refs.push(id);
+                    }
+                }
+                PointDef::FootOfPerpendicular { point, to }
+                | PointDef::Reflect { point, over: to } => {
                     refs.push(point);
                     push_line_ref(&mut refs, to);
                 }
-                PointDef::Circumcenter { a, b, c } => {
+                PointDef::Rotate { point, center, .. } => {
+                    refs.push(point);
+                    refs.push(center);
+                }
+                PointDef::Circumcenter { a, b, c }
+                | PointDef::Centroid { a, b, c }
+                | PointDef::Incenter { a, b, c }
+                | PointDef::Orthocenter { a, b, c } => {
                     refs.push(a);
                     refs.push(b);
                     refs.push(c);
@@ -910,13 +985,17 @@ impl SceneNode {
                     refs.push(center);
                     refs.push(through);
                 }
-                CircleDef::Circumcircle { a, b, c } => {
+                CircleDef::Diameter { a, b } => {
+                    refs.push(a);
+                    refs.push(b);
+                }
+                CircleDef::Circumcircle { a, b, c } | CircleDef::Incircle { a, b, c } => {
                     refs.push(a);
                     refs.push(b);
                     refs.push(c);
                 }
             },
-            NodeKind::Arc { center, .. } => {
+            NodeKind::Arc { center, .. } | NodeKind::Ellipse { center, .. } => {
                 refs.push(center);
             }
             NodeKind::AngleMark { a, vertex, b, .. } => {
@@ -974,11 +1053,27 @@ impl SceneNode {
             NodeKind::Polygon3d { vertices, .. } => {
                 refs.extend(vertices.iter());
             }
-            NodeKind::Solid3d { solid, .. } => {
-                if let Solid3dDef::Polyhedron { vertices, .. } = solid {
-                    refs.extend(vertices.iter());
+            NodeKind::Solid3d { solid, .. } => match solid {
+                Solid3dDef::Polyhedron { vertices, .. } => refs.extend(vertices.iter()),
+                Solid3dDef::Prism { base, .. } => {
+                    for ep in base {
+                        if let VecEndpoint3d::Node(id) = ep {
+                            refs.push(id);
+                        }
+                    }
                 }
-            }
+                Solid3dDef::Pyramid { base, apex } => {
+                    for ep in base {
+                        if let VecEndpoint3d::Node(id) = ep {
+                            refs.push(id);
+                        }
+                    }
+                    if let VecEndpoint3d::Node(id) = apex {
+                        refs.push(id);
+                    }
+                }
+                _ => {}
+            },
             NodeKind::Surface3d { .. }
             | NodeKind::Revolve3d { .. }
             | NodeKind::Curve3d { .. }

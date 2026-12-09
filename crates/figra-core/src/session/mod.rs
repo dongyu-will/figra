@@ -12,9 +12,10 @@ use crate::display::{
     DisplayItem, DisplayList, FillPaint, HitIndex, HitKind, HitResult, PathCommand, StrokePaint,
 };
 use crate::geometry::{
-    CircleGeom, InfiniteLine, angle_arc_screen, circle_circle_intersections, circumcircle,
-    clip_line_to_rect, clip_ray_to_rect, foot_of_perpendicular, line_circle_intersections,
-    line_line_intersection, midpoint, right_angle_square_screen,
+    CircleGeom, InfiniteLine, angle_arc_screen, centroid, circle_circle_intersections,
+    circumcircle, clip_line_to_rect, clip_ray_to_rect, foot_of_perpendicular, incircle,
+    line_circle_intersections, line_line_intersection, midpoint, orthocenter, reflect_point,
+    right_angle_square_screen, rotate_point,
 };
 use crate::label::{LabelMeasurer, LabelRequest};
 use crate::placement::{LabelPriority, ObstacleField, PendingLabel};
@@ -67,6 +68,12 @@ pub enum EvaluatedNode {
         radius: f64,
         start_angle: f64,
         end_angle: f64,
+    },
+    Ellipse {
+        center: WorldPoint,
+        rx: f64,
+        ry: f64,
+        rotation: f64,
     },
     Function {
         expr: CompiledExpr,
@@ -360,6 +367,19 @@ impl SceneSession {
                         minimize_1d(&dist2, a, b, 1e-10)
                     }
                     Some(EvaluatedNode::Circle(c)) => (pt.y - c.center.y).atan2(pt.x - c.center.x),
+                    Some(EvaluatedNode::Ellipse {
+                        center,
+                        rx,
+                        ry,
+                        rotation,
+                    }) => {
+                        let dx = pt.x - center.x;
+                        let dy = pt.y - center.y;
+                        let (s, c) = rotation.sin_cos();
+                        let lx = dx * c + dy * s;
+                        let ly = -dx * s + dy * c;
+                        (ly / ry.max(1e-9)).atan2(lx / rx.max(1e-9))
+                    }
                     Some(EvaluatedNode::Polar { domain, .. }) => {
                         let (lo, hi) = if domain[0] <= domain[1] {
                             (domain[0], domain[1])

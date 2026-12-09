@@ -1,4 +1,4 @@
-use super::attrs::split_body_and_attrs;
+use super::attrs::{DropsAttr, split_body_and_attrs};
 use super::make_node;
 use super::stmt_2d::{split_fn_signature, split_on_domain};
 use super::tokens::{
@@ -30,19 +30,84 @@ pub(super) fn parse_vec3_expr(s: &str, line: usize) -> Result<[ExprOrNum; 3], Ds
     ])
 }
 
-pub(super) fn parse_vec3_list(s: &str, line: usize) -> Result<Vec<[ExprOrNum; 3]>, DslError> {
+pub(super) fn parse_vec3_endpoint_list(
+    s: &str,
+    line: usize,
+) -> Result<Vec<VecEndpoint3d>, DslError> {
     let t = s.trim();
     let inner = t
         .strip_prefix('[')
         .and_then(|x| x.strip_suffix(']'))
-        .ok_or_else(|| DslError::new(line, 1, format!("expected `[ (x,y,z), ... ]`, got `{t}`")))?;
+        .ok_or_else(|| {
+            DslError::new(
+                line,
+                1,
+                format!("expected `[P1, P2, ...]` or `[(x,y,z), ...]`, got `{t}`"),
+            )
+        })?;
     let mut out = Vec::new();
     for item in split_top_level(inner, ',') {
         if !item.is_empty() {
-            out.push(parse_vec3_expr(item, line)?);
+            out.push(parse_vec3_endpoint(item, line)?);
         }
     }
     Ok(out)
+}
+
+pub(super) fn parse_node_id_list(s: &str, line: usize) -> Result<Vec<NodeId>, DslError> {
+    let t = s.trim();
+    let inner = t
+        .strip_prefix('[')
+        .and_then(|x| x.strip_suffix(']'))
+        .ok_or_else(|| DslError::new(line, 1, format!("expected `[A, B, C, ...]`, got `{t}`")))?;
+    let out: Vec<NodeId> = split_top_level(inner, ',')
+        .into_iter()
+        .map(str::trim)
+        .filter(|x| !x.is_empty())
+        .map(|x| NodeId(x.to_owned()))
+        .collect();
+    if out.is_empty() {
+        return Err(DslError::new(line, 1, "vertex list must not be empty"));
+    }
+    Ok(out)
+}
+
+pub(super) fn parse_face_index_lists(s: &str, line: usize) -> Result<Vec<Vec<usize>>, DslError> {
+    let t = s.trim();
+    let inner = t
+        .strip_prefix('[')
+        .and_then(|x| x.strip_suffix(']'))
+        .ok_or_else(|| {
+            DslError::new(
+                line,
+                1,
+                format!("expected `[[0,1,2], ...]` for `faces`, got `{t}`"),
+            )
+        })?;
+    let mut faces = Vec::new();
+    for item in split_top_level(inner, ',') {
+        let item = item.trim();
+        if item.is_empty() {
+            continue;
+        }
+        let face_inner = item
+            .strip_prefix('[')
+            .and_then(|x| x.strip_suffix(']'))
+            .ok_or_else(|| DslError::new(line, 1, format!("expected `[i, j, k]`, got `{item}`")))?;
+        let mut indices = Vec::new();
+        for idx_s in split_top_level(face_inner, ',') {
+            let idx_t = idx_s.trim();
+            if idx_t.is_empty() {
+                continue;
+            }
+            let idx = idx_t.parse::<usize>().map_err(|_| {
+                DslError::new(line, 1, format!("invalid face vertex index `{idx_t}`"))
+            })?;
+            indices.push(idx);
+        }
+        faces.push(indices);
+    }
+    Ok(faces)
 }
 
 pub(super) fn parse_point3d_stmt(rest: &str, line: usize) -> Result<SceneNode, DslError> {
@@ -220,18 +285,30 @@ pub(super) fn parse_solid3d_stmt(rest: &str, line: usize) -> Result<SceneNode, D
         let ext_s = parse_named_arg(&args, "extrude")
             .ok_or_else(|| DslError::new(line, 1, "prism requires `extrude=(dx,dy,dz)`"))?;
         Solid3dDef::Prism {
-            base: parse_vec3_list(base_s, line)?,
+            base: parse_vec3_endpoint_list(base_s, line)?,
             extrude: parse_vec3_expr(ext_s, line)?,
         }
     } else if let Some(inner) = strip_call(rhs, "pyramid") {
         let args = split_top_level(inner, ',');
         let base_s = parse_named_arg(&args, "base")
             .ok_or_else(|| DslError::new(line, 1, "pyramid requires `base=[...]`"))?;
-        let apex_s = parse_named_arg(&args, "apex")
-            .ok_or_else(|| DslError::new(line, 1, "pyramid requires `apex=(x,y,z)`"))?;
+        let apex_s = parse_named_arg(&args, "apex").ok_or_else(|| {
+            DslError::new(line, 1, "pyramid requires `apex=(x,y,z)` or point3d ID")
+        })?;
         Solid3dDef::Pyramid {
-            base: parse_vec3_list(base_s, line)?,
-            apex: parse_vec3_expr(apex_s, line)?,
+            base: parse_vec3_endpoint_list(base_s, line)?,
+            apex: parse_vec3_endpoint(apex_s, line)?,
+        }
+    } else if let Some(inner) = strip_call(rhs, "polyhedron") {
+        let args = split_top_level(inner, ',');
+        let verts_s = parse_named_arg(&args, "verts")
+            .or_else(|| parse_named_arg(&args, "vertices"))
+            .ok_or_else(|| DslError::new(line, 1, "polyhedron requires `verts=[P0, P1, ...]`"))?;
+        let faces_s = parse_named_arg(&args, "faces")
+            .ok_or_else(|| DslError::new(line, 1, "polyhedron requires `faces=[[0,1,2], ...]`"))?;
+        Solid3dDef::Polyhedron {
+            vertices: parse_node_id_list(verts_s, line)?,
+            faces: parse_face_index_lists(faces_s, line)?,
         }
     } else if let Some(inner) = strip_call(rhs, "cylinder") {
         let args = split_top_level(inner, ',');
@@ -578,7 +655,17 @@ pub(super) fn parse_projection3d_stmt(rest: &str, line: usize) -> Result<SceneNo
     };
     let plane = attrs.plane.or(plane_from_kw).unwrap_or(Plane3d::Xy);
     let coord = attrs.coord.clone().unwrap_or(ExprOrNum::Num(0.0));
-    let drop_lines = attrs.drops.unwrap_or(4);
+    let drop_lines = match attrs.drops {
+        None => 4,
+        Some(DropsAttr::Count(n)) => n,
+        Some(DropsAttr::Axes { .. }) => {
+            return Err(DslError::new(
+                line,
+                1,
+                "projection3d `drops=` expects a non-negative integer count",
+            ));
+        }
+    };
     let fill = if attrs.fill_opacity == Some(0.0) {
         None
     } else {

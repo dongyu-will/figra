@@ -56,7 +56,20 @@ pub(super) const ATTR_KEYS: &[&str] = &[
     "show_jumps",
     "dot_radius",
     "angle",
+    "marks",
+    "count",
+    "radius",
+    "size",
+    "ticks",
+    "parallel",
+    "rot",
 ];
+
+#[derive(Debug, Clone, Copy)]
+pub(super) enum DropsAttr {
+    Count(usize),
+    Axes { x: bool, y: bool },
+}
 
 #[derive(Default)]
 pub(super) struct ParsedAttrs {
@@ -100,12 +113,18 @@ pub(super) struct ParsedAttrs {
     pub(super) at: Option<ExprOrNum>,
     pub(super) plane: Option<Plane3d>,
     pub(super) coord: Option<ExprOrNum>,
-    pub(super) drops: Option<usize>,
+    pub(super) drops: Option<DropsAttr>,
     pub(super) drop_dash: Option<DashPattern>,
     pub(super) drop_color: Option<ColorSpec>,
     pub(super) show_jumps: Option<bool>,
     pub(super) dot_radius: Option<f64>,
     pub(super) angle: Option<[ExprOrNum; 2]>,
+    pub(super) marks: Option<u8>,
+    pub(super) radius: Option<f64>,
+    pub(super) size: Option<f64>,
+    pub(super) ticks: Option<u8>,
+    pub(super) parallel: Option<u8>,
+    pub(super) rot: Option<ExprOrNum>,
 }
 
 impl ParsedAttrs {
@@ -249,7 +268,19 @@ pub(super) fn parse_attrs(segs: &[&str], line: usize) -> Result<ParsedAttrs, Dsl
             }
             "normalize" => out.normalize = Some(parse_bool(val, line, "normalize")?),
             "scale" => out.scale = Some(parse_f64(val, line, "scale")?),
-            "arrow" => out.arrow = Some(parse_f64(val, line, "arrow")?),
+            "arrow" => {
+                out.arrow = match val.trim() {
+                    "true" => Some(7.5),
+                    "false" => None,
+                    _ => {
+                        let v = parse_f64(val, line, "arrow")?;
+                        if v <= 0.0 {
+                            return Err(DslError::new(line, 1, "arrow size must be > 0"));
+                        }
+                        Some(v)
+                    }
+                };
+            }
             "side" => {
                 out.side = Some(match val {
                     "left" => BraceSide::Left,
@@ -312,10 +343,25 @@ pub(super) fn parse_attrs(segs: &[&str], line: usize) -> Result<ParsedAttrs, Dsl
             }
             "coord" => out.coord = Some(parse_expr_or_num(val)),
             "drops" => {
-                out.drops = Some(
-                    val.parse::<usize>()
-                        .map_err(|_| DslError::new(line, 1, format!("invalid drops `{val}`")))?,
-                );
+                out.drops = Some(if let Ok(n) = val.parse::<usize>() {
+                    DropsAttr::Count(n)
+                } else {
+                    match val.trim() {
+                        "x" => DropsAttr::Axes { x: true, y: false },
+                        "y" => DropsAttr::Axes { x: false, y: true },
+                        "xy" | "yx" | "both" => DropsAttr::Axes { x: true, y: true },
+                        "none" => DropsAttr::Axes { x: false, y: false },
+                        _ => {
+                            return Err(DslError::new(
+                                line,
+                                1,
+                                format!(
+                                    "invalid drops `{val}` (expected x, y, xy, none, or integer)"
+                                ),
+                            ));
+                        }
+                    }
+                });
             }
             "drop_dash" => out.drop_dash = Some(parse_dash(val, line)?),
             "drop_color" => out.drop_color = Some(parse_color(val, line)?),
@@ -331,6 +377,56 @@ pub(super) fn parse_attrs(segs: &[&str], line: usize) -> Result<ParsedAttrs, Dsl
                 })?;
                 out.angle = Some([parse_expr_or_num(a), parse_expr_or_num(b)]);
             }
+            "marks" | "count" => {
+                let m = val.parse::<u8>().map_err(|_| {
+                    DslError::new(line, 1, format!("invalid {key} `{val}` (expected 1..=3)"))
+                })?;
+                if !(1..=3).contains(&m) {
+                    return Err(DslError::new(
+                        line,
+                        1,
+                        format!("{key} `{m}` out of range (expected 1..=3)"),
+                    ));
+                }
+                out.marks = Some(m);
+            }
+            "radius" => {
+                let r = parse_f64(val, line, "radius")?;
+                if r <= 0.0 {
+                    return Err(DslError::new(line, 1, "radius must be > 0"));
+                }
+                out.radius = Some(r);
+            }
+            "size" => {
+                let sz = parse_f64(val, line, "size")?;
+                if sz <= 0.0 {
+                    return Err(DslError::new(line, 1, "size must be > 0"));
+                }
+                out.size = Some(sz);
+            }
+            "ticks" => {
+                let t = val.parse::<u8>().map_err(|_| {
+                    DslError::new(line, 1, format!("invalid ticks `{val}` (expected 0..=3)"))
+                })?;
+                if t > 3 {
+                    return Err(DslError::new(line, 1, "ticks must be in 0..=3"));
+                }
+                out.ticks = Some(t);
+            }
+            "parallel" => {
+                let p = val.parse::<u8>().map_err(|_| {
+                    DslError::new(
+                        line,
+                        1,
+                        format!("invalid parallel `{val}` (expected 0..=2)"),
+                    )
+                })?;
+                if p > 2 {
+                    return Err(DslError::new(line, 1, "parallel must be in 0..=2"));
+                }
+                out.parallel = Some(p);
+            }
+            "rot" => out.rot = Some(parse_expr_or_num(val)),
             _ => {
                 return Err(DslError::new(line, 1, format!("unknown attribute `{key}`"))
                     .with_code("E_UNKNOWN_OPTION")

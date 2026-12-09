@@ -135,6 +135,7 @@ pub(crate) fn audit_render(
             node.kind,
             NodeKind::Circle { .. }
                 | NodeKind::Arc { .. }
+                | NodeKind::Ellipse { .. }
                 | NodeKind::PolarPlot { .. }
                 | NodeKind::PolarArea { .. }
                 | NodeKind::AngleMark {
@@ -154,6 +155,7 @@ pub(crate) fn audit_render(
                 | NodeKind::PiecewisePlot { .. }
                 | NodeKind::AreaBetween { .. }
                 | NodeKind::PolarArea { .. }
+                | NodeKind::Ellipse { .. }
                 | NodeKind::InequalityRegion { .. }
                 | NodeKind::Surface3d { .. }
                 | NodeKind::Revolve3d { .. }
