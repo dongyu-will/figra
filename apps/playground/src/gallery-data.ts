@@ -26,6 +26,7 @@ import calculus26Raw from '../../../fixtures/benchmark/calculus_26.jsonl?raw';
 import mathSuite16Raw from '../../../fixtures/benchmark/math_suite_16.jsonl?raw';
 
 import type { FigraRuntime, ParamDef, QualityStatus, SceneJson } from 'figra';
+import { BENCHMARK_TITLES_ZH, type LocalizedText } from './i18n';
 
 export type GalleryGroupKey =
   | 'calculus26'
@@ -37,10 +38,9 @@ export type GalleryGroupKey =
 
 interface CardMeta {
   id: string;
-  source?: string;
-  title: string;
-  subtitle: string;
-  stem?: string;
+  title: string | LocalizedText;
+  subtitle?: string | LocalizedText;
+  stem?: string | LocalizedText;
   interactive?: boolean;
   dsl?: string;
   qualityStatus?: QualityStatus;
@@ -49,8 +49,7 @@ interface CardMeta {
 
 export interface DslPreset {
   id: string;
-  name: string;
-  description: string;
+  name: string | LocalizedText;
   source: string;
 }
 
@@ -63,15 +62,6 @@ export interface GalleryDataset {
   golden: CardMeta[];
   presets: DslPreset[];
 }
-
-export const GALLERY_GROUP_LABELS: Record<GalleryGroupKey, string> = {
-  calculus26: '微积分基准压测（26 题）',
-  mathSuite16: '通用数学全套（16 题）',
-  calculus: '微积分精选场景（5 题）',
-  subjects: '学科拓展（2D/3D · 6 张）',
-  interactive: '互动图解实验室（5 张）',
-  golden: '基础基准图（6 张）',
-};
 
 export function extractParams(scene: SceneJson): ParamDef[] {
   const out: ParamDef[] = [];
@@ -86,42 +76,47 @@ export function extractParams(scene: SceneJson): ParamDef[] {
 const CALCULUS_FIGURES: CardMeta[] = [
   {
     id: 'c01',
-    source: 'Calculus · Double Integral',
-    title: '二重积分 · 直角坐标换序',
-    subtitle: '区域 D + 水平穿线箭头 + 显式 π/6, π/2 刻度',
-    stem: '考察二重积分 $\\int_{\\frac{\\pi}{6}}^{\\frac{\\pi}{2}}\\mathrm{d}x\\int_{\\sin x}^{1}f(x,y)\\,\\mathrm{d}y$ 对应的积分区域 $D$ 与水平穿线换序示意。',
+    title: { en: 'Double Integral · Order Swap', zh: '二重积分 · 直角坐标换序' },
+    stem: {
+      en: 'Domain $D$ and horizontal sweep for $\\int_{\\frac{\\pi}{6}}^{\\frac{\\pi}{2}}\\mathrm{d}x\\int_{\\sin x}^{1}f(x,y)\\,\\mathrm{d}y$.',
+      zh: '考察二重积分 $\\int_{\\frac{\\pi}{6}}^{\\frac{\\pi}{2}}\\mathrm{d}x\\int_{\\sin x}^{1}f(x,y)\\,\\mathrm{d}y$ 对应的积分区域 $D$ 与水平穿线换序示意。',
+    },
     scene: calc01 as SceneJson,
   },
   {
     id: 'c02',
-    source: 'Calculus · Polar Integral',
-    title: '二重积分 · 月牙形极直互换',
-    subtitle: 'PolarArea(r=2 与 r=2cosθ) + 极径穿线箭头 + 极角弧',
-    stem: '绘制极坐标区域 $\\frac{\\pi}{2} \\ge \\theta \\ge 0,\\ 2\\cos\\theta \\le r \\le 2$（月牙形域）的极径穿线与极角示意。',
+    title: { en: 'Double Integral · Polar Lune', zh: '二重积分 · 月牙形极直互换' },
+    stem: {
+      en: 'Polar domain $\\frac{\\pi}{2} \\ge \\theta \\ge 0,\\ 2\\cos\\theta \\le r \\le 2$ with radial sweep arrow and angle arc.',
+      zh: '绘制极坐标区域 $\\frac{\\pi}{2} \\ge \\theta \\ge 0,\\ 2\\cos\\theta \\le r \\le 2$（月牙形域）的极径穿线与极角示意。',
+    },
     scene: calc02 as SceneJson,
   },
   {
     id: 'c03',
-    source: 'Calculus · Two Disks Intersection',
-    title: '二重积分 · 双圆交集写极坐标',
-    subtitle: '圆圆自动求交 A(1,1) + π/4 分区角 + 两片 PolarArea',
-    stem: '考察区域 $D=\\{(x,y)\\mid x^{2}+y^{2}\\le 2x,\\ x^{2}+y^{2}\\le 2y\\}$ 在射线 $\\theta=\\frac{\\pi}{4}$ 两侧的分片极坐标边界。',
+    title: { en: 'Double Integral · Two Disks Lens', zh: '二重积分 · 双圆交集写极坐标' },
+    stem: {
+      en: 'Intersection $D=\\{(x,y)\\mid x^{2}+y^{2}\\le 2x,\\ x^{2}+y^{2}\\le 2y\\}$ split along $\\theta=\\frac{\\pi}{4}$.',
+      zh: '考察区域 $D=\\{(x,y)\\mid x^{2}+y^{2}\\le 2x,\\ x^{2}+y^{2}\\le 2y\\}$ 在射线 $\\theta=\\frac{\\pi}{4}$ 两侧的分片极坐标边界。',
+    },
     scene: calc03 as SceneJson,
   },
   {
     id: 'c04',
-    source: 'Calculus · Composite Domain',
-    title: '二重积分 · 四分之一圆与三角形拼域',
-    subtitle: '第二象限 PolarArea + 第一象限 Polygon + 水平穿线箭头',
-    stem: '绘制积分区域 $D=\\{(x,y)\\mid 0\\le y\\le 1,\\ -\\sqrt{1-y^{2}}\\le x\\le 1-y\\}$ 的极直复合拼接与水平穿线示意。',
+    title: { en: 'Double Integral · Composite Domain', zh: '二重积分 · 四分之一圆与三角形拼域' },
+    stem: {
+      en: 'Composite domain $D=\\{(x,y)\\mid 0\\le y\\le 1,\\ -\\sqrt{1-y^{2}}\\le x\\le 1-y\\}$ with horizontal sweep.',
+      zh: '绘制积分区域 $D=\\{(x,y)\\mid 0\\le y\\le 1,\\ -\\sqrt{1-y^{2}}\\le x\\le 1-y\\}$ 的极直复合拼接与水平穿线示意。',
+    },
     scene: calc04 as SceneJson,
   },
   {
     id: 'c05',
-    source: 'Calculus · Signed Area',
-    title: '一元积分 · 阻尼正弦三段面积',
-    subtitle: '正/负/正三段分色 AreaBetween + π, 2π, 3π 符号刻度',
-    stem: '展示阻尼正弦曲线 $y = e^{-x}\\sin x\\ (0\\le x\\le 3\\pi)$ 与 $x$ 轴在 $[0,\\pi],\\ [\\pi,2\\pi],\\ [2\\pi,3\\pi]$ 上围成的正负分段面积。',
+    title: { en: 'Definite Integral · Damped Sine Area', zh: '一元积分 · 阻尼正弦三段面积' },
+    stem: {
+      en: 'Signed area between $y = e^{-x}\\sin x$ and the $x$-axis on $[0,\\pi], [\\pi,2\\pi], [2\\pi,3\\pi]$.',
+      zh: '展示阻尼正弦曲线 $y = e^{-x}\\sin x\\ (0\\le x\\le 3\\pi)$ 与 $x$ 轴在 $[0,\\pi],\\ [\\pi,2\\pi],\\ [2\\pi,3\\pi]$ 上围成的正负分段面积。',
+    },
     scene: calc05 as SceneJson,
   },
 ];
@@ -129,41 +124,36 @@ const CALCULUS_FIGURES: CardMeta[] = [
 const INTERACTIVE_FIGURES: CardMeta[] = [
   {
     id: 'i01',
-    source: '动态几何',
-    title: '可拖拽三角形 + 高线垂足 + 外接圆',
-    subtitle: '直接拖动红色顶点 A / B / C，高线垂足 H 与外接圆 O 实时 DAG 联动',
+    title: { en: 'Draggable Triangle · Altitude & Circumcircle', zh: '可拖拽三角形 + 高线垂足 + 外接圆' },
+    subtitle: { en: 'Drag vertices A, B, or C to update altitude and circumcircle', zh: '拖动顶点 A / B / C，高线垂足与外接圆实时联动' },
     interactive: true,
     scene: inter01 as SceneJson,
   },
   {
     id: 'i02',
-    source: '曲线吸附拖拽',
-    title: '可拖动切点 P 与动态切线',
-    subtitle: '拖动红点 P 沿三次曲线滑动，自动重算斜率切线与到 x 轴垂足',
+    title: { en: 'Draggable Tangent Point', zh: '可拖动切点 P 与动态切线' },
+    subtitle: { en: 'Drag point P along the curve to update tangent and foot', zh: '拖动 P 沿曲线滑动，自动重算切线与垂足' },
     interactive: true,
     scene: inter02 as SceneJson,
   },
   {
     id: 'i03',
-    source: '高数 · ε-δ 极限定义',
-    title: '函数极限 ε-δ 误差带与可去间断点',
-    subtitle: '拖动 ε 滑块实时收缩水平带宽与去心 δ 邻域（含空心洞与孤立点）',
+    title: { en: 'ε-δ Limit Bands & Removable Discontinuity', zh: '函数极限 ε-δ 误差带与可去间断点' },
+    subtitle: { en: 'Slide ε to shrink the horizontal band and δ neighborhood', zh: '拖动 ε 滑块收缩水平带宽与去心 δ 邻域' },
     interactive: true,
     scene: inter03 as SceneJson,
   },
   {
     id: 'i04',
-    source: '高数 · 隐函数 Marching Squares',
-    title: '笛卡尔叶形线 x³ + y³ = 3axy 与斜渐近线',
-    subtitle: '纯 Rust Marching Squares 实时追踪隐式曲线与渐近线联动',
+    title: { en: 'Folium of Descartes x³ + y³ = 3axy', zh: '笛卡尔叶形线 x³ + y³ = 3axy 与斜渐近线' },
+    subtitle: { en: 'Adjust parameter a to update the implicit curve and asymptote', zh: '拖动参数 a 实时更新隐函数曲线与渐近线' },
     interactive: true,
     scene: inter04 as SceneJson,
   },
   {
     id: 'i05',
-    source: '概率 · 参数滑块联动',
-    title: '正态分布均值 μ 与标准差 σ 联动',
-    subtitle: '调节 μ / σ 滑块实时联动曲线、1σ 置信阴影与符号刻度',
+    title: { en: 'Normal Distribution (μ, σ)', zh: '正态分布均值 μ 与标准差 σ 联动' },
+    subtitle: { en: 'Adjust μ and σ sliders to update the curve and 1σ band', zh: '调节 μ / σ 滑块实时更新密度曲线与 1σ 区间' },
     interactive: true,
     scene: fig06 as SceneJson,
   },
@@ -172,38 +162,38 @@ const INTERACTIVE_FIGURES: CardMeta[] = [
 const GOLDEN_FIGURES: CardMeta[] = [
   {
     id: '01',
-    title: '图 1 · 函数单调性、极值点与切线',
-    subtitle: '极大/极小值点定位 + 垂足虚线 + 切点切线',
+    title: { en: 'Monotonicity, Extrema & Tangent', zh: '函数单调性、极值点与切线' },
+    subtitle: { en: 'Extrema · Drop lines · Tangent line', zh: '极值定位 · 垂足虚线 · 切线' },
     scene: fig01 as SceneJson,
   },
   {
     id: '02',
-    title: '图 2 · 定积分夹逼阴影面积',
-    subtitle: '双曲线自动求交 + 封闭区域阴影 + 公式标注',
+    title: { en: 'Area Between Two Curves', zh: '定积分夹逼阴影面积' },
+    subtitle: { en: 'Curve intersection · Shaded region', zh: '曲线求交 · 封闭区域阴影' },
     scene: fig02 as SceneJson,
   },
   {
     id: '03',
-    title: '图 3 · 含渐近线函数自适应断笔',
-    subtitle: 'x = 1 奇点自动分段，不跨渐近线连斜线',
+    title: { en: 'Asymptote-Safe Curve Split', zh: '含渐近线函数自适应断笔' },
+    subtitle: { en: 'Clean break at x = 1 pole without spurious chords', zh: 'x = 1 奇点自动分段不连斜线' },
     scene: fig03 as SceneJson,
   },
   {
     id: '04',
-    title: '图 4 · 极坐标心形线',
-    subtitle: 'aspect_lock 1:1 等比锁定 + 极径与极角弧标',
+    title: { en: 'Polar Cardioid', zh: '极坐标心形线' },
+    subtitle: { en: '1:1 aspect lock · Radius & angle arc', zh: '1:1 等比锁定 · 极径与极角弧' },
     scene: fig04 as SceneJson,
   },
   {
     id: '05',
-    title: '图 5 · 平面几何综合（无坐标轴）',
-    subtitle: '三角形高线垂足 + 直角方框 + 外接圆 + 角度弧',
+    title: { en: 'Euclidean Geometry', zh: '平面几何综合' },
+    subtitle: { en: 'Altitude foot · Right angle · Circumcircle', zh: '高线垂足 · 直角记号 · 外接圆' },
     scene: fig05 as SceneJson,
   },
   {
     id: '06',
-    title: '图 6 · 正态分布与置信区间',
-    subtitle: 'Param 参数联动 + 1σ 阴影 + μ±σ 符号刻度',
+    title: { en: 'Normal Distribution & 1σ Interval', zh: '正态分布与置信区间' },
+    subtitle: { en: 'Parameter sliders · 1σ fill · Symbolic ticks', zh: '参数联动 · 1σ 阴影 · 符号刻度' },
     scene: fig06 as SceneJson,
   },
 ];
@@ -211,46 +201,40 @@ const GOLDEN_FIGURES: CardMeta[] = [
 const SUBJECT_FIGURES: CardMeta[] = [
   {
     id: 's01',
-    source: '2D · 不等式可行域 + Hatching',
-    title: '线性规划可行域 + 斜线阴影 + 大括号维度',
-    subtitle: 'AST 线性检测 + 半平面精确裁剪 + 45° 教材斜线纹理 + 贝塞尔大括号',
+    title: { en: 'Linear Programming Region & Braces', zh: '线性规划可行域 + 斜线填充 + 大括号' },
+    subtitle: { en: 'Half-plane clip · 45° hatch fill · Brace dimension', zh: '半平面裁剪 · 45° 斜线阴影 · 大括号标注' },
     scene: subj01 as SceneJson,
   },
   {
     id: 's02',
-    source: '2D · 分段函数',
-    title: '分段函数与跳跃 / 可去间断点',
-    subtitle: 'PiecewisePlot 多段定义 + 自动空心/实心间断点标记',
+    title: { en: 'Piecewise Function & Discontinuities', zh: '分段函数与跳跃 / 可去间断点' },
+    subtitle: { en: 'Multi-branch plot · Hollow & solid endpoints', zh: '多段定义 · 自动空心/实心端点标记' },
     scene: subj02 as SceneJson,
   },
   {
     id: 's03',
-    source: '2D · 数轴区间',
-    title: '一维数轴模式与无穷区间解集',
-    subtitle: 'AxesMode::NumberLine + (-∞, -1.5) 射线箭头 + 开闭端点',
+    title: { en: 'Number Line & Unbounded Intervals', zh: '一维数轴与无穷区间解集' },
+    subtitle: { en: 'Number line · Ray arrows · Open/closed bounds', zh: '数轴模式 · 射线箭头 · 开闭端点' },
     scene: subj03 as SceneJson,
   },
   {
     id: 's04',
-    source: '2D · 微分方程斜率场',
-    title: '一阶 ODE 斜率场 y′ = y − x 与通解滑块',
-    subtitle: '像素等比斜率短线 + 参数 C 滑块实时联动积分曲线',
+    title: { en: 'First-Order ODE Slope Field y′ = y − x', zh: '一阶 ODE 斜率场 y′ = y − x' },
+    subtitle: { en: 'Direction field · Solution slider C', zh: '斜率方向场 · 参数 C 通解曲线滑块' },
     interactive: true,
     scene: subj04 as SceneJson,
   },
   {
     id: 's05',
-    source: '3D · 立体几何截面',
-    title: '正方体与截面三角形 MNP（可鼠标拖拽旋转）',
-    subtitle: '透视投影 + 自动面遮挡虚实线切分 + 截面穿插遮挡判定',
+    title: { en: 'Cube & Cross-Section Triangle MNP', zh: '正方体与截面三角形 MNP' },
+    subtitle: { en: 'Perspective projection · Hidden dashed edges', zh: '透视投影 · 被遮挡棱自动虚线化' },
     interactive: true,
     scene: subj05 as SceneJson,
   },
   {
     id: 's06',
-    source: '3D · 组合体与高线',
-    title: '正四棱锥 + 圆柱 + 圆锥（可鼠标拖拽旋转）',
-    subtitle: '正交投影 + 旋转体轮廓生成线 + 背面底圆弧自动转虚线',
+    title: { en: 'Square Pyramid, Cylinder & Cone', zh: '正四棱锥 + 圆柱 + 圆锥' },
+    subtitle: { en: 'Orthographic projection · Hidden back arcs', zh: '正交投影 · 轮廓线与背面底弧虚线化' },
     interactive: true,
     scene: subj06 as SceneJson,
   },
@@ -258,7 +242,6 @@ const SUBJECT_FIGURES: CardMeta[] = [
 
 interface JsonlBenchmarkRow {
   id: string;
-  source?: string;
   subject?: string;
   dsl: string;
 }
@@ -273,18 +256,11 @@ function buildJsonlCards(runtime: FigraRuntime, raw: string): CardMeta[] {
     if (!audited.compile.ok || !audited.compile.scene) continue;
     const scene = audited.compile.scene;
     const isInteractive = Boolean(scene.camera3d || extractParams(scene).length > 0);
-    const firstLine = row.dsl
-      .split('\n')
-      .filter(
-        (l) => !l.trim().startsWith('#') && !l.trim().startsWith('size') && !l.trim().startsWith('axes'),
-      )
-      .slice(0, 2)
-      .join(' · ');
+    const enTitle = row.subject ?? row.id;
+    const zhTitle = BENCHMARK_TITLES_ZH[row.id];
     out.push({
       id: row.id,
-      source: row.source ? `${row.source} · ${row.id}` : row.id,
-      title: row.subject ?? row.id,
-      subtitle: firstLine,
+      title: zhTitle ? { en: enTitle, zh: zhTitle } : enTitle,
       interactive: isInteractive,
       dsl: row.dsl,
       qualityStatus: audited.quality?.status,
@@ -300,7 +276,6 @@ export function buildGalleryDataset(runtime: FigraRuntime): GalleryDataset {
   const presets: DslPreset[] = mathSuite16.map((card) => ({
     id: card.id,
     name: card.title,
-    description: card.subtitle,
     source: card.dsl ?? '',
   }));
 

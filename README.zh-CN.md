@@ -2,9 +2,35 @@
 
 > **AI 原生声明式数学配图语言与纯 Rust / WASM 引擎——「AI 时代的数学版 Mermaid」。**
 
-[English README](./README.md) · [AI 出图规范](./docs/AI_DSL_SPEC.md) · [生态集成指南](./docs/INTEGRATIONS.md) · [LLM 评测基准](./benchmarks/README.md) · [LLM 速查 (`llms.txt`)](./llms.txt) · [产品路线图](./PRODUCT.md)
+[**在线 Playground**](https://dongyu-will.github.io/figra/) · [English README](./README.md) · [AI 出图规范](./docs/AI_DSL_SPEC.md) · [生态集成指南](./docs/INTEGRATIONS.md) · [LLM 评测基准](./benchmarks/README.md) · [LLM 速查 (`llms.txt`)](./llms.txt) · [产品路线图](./PRODUCT.md)
 
 Figra 能把紧凑、人类与大模型都易读易写的数学 DSL（```` ```figra ````）实时渲染为网页端可交互的 2D / 3D 数学图形——原生集成 KaTeX 公式标注、自动视口推导，并内置**确定性出图质检门禁**以驱动大模型自愈重试闭环。
+
+<table>
+  <tr>
+    <td align="center" width="33%">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/damped-sine-dark.svg" />
+        <img src="./docs/assets/damped-sine-light.svg" alt="阻尼正弦正负面积" />
+      </picture>
+      <br /><sub><b>2D 微积分</b> · 分段积分面积与自动视口</sub>
+    </td>
+    <td align="center" width="33%">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/paraboloid-proj-dark.svg" />
+        <img src="./docs/assets/paraboloid-proj-light.svg" alt="3D 抛物面与坐标面投影" />
+      </picture>
+      <br /><sub><b>3D 曲面与投影</b> · 自动取景相机</sub>
+    </td>
+    <td align="center" width="33%">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/polar-lune-dark.svg" />
+        <img src="./docs/assets/polar-lune-light.svg" alt="极坐标月牙形积分域" />
+      </picture>
+      <br /><sub><b>极坐标区域</b> · 极径穿线与极角弧</sub>
+    </td>
+  </tr>
+</table>
 
 ## 核心特性
 
@@ -38,6 +64,8 @@ surface3d par: z = x^2 + y^2 on x=-1.2..1.2, y=-1.2..1.2, grid=12x12, color=prim
 projection3d Dxy of par onto xy, coord=0, drops=4, color=secondary_curve, fill=shaded_fill, fill_opacity=0.24, label="D_{xy}"
 ```
 
+*顶部展示图即直接由上述两段 DSL（以及 [`02_polar_lune.json`](./fixtures/calculus/02_polar_lune.json)）通过 `figra-cli render --strict` 生成。*
+
 ## 仓库结构
 
 | Crate / 目录 | 职责说明 |
@@ -60,7 +88,7 @@ projection3d Dxy of par onto xy, coord=0, drops=4, color=secondary_curve, fill=s
 - **npm 包（`figra`）**：
   - `figra` — `<figra-diagram>` 自定义元素（原生支持 `dsl`、`theme="light|dark|auto"`、`transparent`、`labels="all|axes|none"`、`responsive`、`lightbox`、`scroll-guard`、`exportSvg()`、`exportPng()`）、`FigraView`、`displayListToSvg` 与 `FigraWasm` / `configureFigraRuntime`。
   - `figra/markdown` — `markdownItFigra`、`remarkFigra`、`renderFigraBlockHtml`、`detectStreamingFigraFence`、`hydrateFigraMarkdown`。
-  - `figra/wasm/figra.wasm` — 单一完整 Rust/WASM 运行时（gzip 约 `360 KB`）。
+  - `figra/wasm/figra.wasm` — 单一完整 Rust/WASM 运行时（gzip 约 `360 KB`），通过 `import.meta.url` 自动定位，在 Vite / Astro / VitePress / Webpack 与 CDN 中零拷贝开箱即用。
 - **AI Agent 与笔记生态**：
   - 纯 Rust `figra-mcp` Server、官方 Agent Skill（[`skills/figra/SKILL.md`](./skills/figra/SKILL.md)）与可复现 LLM 评测基准（[`benchmarks/`](./benchmarks/README.md)）；
   - 离线 `integrations/obsidian-figra` 插件与 VitePress / Astro / Web 集成指南（[`docs/INTEGRATIONS.md`](./docs/INTEGRATIONS.md)）。

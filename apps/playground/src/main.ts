@@ -13,9 +13,17 @@ import { renderDslStudio, type DslStudioHandle } from './dsl-studio';
 import {
   buildGalleryDataset,
   extractParams,
-  GALLERY_GROUP_LABELS,
   type GalleryGroupKey,
 } from './gallery-data';
+import {
+  detectInitialLocale,
+  getMessages,
+  MOON_ICON_SVG,
+  resolveText,
+  saveLocale,
+  SUN_ICON_SVG,
+  type Locale,
+} from './i18n';
 import { decodePlaygroundHash } from './share';
 
 type TopTab = 'gallery' | 'dsl';
@@ -25,6 +33,7 @@ async function bootstrap(): Promise<void> {
 
   const statusEl = document.getElementById('status-banner')!;
   const galleryEl = document.getElementById('gallery')!;
+  const langBtn = document.getElementById('lang-toggle') as HTMLButtonElement;
   const themeBtn = document.getElementById('theme-toggle') as HTMLButtonElement;
   const widthGroup = document.getElementById('width-controls')!;
   const tabGroup = document.getElementById('tab-controls')!;
@@ -39,14 +48,38 @@ async function bootstrap(): Promise<void> {
       : 'dsl';
   let currentGroup: GalleryGroupKey = 'calculus26';
   let currentTheme: ThemeMode = shared?.theme ?? 'light';
+  let currentLocale: Locale = detectInitialLocale();
   let currentWidth: number | null = null;
   let activeElements: FigraDiagramElement[] = [];
   let activeDslStudio: DslStudioHandle | null = null;
 
+  saveLocale(currentLocale);
   if (currentTheme === 'dark') {
     document.body.classList.add('dark');
-    themeBtn.textContent = '切换浅色主题';
   }
+
+  const syncHeaderChrome = (): void => {
+    const msg = getMessages(currentLocale);
+    document.title = msg.docTitle;
+    tabGroup.setAttribute('aria-label', msg.tabAria);
+    widthGroup.setAttribute('aria-label', msg.widthAria);
+    const dslTabBtn = tabGroup.querySelector('button[data-tab="dsl"]');
+    const galleryTabBtn = tabGroup.querySelector('button[data-tab="gallery"]');
+    if (dslTabBtn) dslTabBtn.textContent = msg.tabPlayground;
+    if (galleryTabBtn) galleryTabBtn.textContent = msg.tabGallery;
+    const autoWidthBtn = widthGroup.querySelector('button[data-width="auto"]');
+    if (autoWidthBtn) autoWidthBtn.textContent = msg.widthAuto;
+
+    langBtn.textContent = msg.langToggleLabel;
+    langBtn.setAttribute('aria-label', msg.langToggleAria);
+    langBtn.title = msg.langToggleAria;
+
+    themeBtn.innerHTML = currentTheme === 'dark' ? SUN_ICON_SVG : MOON_ICON_SVG;
+    const themeLabel = currentTheme === 'dark' ? msg.themeToLight : msg.themeToDark;
+    themeBtn.setAttribute('aria-label', themeLabel);
+    themeBtn.title = themeLabel;
+  };
+  syncHeaderChrome();
 
   const syncTabButtons = (): void => {
     tabGroup.querySelectorAll('button[data-tab]').forEach((b) => {
@@ -57,10 +90,14 @@ async function bootstrap(): Promise<void> {
 
   let runtime: Awaited<ReturnType<typeof getSharedFigraRuntime>>;
   try {
-    runtime = await getSharedFigraRuntime('/figra.wasm');
+    runtime = await getSharedFigraRuntime();
+    statusEl.hidden = true;
+    statusEl.textContent = '';
   } catch (err) {
+    const msg = getMessages(currentLocale);
+    statusEl.hidden = false;
     statusEl.classList.add('error');
-    statusEl.textContent = `初始化失败：${err instanceof Error ? err.message : String(err)}`;
+    statusEl.textContent = msg.initFailed(err instanceof Error ? err.message : String(err));
     console.error(err);
     return;
   }
@@ -115,7 +152,7 @@ async function bootstrap(): Promise<void> {
     const resetBtn = document.createElement('button');
     resetBtn.type = 'button';
     resetBtn.className = 'card-btn';
-    resetBtn.textContent = '复位视图';
+    resetBtn.textContent = getMessages(currentLocale).reset;
     resetBtn.addEventListener('click', () => {
       diagramEl.resetViewport();
     });
@@ -124,6 +161,7 @@ async function bootstrap(): Promise<void> {
   }
 
   function renderGallery(): void {
+    const msg = getMessages(currentLocale);
     activeDslStudio = null;
     if (currentTab === 'dsl') {
       activeElements = [];
@@ -135,6 +173,7 @@ async function bootstrap(): Promise<void> {
         selectedPresetId,
         currentDslSource,
         theme: currentTheme,
+        locale: currentLocale,
         width: currentWidth,
         activeElements,
         buildInteractiveBar,
@@ -154,13 +193,13 @@ async function bootstrap(): Promise<void> {
     toolbar.className = 'gallery-toolbar';
     const groupBar = document.createElement('div');
     groupBar.className = 'btn-group';
-    groupBar.setAttribute('aria-label', '基准分组切换');
+    groupBar.setAttribute('aria-label', msg.galleryGroupAria);
 
-    (Object.keys(GALLERY_GROUP_LABELS) as GalleryGroupKey[]).forEach((key) => {
+    (Object.keys(msg.groups) as GalleryGroupKey[]).forEach((key) => {
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.dataset.group = key;
-      btn.textContent = GALLERY_GROUP_LABELS[key];
+      btn.textContent = msg.groups[key];
       if (key === currentGroup) btn.classList.add('active');
       btn.addEventListener('click', () => {
         if (currentGroup === key) return;
@@ -177,7 +216,6 @@ async function bootstrap(): Promise<void> {
     galleryEl.appendChild(gridEl);
 
     const list = dataset[currentGroup];
-    let renderedCount = 0;
 
     for (const fig of list) {
       const card = document.createElement('article');
@@ -193,27 +231,23 @@ async function bootstrap(): Promise<void> {
 
       const h2 = document.createElement('h2');
       h2.className = 'card-title';
-      h2.textContent = fig.title;
+      h2.textContent = resolveText(fig.title, currentLocale);
       titleRow.appendChild(h2);
-
-      if (fig.source) {
-        const pill = document.createElement('span');
-        pill.className = 'source-pill';
-        pill.textContent = fig.source;
-        titleRow.appendChild(pill);
-      }
 
       if (fig.qualityStatus) {
         const qPill = document.createElement('span');
         qPill.className = `quality-pill ${fig.qualityStatus}`;
-        qPill.textContent = fig.qualityStatus.toUpperCase();
+        qPill.textContent = msg.qualityStatus[fig.qualityStatus];
         titleRow.appendChild(qPill);
       }
 
-      const sub = document.createElement('p');
-      sub.className = 'card-sub';
-      sub.textContent = fig.subtitle;
-      titleWrap.append(titleRow, sub);
+      titleWrap.appendChild(titleRow);
+      if (fig.subtitle) {
+        const sub = document.createElement('p');
+        sub.className = 'card-sub';
+        sub.textContent = resolveText(fig.subtitle, currentLocale);
+        titleWrap.appendChild(sub);
+      }
 
       const cardActions = document.createElement('div');
       cardActions.className = 'dsl-actions';
@@ -222,7 +256,7 @@ async function bootstrap(): Promise<void> {
         const openPlaygroundBtn = document.createElement('button');
         openPlaygroundBtn.type = 'button';
         openPlaygroundBtn.className = 'card-btn';
-        openPlaygroundBtn.textContent = '在 Playground 打开';
+        openPlaygroundBtn.textContent = msg.edit;
         openPlaygroundBtn.addEventListener('click', () => {
           selectedPresetId = fig.id;
           currentDslSource = fig.dsl!;
@@ -245,7 +279,7 @@ async function bootstrap(): Promise<void> {
       if (fig.stem) {
         const stemEl = document.createElement('div');
         stemEl.className = 'question-stem';
-        renderMathText(stemEl, fig.stem);
+        renderMathText(stemEl, resolveText(fig.stem, currentLocale));
         card.appendChild(stemEl);
       }
 
@@ -262,9 +296,7 @@ async function bootstrap(): Promise<void> {
       let pendingScene: SceneJson = fig.scene;
       let renderedBarScene: SceneJson | null = null;
       let barSlot: HTMLDivElement | null = null;
-      const defaultHint = fig.scene.camera3d
-        ? '3D 视角：拖拽旋转 · 滚轮缩放 · 双击复位'
-        : '拖拽红点 · 拖空白平移 · 滚轮缩放 · 双击复位';
+      const defaultHint = fig.scene.camera3d ? msg.hint3d : msg.hint2d;
 
       if (fig.interactive) {
         barSlot = document.createElement('div');
@@ -286,16 +318,9 @@ async function bootstrap(): Promise<void> {
         errEl.textContent = '';
         if (barSlot && pendingScene !== renderedBarScene) {
           barSlot.innerHTML = '';
-          const hint = pendingScene.camera3d
-            ? '3D 视角：拖拽旋转 · 滚轮缩放 · 双击复位'
-            : '拖拽红点 · 拖空白平移 · 滚轮缩放 · 双击复位';
+          const hint = pendingScene.camera3d ? msg.hint3d : msg.hint2d;
           barSlot.appendChild(buildInteractiveBar(diagramEl, pendingScene, hint));
           renderedBarScene = pendingScene;
-        }
-        renderedCount += 1;
-        if (renderedCount >= list.length) {
-          statusEl.classList.remove('error');
-          statusEl.textContent = `已就绪：${GALLERY_GROUP_LABELS[currentGroup]}（共 ${list.length} 张已通过 <figra-diagram> 实时渲染）。`;
         }
       });
 
@@ -344,10 +369,17 @@ async function bootstrap(): Promise<void> {
     renderGallery();
   });
 
+  langBtn.addEventListener('click', () => {
+    currentLocale = currentLocale === 'zh' ? 'en' : 'zh';
+    saveLocale(currentLocale);
+    syncHeaderChrome();
+    renderGallery();
+  });
+
   themeBtn.addEventListener('click', () => {
     currentTheme = currentTheme === 'light' ? 'dark' : 'light';
     document.body.classList.toggle('dark', currentTheme === 'dark');
-    themeBtn.textContent = currentTheme === 'dark' ? '切换浅色主题' : '切换深色主题';
+    syncHeaderChrome();
     for (const el of activeElements) {
       el.theme = currentTheme;
     }

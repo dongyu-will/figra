@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 import ts from 'typescript';
@@ -29,6 +30,7 @@ test('SSR safety: importing and calling SDK entrypoints in Node without DOM does
   assert.doesNotThrow(() => stop());
 
   const prev = getDefaultWasmUrl();
+  assert.match(prev, /\/wasm\/figra\.wasm$/);
   configureFigraRuntime({ wasmUrl: '/a.wasm' });
   assert.equal(getDefaultWasmUrl(), '/a.wasm');
   configureFigraRuntime({ wasmSource: new Uint8Array([0, 97, 115, 109]) });
@@ -284,4 +286,19 @@ test('renderFigraBlockHtml and FigraDiagramElement support transparent and label
   assert.match(html, /\blabels="none"/);
   assert.ok(FigraDiagramElement.observedAttributes.includes('transparent'));
   assert.ok(FigraDiagramElement.observedAttributes.includes('labels'));
+});
+
+test('Built dist bundles reference wasm/figra.wasm without base64 inlining', () => {
+  const distDir = path.resolve('dist');
+  const jsFiles = fs.readdirSync(distDir).filter((f) => f.endsWith('.js'));
+  assert.ok(jsFiles.length > 0);
+  let sawBundledUrl = false;
+  for (const file of jsFiles) {
+    const content = fs.readFileSync(path.join(distDir, file), 'utf8');
+    assert.equal(content.includes('data:application/wasm'), false, `${file} must not inline base64 WASM`);
+    if (content.includes('wasm/figra.wasm')) {
+      sawBundledUrl = true;
+    }
+  }
+  assert.equal(sawBundledUrl, true, 'dist/*.js should reference ../wasm/figra.wasm');
 });

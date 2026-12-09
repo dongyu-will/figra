@@ -3,6 +3,30 @@
   "version": "0.1.0",
   "license": "MIT OR Apache-2.0",
   "description": "AI-native declarative math diagram language and pure Rust/WASM engine",
+  "homepage": "https://github.com/dongyu-will/figra#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/dongyu-will/figra.git",
+    "directory": "packages/figra"
+  },
+  "bugs": {
+    "url": "https://github.com/dongyu-will/figra/issues"
+  },
+  "keywords": [
+    "math",
+    "diagram",
+    "mermaid",
+    "dsl",
+    "calculus",
+    "geometry",
+    "3d",
+    "wasm",
+    "rust",
+    "katex",
+    "svg",
+    "markdown",
+    "llm"
+  ],
   "type": "module",
   "engines": {
     "node": "^20.19.0 || >=22.12.0"
@@ -10,7 +34,10 @@
   "sideEffects": false,
   "files": [
     "dist",
-    "wasm"
+    "wasm",
+    "README.md",
+    "LICENSE-MIT",
+    "LICENSE-APACHE"
   ],
   "main": "./dist/index.js",
   "module": "./dist/index.js",

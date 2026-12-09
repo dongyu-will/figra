@@ -4,30 +4,30 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="color-scheme" content="light dark" />
-    <title>Figra — Interactive Math Diagram Playground &amp; Gallery</title>
+    <title>Figra — Math Diagram Playground</title>
   </head>
   <body>
     <header class="topbar">
       <div class="brand">
         <h1>Figra</h1>
-        <span class="badge">&lt;figra-diagram&gt; · Rust WASM + Canvas 2D + KaTeX</span>
       </div>
       <div class="controls">
         <div class="btn-group" id="tab-controls" aria-label="视图切换">
           <button type="button" data-tab="dsl" class="active">Playground</button>
-          <button type="button" data-tab="gallery">基准画廊</button>
+          <button type="button" data-tab="gallery">画廊</button>
         </div>
         <div class="btn-group" id="width-controls" aria-label="画布宽度预设">
-          <button type="button" data-width="360">手机 360px</button>
-          <button type="button" data-width="500">平板 500px</button>
-          <button type="button" data-width="auto" class="active">默认桌面</button>
+          <button type="button" data-width="360">360px</button>
+          <button type="button" data-width="500">500px</button>
+          <button type="button" data-width="auto" class="active">自适应</button>
         </div>
-        <button type="button" id="theme-toggle" class="theme-btn">切换深色主题</button>
+        <button type="button" id="lang-toggle" class="icon-btn lang-btn">EN</button>
+        <button type="button" id="theme-toggle" class="icon-btn" aria-label="Switch to dark mode"></button>
       </div>
     </header>
 
     <main class="container">
-      <div id="status-banner" class="status-banner">正在加载 &lt;figra-diagram&gt; WASM 内核与 KaTeX...</div>
+      <div id="status-banner" class="status-banner">Loading...</div>
       <section id="gallery" class="gallery"></section>
     </main>
 

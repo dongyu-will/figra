@@ -2,9 +2,35 @@
 
 > **AI-native declarative math diagram language & pure Rust/WASM engine — *"Mermaid for Math"*.**
 
-[中文文档](./README.zh-CN.md) · [AI DSL Spec](./docs/AI_DSL_SPEC.md) · [Integrations](./docs/INTEGRATIONS.md) · [Benchmarks](./benchmarks/README.md) · [LLM Quick Ref (`llms.txt`)](./llms.txt) · [Roadmap](./PRODUCT.md)
+[**Live Playground**](https://dongyu-will.github.io/figra/) · [中文文档](./README.zh-CN.md) · [AI DSL Spec](./docs/AI_DSL_SPEC.md) · [Integrations](./docs/INTEGRATIONS.md) · [Benchmarks](./benchmarks/README.md) · [LLM Quick Ref (`llms.txt`)](./llms.txt) · [Roadmap](./PRODUCT.md)
 
 Figra turns compact, human- and LLM-readable math DSL blocks (```` ```figra ````) into interactive 2D/3D mathematical diagrams in the browser—complete with KaTeX labels, automatic viewport inference, and a **deterministic quality audit gate** that enables LLM self-correction loops.
+
+<table>
+  <tr>
+    <td align="center" width="33%">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/damped-sine-dark.svg" />
+        <img src="./docs/assets/damped-sine-light.svg" alt="Damped sine integral area" />
+      </picture>
+      <br /><sub><b>2D Calculus</b> · Signed areas &amp; auto range</sub>
+    </td>
+    <td align="center" width="33%">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/paraboloid-proj-dark.svg" />
+        <img src="./docs/assets/paraboloid-proj-light.svg" alt="3D paraboloid and xy projection" />
+      </picture>
+      <br /><sub><b>3D Surface &amp; Projection</b> · Auto camera</sub>
+    </td>
+    <td align="center" width="33%">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/polar-lune-dark.svg" />
+        <img src="./docs/assets/polar-lune-light.svg" alt="Polar lune double integral" />
+      </picture>
+      <br /><sub><b>Polar Regions</b> · Swept rays &amp; angle arc</sub>
+    </td>
+  </tr>
+</table>
 
 ## Why Figra?
 
@@ -47,6 +73,8 @@ surface3d par: z = x^2 + y^2 on x=-1.2..1.2, y=-1.2..1.2, grid=12x12, color=prim
 projection3d Dxy of par onto xy, coord=0, drops=4, color=secondary_curve, fill=shaded_fill, fill_opacity=0.24, label="D_{xy}"
 ```
 
+*The showcase SVGs at the top are rendered directly from these blocks (and [`02_polar_lune.json`](./fixtures/calculus/02_polar_lune.json)) via `figra-cli render --strict`.*
+
 ## Workspace Architecture
 
 | Crate / Dir | Responsibility |
@@ -69,7 +97,7 @@ projection3d Dxy of par onto xy, coord=0, drops=4, color=secondary_curve, fill=s
 - **npm Package (`figra`)**:
   - `figra` — `<figra-diagram>` Custom Element (`dsl`, `theme="light|dark|auto"`, `transparent`, `labels="all|axes|none"`, `responsive`, `lightbox`, `scroll-guard`, `exportSvg()`, `exportPng()`), `FigraView`, `displayListToSvg`, and `FigraWasm` / `configureFigraRuntime`.
   - `figra/markdown` — `markdownItFigra`, `remarkFigra`, `renderFigraBlockHtml`, `detectStreamingFigraFence`, `hydrateFigraMarkdown`.
-  - `figra/wasm/figra.wasm` — Single self-contained Rust/WASM runtime (`~360 KB` gzipped).
+  - `figra/wasm/figra.wasm` — Single self-contained Rust/WASM runtime (`~360 KB` gzipped), auto-located via `import.meta.url` with zero manual copying in Vite, Astro, VitePress, Webpack, or CDNs.
 - **AI Agent & Notes Ecosystem**:
   - Pure Rust `figra-mcp` stdio server, official Agent Skill (`skills/figra/SKILL.md`), and public LLM Math-Diagram Benchmark (`benchmarks/`).
   - Offline `integrations/obsidian-figra` plugin and VitePress / Astro / Web integration guides (`docs/INTEGRATIONS.md`).

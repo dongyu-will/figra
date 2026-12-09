@@ -13,7 +13,7 @@ import type {
   ThemeMode,
   ThemePreference,
 } from './types.js';
-import { FigraWasm, type FigraWasmSource } from './wasm.js';
+import { FigraWasm, resolveBundledWasmUrl, type FigraWasmSource } from './wasm.js';
 
 function normalizeLabelVisibility(raw: string | null | undefined): LabelVisibility {
   const val = raw?.trim().toLowerCase();
@@ -29,7 +29,7 @@ export interface FigraRuntime {
 
 const runtimeCache = new Map<string, Promise<FigraRuntime>>();
 let sharedMeasurer: KatexMeasurer | null = null;
-let defaultWasmUrl = '/figra.wasm';
+let defaultWasmUrl = resolveBundledWasmUrl();
 let defaultWasmSource: FigraWasmSource | null = null;
 let defaultSourceVersion = 0;
 

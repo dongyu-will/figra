@@ -28,17 +28,16 @@ Register `<figra-diagram>` once on the client (and import KaTeX CSS):
 // .vitepress/theme/index.ts
 import DefaultTheme from 'vitepress/theme';
 import 'katex/dist/katex.min.css';
-import { configureFigraRuntime, registerFigraElement } from 'figra';
+import { registerFigraElement } from 'figra';
 
 if (typeof window !== 'undefined') {
-  configureFigraRuntime({ wasmUrl: '/figra.wasm' });
   registerFigraElement();
 }
 
 export default DefaultTheme;
 ```
 
-Copy `node_modules/figra/wasm/figra.wasm` into `docs/public/figra.wasm`.
+VitePress automatically bundles `figra.wasm` from the `figra` package via `import.meta.url` (use `configureFigraRuntime({ wasmUrl: '/custom/figra.wasm' })` only if you self-host it at a custom path).
 
 ## 2. Astro (`remarkFigra` + Client or Headless SVG)
 
@@ -60,11 +59,12 @@ In your base layout `<script>`:
 
 ```ts
 import 'katex/dist/katex.min.css';
-import { configureFigraRuntime, registerFigraElement } from 'figra';
+import { registerFigraElement } from 'figra';
 
-configureFigraRuntime({ wasmUrl: '/figra.wasm' });
 registerFigraElement();
 ```
+
+Astro bundles `figra.wasm` automatically from `node_modules/figra/wasm/figra.wasm` (pass `configureFigraRuntime({ wasmUrl })` only to override the URL).
 
 ### Option B: Zero-JS Build-Time Static SVG
 
@@ -80,9 +80,8 @@ cargo run -p figra-cli -- render diagram.figra -o public/diagrams/area.svg --the
 
 ```ts
 import 'katex/dist/katex.min.css';
-import { configureFigraRuntime, registerFigraElement } from 'figra';
+import { registerFigraElement } from 'figra';
 
-configureFigraRuntime({ wasmUrl: '/figra.wasm' });
 registerFigraElement();
 ```
 

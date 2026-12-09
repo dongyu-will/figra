@@ -136,6 +136,17 @@ export class FigraSession {
 
 export type FigraWasmSource = string | URL | ArrayBuffer | ArrayBufferView | WebAssembly.Module;
 
+export function resolveBundledWasmUrl(): string {
+  try {
+    const candidate: string = '__FIGRA_BUNDLED_WASM_URL__';
+    if (!candidate.includes('FIGRA_BUNDLED_WASM')) {
+      return candidate;
+    }
+  } catch {
+  }
+  return '/figra.wasm';
+}
+
 export class FigraWasm {
   readonly _exports: FigraWasmExports;
 
@@ -143,7 +154,7 @@ export class FigraWasm {
     this._exports = exports;
   }
 
-  static async load(source: FigraWasmSource = '/figra.wasm'): Promise<FigraWasm> {
+  static async load(source: FigraWasmSource = resolveBundledWasmUrl()): Promise<FigraWasm> {
     let instance: WebAssembly.Instance;
     if (source instanceof WebAssembly.Module) {
       instance = await WebAssembly.instantiate(source, {});

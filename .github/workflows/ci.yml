@@ -1,0 +1,43 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install JS dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Run full verification gate
+        run: ./scripts/check.sh
+
+      - name: Run benchmark audits
+        run: |
+          cargo run -p figra-cli -- eval fixtures/benchmark/calculus_26.jsonl --strict
+          cargo run -p figra-cli -- eval fixtures/benchmark/math_suite_16.jsonl --strict
+
+      - name: Verify npm tarball contents
+        working-directory: packages/figra
+        run: npm pack --dry-run

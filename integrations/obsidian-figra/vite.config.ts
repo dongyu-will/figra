@@ -32,6 +32,23 @@ export default {
   },
   plugins: [
     {
+      name: 'strip-bundled-wasm-url-for-obsidian',
+      enforce: 'pre',
+      transform(code: string, id: string) {
+        if (!id.replace(/\\/g, '/').includes('/packages/figra/dist/')) {
+          return null;
+        }
+        const pattern = /new URL\((['"])\.\.\/wasm\/figra\.wasm\1,\s*import\.meta\.url\)\.href/g;
+        if (!pattern.test(code)) {
+          return null;
+        }
+        return {
+          code: code.replace(pattern, '"/figra.wasm"'),
+          map: null,
+        };
+      },
+    },
+    {
       name: 'copy-figra-wasm-and-manifest',
       closeBundle() {
         const outDir = path.resolve(__dirname, 'dist');
