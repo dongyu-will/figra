@@ -513,15 +513,109 @@ pub fn solid_silhouette_segments(kind: &SolidKind3d, cam: &Camera3DTransform) ->
     }
 }
 
+const AABB_PRUNE_EPS: f64 = 1e-2;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ScreenAabb {
+    pub min_x: f64,
+    pub min_y: f64,
+    pub max_x: f64,
+    pub max_y: f64,
+}
+
+struct SegmentScreenBox {
+    sa: ScreenPoint,
+    min_x: f64,
+    max_x: f64,
+    min_y: f64,
+    max_y: f64,
+    inv_dir: Option<(f64, f64)>,
+}
+
+impl SegmentScreenBox {
+    fn new(sa: ScreenPoint, sb: ScreenPoint) -> Option<Self> {
+        let dsx = sb.x - sa.x;
+        let dsy = sb.y - sa.y;
+        if !sa.x.is_finite()
+            || !sa.y.is_finite()
+            || !sb.x.is_finite()
+            || !sb.y.is_finite()
+            || dsx.hypot(dsy) < 0.5
+        {
+            return None;
+        }
+        Some(Self {
+            sa,
+            min_x: sa.x.min(sb.x),
+            max_x: sa.x.max(sb.x),
+            min_y: sa.y.min(sb.y),
+            max_y: sa.y.max(sb.y),
+            inv_dir: (dsx.abs() >= 1e-9 && dsy.abs() >= 1e-9).then(|| (1.0 / dsx, 1.0 / dsy)),
+        })
+    }
+}
+
+impl ScreenAabb {
+    pub fn from_tri(pts: [ScreenPoint; 3]) -> Self {
+        Self {
+            min_x: pts[0].x.min(pts[1].x).min(pts[2].x),
+            min_y: pts[0].y.min(pts[1].y).min(pts[2].y),
+            max_x: pts[0].x.max(pts[1].x).max(pts[2].x),
+            max_y: pts[0].y.max(pts[1].y).max(pts[2].y),
+        }
+    }
+
+    fn intersects_segment(&self, seg: &SegmentScreenBox, eps: f64) -> bool {
+        if seg.max_x < self.min_x - eps
+            || seg.min_x > self.max_x + eps
+            || seg.max_y < self.min_y - eps
+            || seg.min_y > self.max_y + eps
+        {
+            return false;
+        }
+        if let Some((inv_dx, inv_dy)) = seg.inv_dir {
+            let tx0 = (self.min_x - eps - seg.sa.x) * inv_dx;
+            let tx1 = (self.max_x + eps - seg.sa.x) * inv_dx;
+            let ty0 = (self.min_y - eps - seg.sa.y) * inv_dy;
+            let ty1 = (self.max_y + eps - seg.sa.y) * inv_dy;
+            let t_enter = tx0.min(tx1).max(ty0.min(ty1)).max(0.0);
+            let t_exit = tx0.max(tx1).min(ty0.max(ty1)).min(1.0);
+            return t_enter <= t_exit;
+        }
+        true
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct OccluderTri3d {
-    pub p3: [Vec3; 3],
-    pub s2: [ScreenPoint; 3],
-    pub depth: [f64; 3],
-    pub normal: Vec3,
+    p3: [Vec3; 3],
+    s2: [ScreenPoint; 3],
+    depth: [f64; 3],
+    normal: Vec3,
+    screen_aabb: ScreenAabb,
 }
 
 impl OccluderTri3d {
+    pub fn p3(&self) -> &[Vec3; 3] {
+        &self.p3
+    }
+
+    pub fn s2(&self) -> &[ScreenPoint; 3] {
+        &self.s2
+    }
+
+    pub fn depth(&self) -> &[f64; 3] {
+        &self.depth
+    }
+
+    pub fn normal(&self) -> Vec3 {
+        self.normal
+    }
+
+    pub fn screen_aabb(&self) -> ScreenAabb {
+        self.screen_aabb
+    }
+
     pub fn from_points(p0: Vec3, p1: Vec3, p2: Vec3, cam: &Camera3DTransform) -> Option<Self> {
         let normal = p1.sub(p0).cross(p2.sub(p0)).normalize()?;
         let (s0, d0) = cam.project(p0);
@@ -530,7 +624,7 @@ impl OccluderTri3d {
         let mut pts3 = [p0, p1, p2];
 
         let area2 = (s1.x - s0.x) * (s2.y - s0.y) - (s2.x - s0.x) * (s1.y - s0.y);
-        if area2.abs() < 0.25 {
+        if !area2.is_finite() || area2.abs() < 0.25 {
             return None;
         }
         // Ensure CCW in screen coordinates (y downward)
@@ -540,11 +634,13 @@ impl OccluderTri3d {
             pts3.swap(1, 2);
         }
 
+        let s2_pts = [s0, s1, s2];
         Some(Self {
             p3: pts3,
-            s2: [s0, s1, s2],
+            s2: s2_pts,
             depth: [d0, d1, d2],
             normal,
+            screen_aabb: ScreenAabb::from_tri(s2_pts),
         })
     }
 }
@@ -587,18 +683,30 @@ pub fn split_edge_visibility(
     occluders: &[OccluderTri3d],
     cam: &Camera3DTransform,
 ) -> Vec<(f64, f64, bool)> {
+    split_edge_visibility_impl::<true>(a, b, occluders, cam)
+}
+
+fn split_edge_visibility_impl<const PRUNE_AABB: bool>(
+    a: Vec3,
+    b: Vec3,
+    occluders: &[OccluderTri3d],
+    cam: &Camera3DTransform,
+) -> Vec<(f64, f64, bool)> {
     let (sa, da) = cam.project(a);
     let (sb, db) = cam.project(b);
+    let Some(seg_box) = SegmentScreenBox::new(sa, sb) else {
+        return vec![(0.0, 1.0, true)];
+    };
     let dsx = sb.x - sa.x;
     let dsy = sb.y - sa.y;
-    if dsx.hypot(dsy) < 0.5 {
-        return vec![(0.0, 1.0, true)];
-    }
 
     let perspective = cam.is_perspective();
     let mut occluded: Vec<(f64, f64)> = Vec::new();
 
     for tri in occluders {
+        if PRUNE_AABB && !tri.screen_aabb.intersects_segment(&seg_box, AABB_PRUNE_EPS) {
+            continue;
+        }
         // Never self-occlude coplanar edges (edges lying in this triangle's plane)
         let plane_dist_a = a.sub(tri.p3[0]).dot(tri.normal).abs();
         let plane_dist_b = b.sub(tri.p3[0]).dot(tri.normal).abs();
@@ -1074,4 +1182,436 @@ where
         }
     }
     loops
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use figra_scene::{Padding, Viewport};
+
+    fn make_test_cam(projection: Projection3D) -> Camera3DTransform {
+        let vp = Viewport {
+            width: 800.0,
+            height: 600.0,
+            x_range: [-4.0, 4.0],
+            y_range: [-3.0, 3.0],
+            auto_x: false,
+            auto_y: false,
+            aspect_lock: true,
+            padding: Padding::default(),
+        };
+        let tf = ViewportTransform::from_viewport(&vp);
+        let cam = Camera3D {
+            projection,
+            yaw_deg: -55.0,
+            pitch_deg: 24.0,
+            target: [0.0, 0.0, 0.0],
+            zoom: 1.0,
+            show_axes: false,
+            axis_length: 3.0,
+            auto_fit: false,
+        };
+        Camera3DTransform::from_camera(&cam, &tf)
+    }
+
+    struct Lcg(u64);
+
+    impl Lcg {
+        fn next_u64(&mut self) -> u64 {
+            self.0 = self
+                .0
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            self.0
+        }
+
+        fn next_unit(&mut self) -> f64 {
+            ((self.next_u64() >> 11) as f64) * (1.0 / ((1_u64 << 53) as f64))
+        }
+
+        fn range(&mut self, lo: f64, hi: f64) -> f64 {
+            lo + (hi - lo) * self.next_unit()
+        }
+    }
+
+    #[test]
+    fn occluder_tri_from_points_computes_exact_aabb_and_rejects_degenerate_or_non_finite() {
+        for cam in [
+            make_test_cam(Projection3D::Orthographic),
+            make_test_cam(Projection3D::Perspective { distance: 10.0 }),
+        ] {
+            let p0 = Vec3::new(-1.0, -0.5, 0.2);
+            let p1 = Vec3::new(1.5, -0.2, -0.4);
+            let p2 = Vec3::new(0.1, 1.3, 0.8);
+
+            let (s0, _) = cam.project(p0);
+            let (s1, _) = cam.project(p1);
+            let (s2, _) = cam.project(p2);
+            let raw_area2 = (s1.x - s0.x) * (s2.y - s0.y) - (s2.x - s0.x) * (s1.y - s0.y);
+            assert!(raw_area2.abs() >= 0.25);
+
+            let expected = ScreenAabb {
+                min_x: s0.x.min(s1.x).min(s2.x),
+                min_y: s0.y.min(s1.y).min(s2.y),
+                max_x: s0.x.max(s1.x).max(s2.x),
+                max_y: s0.y.max(s1.y).max(s2.y),
+            };
+
+            let tri_a = OccluderTri3d::from_points(p0, p1, p2, &cam).expect("valid tri A");
+            let tri_b = OccluderTri3d::from_points(p0, p2, p1, &cam).expect("valid tri B");
+            assert_eq!(tri_a.screen_aabb, expected);
+            assert_eq!(tri_b.screen_aabb, expected);
+
+            for tri in [&tri_a, &tri_b] {
+                let a2 = (tri.s2[1].x - tri.s2[0].x) * (tri.s2[2].y - tri.s2[0].y)
+                    - (tri.s2[2].x - tri.s2[0].x) * (tri.s2[1].y - tri.s2[0].y);
+                assert!(a2 >= 0.25);
+            }
+
+            assert!(
+                OccluderTri3d::from_points(
+                    Vec3::new(0.0, 0.0, 0.0),
+                    Vec3::new(1.0, 2.0, -1.0),
+                    Vec3::new(2.0, 4.0, -2.0),
+                    &cam
+                )
+                .is_none()
+            );
+
+            assert!(
+                OccluderTri3d::from_points(
+                    cam.target,
+                    cam.target.add(cam.right),
+                    cam.target.add(cam.cam_dir),
+                    &cam
+                )
+                .is_none()
+            );
+
+            let tiny_u = cam.right.scale(0.4 / cam.px_per_unit);
+            let tiny_v = cam.up.scale(0.4 / cam.px_per_unit);
+            assert!(
+                OccluderTri3d::from_points(
+                    cam.target,
+                    cam.target.add(tiny_u),
+                    cam.target.add(tiny_v),
+                    &cam
+                )
+                .is_none()
+            );
+
+            for bad in [
+                Vec3::new(f64::NAN, 0.0, 0.0),
+                Vec3::new(0.0, f64::INFINITY, 0.0),
+                Vec3::new(0.0, 0.0, f64::NEG_INFINITY),
+            ] {
+                assert!(OccluderTri3d::from_points(bad, p1, p2, &cam).is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn screen_aabb_intersects_segment_handles_horizontal_vertical_diagonal_and_touching() {
+        let aabb = ScreenAabb::from_tri([
+            ScreenPoint::new(100.0, 200.0),
+            ScreenPoint::new(160.0, 210.0),
+            ScreenPoint::new(120.0, 280.0),
+        ]);
+        assert_eq!(
+            aabb,
+            ScreenAabb {
+                min_x: 100.0,
+                min_y: 200.0,
+                max_x: 160.0,
+                max_y: 280.0,
+            }
+        );
+
+        let check = |ax: f64, ay: f64, bx: f64, by: f64| -> bool {
+            let seg = SegmentScreenBox::new(ScreenPoint::new(ax, ay), ScreenPoint::new(bx, by))
+                .expect("valid test segment");
+            aabb.intersects_segment(&seg, AABB_PRUNE_EPS)
+        };
+
+        assert!(!check(80.0, 199.0, 180.0, 199.0));
+        assert!(!check(80.0, 281.0, 180.0, 281.0));
+        assert!(!check(20.0, 240.0, 99.0, 240.0));
+        assert!(!check(161.0, 240.0, 220.0, 240.0));
+
+        assert!(!check(99.0, 180.0, 99.0, 300.0));
+        assert!(!check(161.0, 180.0, 161.0, 300.0));
+        assert!(!check(130.0, 100.0, 130.0, 199.0));
+        assert!(!check(130.0, 281.0, 130.0, 350.0));
+
+        assert!(!check(80.0, 215.0, 125.0, 170.0));
+        assert!(!check(140.0, 170.0, 190.0, 220.0));
+        assert!(!check(80.0, 265.0, 125.0, 310.0));
+        assert!(!check(145.0, 305.0, 190.0, 260.0));
+        assert!(!check(50.0, 150.0, 90.0, 190.0));
+        assert!(!check(170.0, 290.0, 210.0, 330.0));
+
+        assert!(check(80.0, 240.0, 180.0, 240.0));
+        assert!(check(130.0, 180.0, 130.0, 300.0));
+        assert!(check(80.0, 180.0, 180.0, 300.0));
+        assert!(check(180.0, 300.0, 80.0, 180.0));
+        assert!(check(110.0, 220.0, 145.0, 265.0));
+        assert!(check(80.0, 220.0, 120.0, 180.0));
+        assert!(check(90.0, 199.995, 170.0, 199.995));
+
+        assert!(
+            SegmentScreenBox::new(
+                ScreenPoint::new(f64::NAN, 0.0),
+                ScreenPoint::new(10.0, 10.0)
+            )
+            .is_none()
+        );
+        assert!(
+            SegmentScreenBox::new(
+                ScreenPoint::new(10.0, 10.0),
+                ScreenPoint::new(f64::INFINITY, 10.0)
+            )
+            .is_none()
+        );
+        assert!(
+            SegmentScreenBox::new(ScreenPoint::new(10.0, 10.0), ScreenPoint::new(10.3, 10.2))
+                .is_none()
+        );
+        let horiz = SegmentScreenBox::new(ScreenPoint::new(0.0, 5.0), ScreenPoint::new(20.0, 5.0))
+            .expect("horizontal");
+        assert!(horiz.inv_dir.is_none());
+        let vert = SegmentScreenBox::new(ScreenPoint::new(5.0, 0.0), ScreenPoint::new(5.0, 20.0))
+            .expect("vertical");
+        assert!(vert.inv_dir.is_none());
+        let diag = SegmentScreenBox::new(ScreenPoint::new(0.0, 0.0), ScreenPoint::new(20.0, 15.0))
+            .expect("diagonal");
+        assert!(diag.inv_dir.is_some());
+    }
+
+    #[test]
+    fn split_edge_visibility_matches_unpruned_reference_across_meshes_and_random_segments() {
+        let mut total_segments = 0usize;
+        let mut occluded_segments = 0usize;
+        let mut multi_interval_segments = 0usize;
+        let mut horiz_count = 0usize;
+        let mut vert_count = 0usize;
+        let mut diag_count = 0usize;
+
+        for (cam_idx, projection) in [
+            Projection3D::Orthographic,
+            Projection3D::Perspective { distance: 10.0 },
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let cam = make_test_cam(projection);
+            let mut occluders = Vec::new();
+            let mut structured_segments: Vec<(Vec3, Vec3)> = Vec::new();
+
+            let box_mesh = build_box_mesh([-1.2, -0.9, -0.7], [1.2, 0.9, 0.7]);
+            for face in &box_mesh.faces {
+                push_occluder_face(&box_mesh.vertices, face, &cam, &mut occluders);
+            }
+            for &(ia, ib) in &box_mesh.edges {
+                structured_segments.push((box_mesh.vertices[ia], box_mesh.vertices[ib]));
+            }
+
+            let pyr = build_pyramid_mesh(
+                &[
+                    Vec3::new(0.8, 0.3, -0.5),
+                    Vec3::new(2.1, 0.2, -0.3),
+                    Vec3::new(2.0, 1.4, -0.2),
+                    Vec3::new(0.9, 1.3, -0.4),
+                ],
+                Vec3::new(1.5, 0.8, 1.3),
+            );
+            for face in &pyr.faces {
+                push_occluder_face(&pyr.vertices, face, &cam, &mut occluders);
+            }
+            for &(ia, ib) in &pyr.edges {
+                structured_segments.push((pyr.vertices[ia], pyr.vertices[ib]));
+            }
+
+            let prism = build_prism_mesh(
+                &[
+                    Vec3::new(-2.2, -1.4, -0.6),
+                    Vec3::new(-1.3, -1.6, -0.5),
+                    Vec3::new(-1.7, -0.6, -0.6),
+                ],
+                Vec3::new(0.1, 0.2, 1.4),
+            );
+            for face in &prism.faces {
+                push_occluder_face(&prism.vertices, face, &cam, &mut occluders);
+            }
+            for &(ia, ib) in &prism.edges {
+                structured_segments.push((prism.vertices[ia], prism.vertices[ib]));
+            }
+
+            let mut grid = Vec::new();
+            let u_steps = 3usize;
+            let v_steps = 3usize;
+            for iu in 0..=u_steps {
+                let u = -1.5 + 3.0 * (iu as f64 / u_steps as f64);
+                for iv in 0..=v_steps {
+                    let v = -1.5 + 3.0 * (iv as f64 / v_steps as f64);
+                    grid.push(Some(Vec3::new(u, v, -1.0 + 0.2 * (u * v))));
+                }
+            }
+            let surf = build_grid_surface_mesh(&grid, u_steps, v_steps, false);
+            for quad in &surf.quads {
+                for tri_idx in [[quad[0], quad[1], quad[2]], [quad[0], quad[2], quad[3]]] {
+                    if let Some(tri) = OccluderTri3d::from_points(
+                        surf.vertices[tri_idx[0]],
+                        surf.vertices[tri_idx[1]],
+                        surf.vertices[tri_idx[2]],
+                        &cam,
+                    ) {
+                        occluders.push(tri);
+                    }
+                }
+            }
+
+            let needle_base = cam.target.add(cam.cam_dir.scale(0.9));
+            let needles = [
+                (
+                    needle_base
+                        .add(cam.right.scale(-2.0))
+                        .add(cam.up.scale(0.8)),
+                    needle_base
+                        .add(cam.right.scale(2.0))
+                        .add(cam.up.scale(0.82)),
+                    needle_base
+                        .add(cam.right.scale(-1.9))
+                        .add(cam.up.scale(0.85)),
+                ),
+                (
+                    needle_base
+                        .add(cam.right.scale(0.6))
+                        .add(cam.up.scale(-1.8)),
+                    needle_base
+                        .add(cam.right.scale(0.63))
+                        .add(cam.up.scale(1.8)),
+                    needle_base
+                        .add(cam.right.scale(0.66))
+                        .add(cam.up.scale(-1.7)),
+                ),
+                (
+                    needle_base
+                        .add(cam.right.scale(-1.6))
+                        .add(cam.up.scale(-1.2)),
+                    needle_base.add(cam.right.scale(1.6)).add(cam.up.scale(1.2)),
+                    needle_base
+                        .add(cam.right.scale(-1.55))
+                        .add(cam.up.scale(-1.12)),
+                ),
+            ];
+            for (n0, n1, n2) in needles {
+                let tri = OccluderTri3d::from_points(n0, n1, n2, &cam).expect("needle tri");
+                occluders.push(tri);
+                structured_segments.push((n0, n1));
+                structured_segments.push((n1, n2));
+            }
+
+            for z in [-0.4, 0.0, 0.5] {
+                structured_segments.push((
+                    Vec3::new(0.0, 0.0, z).sub(cam.cam_dir.scale(2.2)),
+                    Vec3::new(0.2, -0.1, z).add(cam.cam_dir.scale(2.2)),
+                ));
+            }
+            for step in -4..=4 {
+                let offset = step as f64 * 0.45;
+                let depth_back = cam.cam_dir.scale(-2.0);
+                let h_center = cam.target.add(cam.up.scale(offset)).add(depth_back);
+                structured_segments.push((
+                    h_center.sub(cam.right.scale(2.8)),
+                    h_center.add(cam.right.scale(2.8)),
+                ));
+                let v_center = cam.target.add(cam.right.scale(offset)).add(depth_back);
+                structured_segments.push((
+                    v_center.sub(cam.up.scale(2.4)),
+                    v_center.add(cam.up.scale(2.4)),
+                ));
+            }
+            structured_segments.push((
+                cam.target,
+                cam.target.add(cam.right.scale(0.15 / cam.px_per_unit)),
+            ));
+
+            let mut rng = Lcg(0x5EED_CAFE_0000_0001 + cam_idx as u64);
+            let mut all_segments = structured_segments;
+            for i in 0..350 {
+                let seg = match i % 5 {
+                    0 => {
+                        let y = rng.range(-2.5, 2.5);
+                        let z = rng.range(-2.5, 2.5);
+                        let x0 = rng.range(-3.0, 1.0);
+                        let x1 = rng.range(x0 + 0.1, 3.2);
+                        let base = cam.target.add(cam.up.scale(y)).add(cam.cam_dir.scale(z));
+                        (base.add(cam.right.scale(x0)), base.add(cam.right.scale(x1)))
+                    }
+                    1 => {
+                        let x = rng.range(-2.5, 2.5);
+                        let z = rng.range(-2.5, 2.5);
+                        let y0 = rng.range(-2.5, 1.0);
+                        let y1 = rng.range(y0 + 0.1, 2.8);
+                        let base = cam.target.add(cam.right.scale(x)).add(cam.cam_dir.scale(z));
+                        (base.add(cam.up.scale(y0)), base.add(cam.up.scale(y1)))
+                    }
+                    _ => (
+                        Vec3::new(
+                            rng.range(-2.8, 2.8),
+                            rng.range(-2.8, 2.8),
+                            rng.range(-2.5, 2.5),
+                        ),
+                        Vec3::new(
+                            rng.range(-2.8, 2.8),
+                            rng.range(-2.8, 2.8),
+                            rng.range(-2.5, 2.5),
+                        ),
+                    ),
+                };
+                all_segments.push(seg);
+            }
+
+            for &(a, b) in &all_segments {
+                let (sa, _) = cam.project(a);
+                let (sb, _) = cam.project(b);
+                let dsx = sb.x - sa.x;
+                let dsy = sb.y - sa.y;
+                if dsy.abs() < 1e-9 {
+                    horiz_count += 1;
+                } else if dsx.abs() < 1e-9 {
+                    vert_count += 1;
+                } else {
+                    diag_count += 1;
+                }
+
+                let actual = split_edge_visibility(a, b, &occluders, &cam);
+                let expected = split_edge_visibility_impl::<false>(a, b, &occluders, &cam);
+                assert_eq!(actual, expected, "mismatch for segment ({a:?}, {b:?})");
+
+                total_segments += 1;
+                if actual.iter().any(|&(_, _, vis)| !vis) {
+                    occluded_segments += 1;
+                }
+                if actual.len() > 1 {
+                    multi_interval_segments += 1;
+                }
+            }
+
+            let nan_res = split_edge_visibility(
+                Vec3::new(f64::NAN, 0.0, 0.0),
+                Vec3::new(1.0, 0.0, 0.0),
+                &occluders,
+                &cam,
+            );
+            assert_eq!(nan_res, vec![(0.0, 1.0, true)]);
+        }
+
+        assert!(total_segments >= 800);
+        assert!(occluded_segments > 20);
+        assert!(multi_interval_segments > 20);
+        assert!(horiz_count > 10);
+        assert!(vert_count > 10);
+        assert!(diag_count > 100);
+    }
 }

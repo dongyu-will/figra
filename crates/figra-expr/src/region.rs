@@ -1,5 +1,6 @@
 use crate::ast::{BinaryOp, Expr, UnaryOp};
 use crate::eval::eval_with_map;
+use crate::marching::{MarchingGrid, SignRule, extract_marching_contours};
 use std::collections::HashMap;
 use std::f64::consts::{E, PI};
 
@@ -166,14 +167,6 @@ pub fn clip_polygon_half_plane(poly: &[[f64; 2]], a: f64, b: f64, c: f64) -> Vec
     out
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-enum GridEdge {
-    H(usize, usize),
-    V(usize, usize),
-}
-
-type EdgePoint = (GridEdge, [f64; 2]);
-
 /// Samples closed polygon loops for the feasible region `eval_max(x, y) <= 0`
 /// over `x_range x y_range` using padded Marching Squares so contours close cleanly
 /// along the viewport boundary.
@@ -206,177 +199,62 @@ pub fn sample_inequality_regions(
     let gw = nx + 2;
     let gh = ny + 2;
     let stride = gw + 1;
-    let mut grid = vec![1.0_f64; (gw + 1) * (gh + 1)];
+    let xs: Vec<f64> = (0..=gw)
+        .map(|i| {
+            if i == nx + 1 {
+                x1
+            } else {
+                x0 + (i as f64 - 1.0) * dx
+            }
+        })
+        .collect();
+    let ys: Vec<f64> = (0..=gh)
+        .map(|j| {
+            if j == ny + 1 {
+                y1
+            } else {
+                y0 + (j as f64 - 1.0) * dy
+            }
+        })
+        .collect();
 
-    let coord_x = |i: usize| -> f64 { x0 + (i as f64 - 1.0) * dx };
-    let coord_y = |j: usize| -> f64 { y0 + (j as f64 - 1.0) * dy };
-
+    let mut values = vec![1.0_f64; stride * (gh + 1)];
     for j in 1..=ny + 1 {
-        let y = if j == ny + 1 { y1 } else { coord_y(j) };
+        let y = ys[j];
         for i in 1..=nx + 1 {
-            let x = if i == nx + 1 { x1 } else { coord_x(i) };
+            let x = xs[i];
             let v = eval_max(x, y);
-            grid[j * stride + i] = if v.is_finite() { v } else { 1.0 };
+            values[j * stride + i] = if v.is_finite() { v } else { 1.0 };
         }
     }
 
-    let mut segments: Vec<(EdgePoint, EdgePoint)> = Vec::new();
-    let mut edge_to_segs: HashMap<GridEdge, [Option<usize>; 2]> = HashMap::new();
+    let grid = MarchingGrid {
+        xs: &xs,
+        ys: &ys,
+        values: &values,
+        sign_rule: SignRule::StrictlyPositive,
+        clamp_bounds: Some(([x0, x1], [y0, y1])),
+    };
 
-    for j in 0..gh {
-        let y_bot = coord_y(j);
-        let y_top = coord_y(j + 1);
-        for i in 0..gw {
-            let x_left = coord_x(i);
-            let x_right = coord_x(i + 1);
-
-            let v0 = grid[j * stride + i];
-            let v1 = grid[j * stride + (i + 1)];
-            let v2 = grid[(j + 1) * stride + (i + 1)];
-            let v3 = grid[(j + 1) * stride + i];
-
-            // Outside bit = 1 iff v > 0.0; inside iff v <= 0.0.
-            let mask = ((v0 > 0.0) as u8)
-                | (((v1 > 0.0) as u8) << 1)
-                | (((v2 > 0.0) as u8) << 2)
-                | (((v3 > 0.0) as u8) << 3);
-
-            if mask == 0 || mask == 15 {
-                continue;
-            }
-
-            let eval_center = || -> f64 {
-                if i == 0 || i == gw - 1 || j == 0 || j == gh - 1 {
-                    1.0
-                } else {
-                    let cx = (0.5 * (x_left + x_right)).clamp(x0, x1);
-                    let cy = (0.5 * (y_bot + y_top)).clamp(y0, y1);
-                    let vc = eval_max(cx, cy);
-                    if vc.is_finite() { vc } else { 1.0 }
-                }
-            };
-
-            let pairs: [(u8, u8); 2];
-            let count: usize = match mask {
-                1 | 14 => {
-                    pairs = [(3, 0), (0, 0)];
-                    1
-                }
-                2 | 13 => {
-                    pairs = [(0, 1), (0, 0)];
-                    1
-                }
-                3 | 12 => {
-                    pairs = [(3, 1), (0, 0)];
-                    1
-                }
-                4 | 11 => {
-                    pairs = [(1, 2), (0, 0)];
-                    1
-                }
-                6 | 9 => {
-                    pairs = [(0, 2), (0, 0)];
-                    1
-                }
-                7 | 8 => {
-                    pairs = [(3, 2), (0, 0)];
-                    1
-                }
-                5 => {
-                    if eval_center() > 0.0 {
-                        pairs = [(3, 2), (0, 1)];
-                    } else {
-                        pairs = [(3, 0), (1, 2)];
-                    }
-                    2
-                }
-                10 => {
-                    if eval_center() > 0.0 {
-                        pairs = [(3, 0), (1, 2)];
-                    } else {
-                        pairs = [(3, 2), (0, 1)];
-                    }
-                    2
-                }
-                _ => continue,
-            };
-
-            let eval_edge = |edge_idx: u8| -> (GridEdge, [f64; 2]) {
-                match edge_idx {
-                    0 => {
-                        let t = interp_zero(v0, v1);
-                        let x = (x_left + t * (x_right - x_left)).clamp(x0, x1);
-                        let y = y_bot.clamp(y0, y1);
-                        (GridEdge::H(i, j), [x, y])
-                    }
-                    1 => {
-                        let t = interp_zero(v1, v2);
-                        let x = x_right.clamp(x0, x1);
-                        let y = (y_bot + t * (y_top - y_bot)).clamp(y0, y1);
-                        (GridEdge::V(i + 1, j), [x, y])
-                    }
-                    2 => {
-                        let t = interp_zero(v3, v2);
-                        let x = (x_left + t * (x_right - x_left)).clamp(x0, x1);
-                        let y = y_top.clamp(y0, y1);
-                        (GridEdge::H(i, j + 1), [x, y])
-                    }
-                    _ => {
-                        let t = interp_zero(v0, v3);
-                        let x = x_left.clamp(x0, x1);
-                        let y = (y_bot + t * (y_top - y_bot)).clamp(y0, y1);
-                        (GridEdge::V(i, j), [x, y])
-                    }
-                }
-            };
-
-            for &(ea, eb) in &pairs[..count] {
-                let a = eval_edge(ea);
-                let b = eval_edge(eb);
-                let seg_idx = segments.len();
-                segments.push((a, b));
-                insert_edge_seg(&mut edge_to_segs, a.0, seg_idx);
-                insert_edge_seg(&mut edge_to_segs, b.0, seg_idx);
-            }
-        }
-    }
+    let chains = extract_marching_contours(
+        &grid,
+        &|cx, cy| {
+            let vc = eval_max(cx.clamp(x0, x1), cy.clamp(y0, y1));
+            !vc.is_finite() || vc > 0.0
+        },
+        None,
+    );
 
     let min_area = 1e-9 * (x1 - x0) * (y1 - y0);
-    let mut visited = vec![false; segments.len()];
     let mut polygons = Vec::new();
-
-    for start_idx in 0..segments.len() {
-        if visited[start_idx] {
-            continue;
+    for chain in chains {
+        let mut loop_pts = chain.points;
+        if let (Some(&first), Some(&last)) = (loop_pts.first(), loop_pts.last())
+            && loop_pts.len() >= 2
+            && (chain.closed || (first[0] - last[0]).hypot(first[1] - last[1]) < 1e-12)
+        {
+            loop_pts.pop();
         }
-        visited[start_idx] = true;
-        let ((start_edge, start_pt), (end_edge, end_pt)) = segments[start_idx];
-
-        let mut loop_pts = vec![start_pt, end_pt];
-        let mut cur_edge = end_edge;
-        while let Some(next_idx) = next_unvisited(&edge_to_segs, cur_edge, &visited) {
-            visited[next_idx] = true;
-            let ((ea, pa), (eb, pb)) = segments[next_idx];
-            if ea == cur_edge {
-                loop_pts.push(pb);
-                cur_edge = eb;
-            } else {
-                loop_pts.push(pa);
-                cur_edge = ea;
-            }
-            if cur_edge == start_edge {
-                break;
-            }
-        }
-
-        if loop_pts.len() >= 2 {
-            let first = loop_pts[0];
-            let last = *loop_pts.last().unwrap();
-            if (first[0] - last[0]).hypot(first[1] - last[1]) < 1e-12 {
-                loop_pts.pop();
-            }
-        }
-
         if loop_pts.len() >= 3 && polygon_area(&loop_pts).abs() > min_area {
             polygons.push(loop_pts);
         }
@@ -394,36 +272,4 @@ fn polygon_area(pts: &[[f64; 2]]) -> f64 {
         acc += p0[0] * p1[1] - p1[0] * p0[1];
     }
     0.5 * acc
-}
-
-fn interp_zero(va: f64, vb: f64) -> f64 {
-    let denom = va - vb;
-    if denom.abs() < 1e-14 {
-        0.5
-    } else {
-        (va / denom).clamp(0.0, 1.0)
-    }
-}
-
-fn insert_edge_seg(map: &mut HashMap<GridEdge, [Option<usize>; 2]>, edge: GridEdge, seg: usize) {
-    let slot = map.entry(edge).or_insert([None, None]);
-    if slot[0].is_none() {
-        slot[0] = Some(seg);
-    } else if slot[1].is_none() {
-        slot[1] = Some(seg);
-    }
-}
-
-fn next_unvisited(
-    map: &HashMap<GridEdge, [Option<usize>; 2]>,
-    edge: GridEdge,
-    visited: &[bool],
-) -> Option<usize> {
-    let slots = map.get(&edge)?;
-    for idx in slots.iter().flatten() {
-        if !visited[*idx] {
-            return Some(*idx);
-        }
-    }
-    None
 }

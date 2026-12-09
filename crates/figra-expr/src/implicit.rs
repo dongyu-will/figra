@@ -1,16 +1,40 @@
+use crate::marching::{EdgeAxis, EdgeMeta, MarchingGrid, SignRule, extract_marching_contours};
 use crate::sampler::SamplePoint;
-use std::collections::HashMap;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-enum GridEdge {
-    H(usize, usize),
-    V(usize, usize),
-}
+const MAX_NEWTON_STEPS: usize = 2;
+const MAX_CELL_STEP: f64 = 0.75;
+const MIN_CELL_STEP: f64 = 1e-11;
+const MIN_GRAD_SQ: f64 = 1e-30;
+const MIN_AXIS_DERIV: f64 = 1e-15;
 
 /// Samples an implicit curve `f(x, y) = 0` over `x_range x y_range` using Marching Squares
 /// with saddle disambiguation and exact topological edge chaining.
 pub fn sample_implicit(
     f: &dyn Fn(f64, f64) -> f64,
+    x_range: [f64; 2],
+    y_range: [f64; 2],
+    nx: usize,
+    ny: usize,
+) -> Vec<Vec<SamplePoint>> {
+    sample_implicit_inner(f, None, x_range, y_range, nx, ny)
+}
+
+/// Samples an implicit curve `f(x, y) = 0` over `x_range x y_range`, refining linear
+/// edge intersections onto the zero set via guarded Newton gradient projection.
+pub fn sample_implicit_with_grad(
+    f: &dyn Fn(f64, f64) -> f64,
+    f_grad: &dyn Fn(f64, f64) -> (f64, f64, f64),
+    x_range: [f64; 2],
+    y_range: [f64; 2],
+    nx: usize,
+    ny: usize,
+) -> Vec<Vec<SamplePoint>> {
+    sample_implicit_inner(f, Some(f_grad), x_range, y_range, nx, ny)
+}
+
+fn sample_implicit_inner(
+    f: &dyn Fn(f64, f64) -> f64,
+    f_grad: Option<&dyn Fn(f64, f64) -> (f64, f64, f64)>,
     x_range: [f64; 2],
     y_range: [f64; 2],
     nx: usize,
@@ -32,241 +56,144 @@ pub fn sample_implicit(
 
     let dx = (x1 - x0) / nx as f64;
     let dy = (y1 - y0) / ny as f64;
-    let stride = nx + 1;
-    let mut grid = Vec::with_capacity((nx + 1) * (ny + 1));
+    let xs: Vec<f64> = (0..=nx)
+        .map(|i| if i == nx { x1 } else { x0 + i as f64 * dx })
+        .collect();
+    let ys: Vec<f64> = (0..=ny)
+        .map(|j| if j == ny { y1 } else { y0 + j as f64 * dy })
+        .collect();
 
-    for j in 0..=ny {
-        let y = if j == ny { y1 } else { y0 + j as f64 * dy };
-        for i in 0..=nx {
-            let x = if i == nx { x1 } else { x0 + i as f64 * dx };
-            grid.push(f(x, y));
+    let mut values = Vec::with_capacity((nx + 1) * (ny + 1));
+    for &y in &ys {
+        for &x in &xs {
+            values.push(f(x, y));
         }
     }
 
-    let mut segments: Vec<((GridEdge, SamplePoint), (GridEdge, SamplePoint))> = Vec::new();
-    let mut edge_to_segs: HashMap<GridEdge, [Option<usize>; 2]> = HashMap::new();
+    let grid = MarchingGrid {
+        xs: &xs,
+        ys: &ys,
+        values: &values,
+        sign_rule: SignRule::NonNegativeFinite,
+        clamp_bounds: None,
+    };
 
-    for j in 0..ny {
-        let y_bot = y0 + j as f64 * dy;
-        let y_top = if j + 1 == ny {
-            y1
+    let domain = GridDomain {
+        x_range,
+        y_range,
+        dx,
+        dy,
+    };
+
+    let refine_fn;
+    let refine: Option<&dyn Fn([f64; 2], EdgeMeta) -> [f64; 2]> = match f_grad {
+        Some(grad_fn) => {
+            refine_fn =
+                |p0: [f64; 2], meta: EdgeMeta| refine_implicit_point(p0, meta, f, grad_fn, domain);
+            Some(&refine_fn)
+        }
+        None => None,
+    };
+
+    extract_marching_contours(&grid, &|cx, cy| f(cx, cy) >= 0.0, refine)
+        .into_iter()
+        .filter(|chain| chain.points.len() >= 2)
+        .map(|chain| {
+            chain
+                .points
+                .into_iter()
+                .map(|[x, y]| SamplePoint { x, y })
+                .collect()
+        })
+        .collect()
+}
+
+#[derive(Clone, Copy)]
+struct GridDomain {
+    x_range: [f64; 2],
+    y_range: [f64; 2],
+    dx: f64,
+    dy: f64,
+}
+
+fn refine_implicit_point(
+    p0: [f64; 2],
+    meta: EdgeMeta,
+    f: &dyn Fn(f64, f64) -> f64,
+    f_grad: &dyn Fn(f64, f64) -> (f64, f64, f64),
+    domain: GridDomain,
+) -> [f64; 2] {
+    let mut cur = p0;
+    let (mut cur_val, mut gx, mut gy) = f_grad(cur[0], cur[1]);
+
+    for step_idx in 0..MAX_NEWTON_STEPS {
+        if !cur_val.is_finite() || !gx.is_finite() || !gy.is_finite() || cur_val == 0.0 {
+            break;
+        }
+        let (sx, sy) = if meta.on_border {
+            match meta.axis {
+                EdgeAxis::Horizontal => {
+                    if gx.abs() <= MIN_AXIS_DERIV {
+                        break;
+                    }
+                    (-cur_val / gx, 0.0)
+                }
+                EdgeAxis::Vertical => {
+                    if gy.abs() <= MIN_AXIS_DERIV {
+                        break;
+                    }
+                    (0.0, -cur_val / gy)
+                }
+            }
         } else {
-            y0 + (j + 1) as f64 * dy
-        };
-        for i in 0..nx {
-            let x_left = x0 + i as f64 * dx;
-            let x_right = if i + 1 == nx {
-                x1
-            } else {
-                x0 + (i + 1) as f64 * dx
-            };
-
-            let v0 = grid[j * stride + i]; // BL
-            let v1 = grid[j * stride + (i + 1)]; // BR
-            let v2 = grid[(j + 1) * stride + (i + 1)]; // TR
-            let v3 = grid[(j + 1) * stride + i]; // TL
-            if !v0.is_finite() || !v1.is_finite() || !v2.is_finite() || !v3.is_finite() {
-                continue;
-            }
-
-            let mask = ((v0 >= 0.0) as u8)
-                | (((v1 >= 0.0) as u8) << 1)
-                | (((v2 >= 0.0) as u8) << 2)
-                | (((v3 >= 0.0) as u8) << 3);
-
-            if mask == 0 || mask == 15 {
-                continue;
-            }
-
-            let pairs: [(u8, u8); 2];
-            let count: usize = match mask {
-                1 | 14 => {
-                    pairs = [(3, 0), (0, 0)];
-                    1
-                }
-                2 | 13 => {
-                    pairs = [(0, 1), (0, 0)];
-                    1
-                }
-                3 | 12 => {
-                    pairs = [(3, 1), (0, 0)];
-                    1
-                }
-                4 | 11 => {
-                    pairs = [(1, 2), (0, 0)];
-                    1
-                }
-                6 | 9 => {
-                    pairs = [(0, 2), (0, 0)];
-                    1
-                }
-                7 | 8 => {
-                    pairs = [(3, 2), (0, 0)];
-                    1
-                }
-                5 => {
-                    let vc = f(0.5 * (x_left + x_right), 0.5 * (y_bot + y_top));
-                    if vc >= 0.0 {
-                        pairs = [(3, 2), (0, 1)];
-                    } else {
-                        pairs = [(3, 0), (1, 2)];
-                    }
-                    2
-                }
-                10 => {
-                    let vc = f(0.5 * (x_left + x_right), 0.5 * (y_bot + y_top));
-                    if vc >= 0.0 {
-                        pairs = [(3, 0), (1, 2)];
-                    } else {
-                        pairs = [(3, 2), (0, 1)];
-                    }
-                    2
-                }
-                _ => continue,
-            };
-
-            let eval_edge = |edge_idx: u8| -> (GridEdge, SamplePoint) {
-                match edge_idx {
-                    0 => {
-                        let t = interp_t(v0, v1);
-                        (
-                            GridEdge::H(i, j),
-                            SamplePoint {
-                                x: x_left + t * (x_right - x_left),
-                                y: y_bot,
-                            },
-                        )
-                    }
-                    1 => {
-                        let t = interp_t(v1, v2);
-                        (
-                            GridEdge::V(i + 1, j),
-                            SamplePoint {
-                                x: x_right,
-                                y: y_bot + t * (y_top - y_bot),
-                            },
-                        )
-                    }
-                    2 => {
-                        let t = interp_t(v3, v2);
-                        (
-                            GridEdge::H(i, j + 1),
-                            SamplePoint {
-                                x: x_left + t * (x_right - x_left),
-                                y: y_top,
-                            },
-                        )
-                    }
-                    _ => {
-                        let t = interp_t(v0, v3);
-                        (
-                            GridEdge::V(i, j),
-                            SamplePoint {
-                                x: x_left,
-                                y: y_bot + t * (y_top - y_bot),
-                            },
-                        )
-                    }
-                }
-            };
-
-            for &(ea, eb) in &pairs[..count] {
-                let a = eval_edge(ea);
-                let b = eval_edge(eb);
-                let seg_idx = segments.len();
-                segments.push((a, b));
-                insert_edge_seg(&mut edge_to_segs, a.0, seg_idx);
-                insert_edge_seg(&mut edge_to_segs, b.0, seg_idx);
-            }
-        }
-    }
-
-    let mut visited = vec![false; segments.len()];
-    let mut polylines = Vec::new();
-
-    for start_idx in 0..segments.len() {
-        if visited[start_idx] {
-            continue;
-        }
-        visited[start_idx] = true;
-        let ((start_edge, start_pt), (end_edge, end_pt)) = segments[start_idx];
-
-        let mut forward = vec![start_pt, end_pt];
-        let mut cur_edge = end_edge;
-        let mut closed = false;
-        while let Some(next_idx) = next_unvisited(&edge_to_segs, cur_edge, &visited) {
-            visited[next_idx] = true;
-            let ((ea, pa), (eb, pb)) = segments[next_idx];
-            if ea == cur_edge {
-                forward.push(pb);
-                cur_edge = eb;
-            } else {
-                forward.push(pa);
-                cur_edge = ea;
-            }
-            if cur_edge == start_edge {
-                closed = true;
+            let g2 = gx * gx + gy * gy;
+            if !g2.is_finite() || g2 <= MIN_GRAD_SQ {
                 break;
             }
+            (-cur_val * gx / g2, -cur_val * gy / g2)
+        };
+        if !sx.is_finite() || !sy.is_finite() {
+            break;
+        }
+        let norm_step = (sx / domain.dx).hypot(sy / domain.dy);
+        if !norm_step.is_finite() || !(MIN_CELL_STEP..=MAX_CELL_STEP).contains(&norm_step) {
+            break;
         }
 
-        if !closed {
-            let mut backward = Vec::new();
-            let mut b_edge = start_edge;
-            while let Some(prev_idx) = next_unvisited(&edge_to_segs, b_edge, &visited) {
-                visited[prev_idx] = true;
-                let ((ea, pa), (eb, pb)) = segments[prev_idx];
-                if ea == b_edge {
-                    backward.push(pb);
-                    b_edge = eb;
-                } else {
-                    backward.push(pa);
-                    b_edge = ea;
-                }
+        let cand = [cur[0] + sx, cur[1] + sy];
+        let in_edge_span = match meta.axis {
+            EdgeAxis::Horizontal => {
+                (meta.span[0]..=meta.span[1]).contains(&cand[0])
+                    && (domain.y_range[0]..=domain.y_range[1]).contains(&cand[1])
             }
-            if !backward.is_empty() {
-                backward.reverse();
-                backward.extend(forward);
-                forward = backward;
+            EdgeAxis::Vertical => {
+                (domain.x_range[0]..=domain.x_range[1]).contains(&cand[0])
+                    && (meta.span[0]..=meta.span[1]).contains(&cand[1])
             }
+        };
+        if !in_edge_span
+            || ((cand[0] - p0[0]) / domain.dx).hypot((cand[1] - p0[1]) / domain.dy) > MAX_CELL_STEP
+        {
+            break;
         }
 
-        if forward.len() >= 2 {
-            polylines.push(forward);
+        if step_idx + 1 < MAX_NEWTON_STEPS {
+            let (nv, ngx, ngy) = f_grad(cand[0], cand[1]);
+            if !nv.is_finite() || nv.abs() >= cur_val.abs() {
+                break;
+            }
+            cur = cand;
+            cur_val = nv;
+            gx = ngx;
+            gy = ngy;
+        } else {
+            let nv = f(cand[0], cand[1]);
+            if !nv.is_finite() || nv.abs() >= cur_val.abs() {
+                break;
+            }
+            cur = cand;
         }
     }
 
-    polylines
-}
-
-fn interp_t(va: f64, vb: f64) -> f64 {
-    let denom = va - vb;
-    if denom.abs() < 1e-14 {
-        0.5
-    } else {
-        (va / denom).clamp(0.0, 1.0)
-    }
-}
-
-fn insert_edge_seg(map: &mut HashMap<GridEdge, [Option<usize>; 2]>, edge: GridEdge, seg: usize) {
-    let slot = map.entry(edge).or_insert([None, None]);
-    if slot[0].is_none() {
-        slot[0] = Some(seg);
-    } else if slot[1].is_none() {
-        slot[1] = Some(seg);
-    }
-}
-
-fn next_unvisited(
-    map: &HashMap<GridEdge, [Option<usize>; 2]>,
-    edge: GridEdge,
-    visited: &[bool],
-) -> Option<usize> {
-    let slots = map.get(&edge)?;
-    for idx in slots.iter().flatten() {
-        if !visited[*idx] {
-            return Some(*idx);
-        }
-    }
-    None
+    cur
 }

@@ -6,6 +6,7 @@ pub mod dual;
 pub mod eval;
 pub mod implicit;
 pub mod lexer;
+mod marching;
 pub mod normalize;
 pub mod parser;
 pub mod region;
@@ -21,7 +22,7 @@ pub use dual::Jet2;
 pub use eval::{
     BoundExpr1, BoundExpr2, EvalEnv, eval_expr, eval_with_map, eval_with_var, eval_with_xy,
 };
-pub use implicit::sample_implicit;
+pub use implicit::{sample_implicit, sample_implicit_with_grad};
 pub use lexer::ExprError;
 pub use normalize::normalize_expr;
 pub use region::{
@@ -528,5 +529,388 @@ mod tests {
         assert!((eval_with_map(&ast, &vars) - 10.0).abs() < 1e-12);
         assert!((eval_with_var(&ast, &vars, "x", 5.0) - 14.0).abs() < 1e-12);
         assert!((eval_with_xy(&ast, &vars, 1.0, 2.0) - 4.0).abs() < 1e-12);
+    }
+
+    fn shoelace_area(pts: &[[f64; 2]]) -> f64 {
+        let n = pts.len();
+        (0..n)
+            .map(|i| {
+                let p = pts[i];
+                let q = pts[(i + 1) % n];
+                p[0] * q[1] - q[0] * p[1]
+            })
+            .sum::<f64>()
+            * 0.5
+    }
+
+    #[test]
+    fn marching_squares_degenerate_and_nonfinite_inputs() {
+        let circle = |x: f64, y: f64| x * x + y * y - 1.0;
+        let bad_ranges = [
+            ([1.0, 1.0], [-1.0, 1.0]),
+            ([2.0, -1.0], [-1.0, 1.0]),
+            ([-1.0, 1.0], [0.5, 0.5]),
+            ([-1.0, 1.0], [1.0, -1.0]),
+            ([f64::NAN, 1.0], [-1.0, 1.0]),
+            ([-1.0, f64::INFINITY], [-1.0, 1.0]),
+            ([-1.0, 1.0], [f64::NEG_INFINITY, 1.0]),
+        ];
+        for (xr, yr) in bad_ranges {
+            assert!(sample_implicit(&circle, xr, yr, 16, 16).is_empty());
+            assert!(sample_inequality_regions(&circle, xr, yr, 16, 16).is_empty());
+        }
+
+        let masked_circle = |x: f64, y: f64| {
+            if x < -0.2 {
+                f64::NAN
+            } else {
+                (x - 0.5).powi(2) + y * y - 0.25
+            }
+        };
+        let curves = sample_implicit(&masked_circle, [-1.5, 1.5], [-1.5, 1.5], 32, 32);
+        assert_eq!(curves.len(), 1);
+        assert_eq!(curves[0].first(), curves[0].last());
+        for p in &curves[0] {
+            assert!(p.x.is_finite() && p.y.is_finite());
+            assert!(p.x >= -0.2 - 1e-12);
+            assert!(((p.x - 0.5).powi(2) + p.y * p.y - 0.25).abs() < 1e-2);
+        }
+
+        let masked_disk = |x: f64, y: f64| {
+            if x < 0.0 {
+                f64::INFINITY
+            } else {
+                (x - 0.75).powi(2) + y * y - 0.25
+            }
+        };
+        let regions = sample_inequality_regions(&masked_disk, [-1.5, 1.5], [-1.5, 1.5], 32, 32);
+        assert_eq!(regions.len(), 1);
+        for p in &regions[0] {
+            assert!(p[0].is_finite() && p[1].is_finite());
+            assert!((-1.5..=1.5).contains(&p[0]) && (-1.5..=1.5).contains(&p[1]));
+        }
+        let area = shoelace_area(&regions[0]).abs();
+        assert!((area - PI * 0.25).abs() < 0.05);
+    }
+
+    #[test]
+    fn marching_squares_edge_sharing_and_closed_chain_invariants() {
+        let circ = sample_implicit(
+            &|x, y| x * x + y * y - 1.0,
+            [-1.5, 1.5],
+            [-1.5, 1.5],
+            32,
+            32,
+        );
+        assert_eq!(circ.len(), 1);
+        let pts = &circ[0];
+        assert_eq!(pts.first(), pts.last());
+        for w in pts.windows(2) {
+            let step = (w[1].x - w[0].x).hypot(w[1].y - w[0].y);
+            assert!(step > 0.0 && step < 0.2, "unexpected step {step}");
+        }
+        let raw_pts: Vec<[f64; 2]> = pts[..pts.len() - 1].iter().map(|p| [p.x, p.y]).collect();
+        assert!((shoelace_area(&raw_pts).abs() - PI).abs() < 0.05);
+
+        let line = sample_implicit(&|x, _y| x, [-1.0, 1.0], [-1.0, 1.0], 8, 8);
+        assert_eq!(line.len(), 1);
+        assert_ne!(line[0].first(), line[0].last());
+        let min_y = line[0].iter().map(|p| p.y).fold(f64::INFINITY, f64::min);
+        let max_y = line[0]
+            .iter()
+            .map(|p| p.y)
+            .fold(f64::NEG_INFINITY, f64::max);
+        assert!((min_y - (-1.0)).abs() < 1e-12);
+        assert!((max_y - 1.0).abs() < 1e-12);
+        assert!(line[0].iter().all(|p| p.x.abs() < 1e-12));
+
+        let half = sample_inequality_regions(&|x, _y| x, [-1.0, 1.0], [-1.0, 1.0], 8, 8);
+        assert_eq!(half.len(), 1);
+        let first = half[0][0];
+        let last = *half[0].last().unwrap();
+        assert!((first[0] - last[0]).hypot(first[1] - last[1]) > 1e-12);
+        assert!(half[0].iter().all(|p| p[0] <= 1e-12 && p[0] >= -1.0));
+        assert!((shoelace_area(&half[0]).abs() - 2.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn marching_squares_saddle_disambiguation_mask5_and_mask10() {
+        let mask5_q1_q3 = sample_implicit(&|x, y| x * y - 0.002, [-1.0, 1.0], [-1.0, 1.0], 9, 9);
+        assert_eq!(mask5_q1_q3.len(), 2);
+        assert!(
+            mask5_q1_q3
+                .iter()
+                .all(|b| b.iter().all(|p| p.x * p.y > 0.0))
+        );
+
+        let mask5_q2_q4 = sample_implicit(&|x, y| x * y + 0.002, [-1.0, 1.0], [-1.0, 1.0], 9, 9);
+        assert_eq!(mask5_q2_q4.len(), 2);
+        assert!(
+            mask5_q2_q4
+                .iter()
+                .all(|b| b.iter().all(|p| p.x * p.y < 0.0))
+        );
+
+        let mask10_q1_q3 = sample_implicit(&|x, y| -x * y + 0.002, [-1.0, 1.0], [-1.0, 1.0], 9, 9);
+        assert_eq!(mask10_q1_q3.len(), 2);
+        assert!(
+            mask10_q1_q3
+                .iter()
+                .all(|b| b.iter().all(|p| p.x * p.y > 0.0))
+        );
+
+        let mask10_q2_q4 = sample_implicit(&|x, y| -x * y - 0.002, [-1.0, 1.0], [-1.0, 1.0], 9, 9);
+        assert_eq!(mask10_q2_q4.len(), 2);
+        assert!(
+            mask10_q2_q4
+                .iter()
+                .all(|b| b.iter().all(|p| p.x * p.y < 0.0))
+        );
+
+        let merged_5 =
+            sample_inequality_regions(&|x, y| x * y - 0.002, [-1.0, 1.0], [-1.0, 1.0], 9, 9);
+        assert_eq!(merged_5.len(), 1);
+
+        let split_5 =
+            sample_inequality_regions(&|x, y| x * y + 0.002, [-1.0, 1.0], [-1.0, 1.0], 9, 9);
+        assert_eq!(split_5.len(), 2);
+        assert!(split_5.iter().all(|poly| {
+            let same_q2 = poly.iter().all(|p| p[0] < 0.0 && p[1] > 0.0);
+            let same_q4 = poly.iter().all(|p| p[0] > 0.0 && p[1] < 0.0);
+            same_q2 || same_q4
+        }));
+
+        let merged_10 =
+            sample_inequality_regions(&|x, y| -x * y - 0.002, [-1.0, 1.0], [-1.0, 1.0], 9, 9);
+        assert_eq!(merged_10.len(), 1);
+
+        let split_10 =
+            sample_inequality_regions(&|x, y| -x * y + 0.002, [-1.0, 1.0], [-1.0, 1.0], 9, 9);
+        assert_eq!(split_10.len(), 2);
+        assert!(split_10.iter().all(|poly| {
+            let same_q1 = poly.iter().all(|p| p[0] > 0.0 && p[1] > 0.0);
+            let same_q3 = poly.iter().all(|p| p[0] < 0.0 && p[1] < 0.0);
+            same_q1 || same_q3
+        }));
+    }
+
+    #[test]
+    fn marching_squares_padded_viewport_boundary_clipping() {
+        let tri = sample_inequality_regions(&|x, y| x + y - 0.5, [-1.0, 2.0], [-1.0, 2.0], 40, 40);
+        assert_eq!(tri.len(), 1);
+        for p in &tri[0] {
+            assert!((-1.0..=2.0).contains(&p[0]) && (-1.0..=2.0).contains(&p[1]));
+        }
+        assert!((shoelace_area(&tri[0]).abs() - 3.125).abs() < 0.02);
+
+        let full = sample_inequality_regions(
+            &|x, y| x * x + y * y - 100.0,
+            [-1.0, 2.0],
+            [-0.5, 1.5],
+            16,
+            16,
+        );
+        assert_eq!(full.len(), 1);
+        for p in &full[0] {
+            assert!((-1.0..=2.0).contains(&p[0]) && (-0.5..=1.5).contains(&p[1]));
+        }
+        assert!((shoelace_area(&full[0]).abs() - 6.0).abs() < 1e-9);
+
+        let empty = sample_inequality_regions(
+            &|x, y| x * x + y * y + 1.0,
+            [-1.0, 1.0],
+            [-1.0, 1.0],
+            16,
+            16,
+        );
+        assert!(empty.is_empty());
+    }
+
+    #[test]
+    fn implicit_grad_refinement_improves_residuals_on_coarse_grids() {
+        let empty = HashMap::new();
+        for (src, n, tol) in [
+            ("x^2 + y^2 - 1", 16usize, 1e-9),
+            ("x^4 + y^4 - 1", 24usize, 2e-8),
+        ] {
+            let expr = CompiledExpr::parse(src).unwrap();
+            let bound = expr.bind_2(&empty, "x", "y");
+            let unrefined =
+                sample_implicit(&|x, y| bound.eval(x, y), [-1.5, 1.5], [-1.5, 1.5], n, n);
+            let refined = sample_implicit_with_grad(
+                &|x, y| bound.eval(x, y),
+                &|x, y| bound.eval_grad(x, y),
+                [-1.5, 1.5],
+                [-1.5, 1.5],
+                n,
+                n,
+            );
+            assert_eq!(unrefined.len(), 1, "{src} unrefined should form 1 loop");
+            assert_eq!(refined.len(), 1, "{src} refined should form 1 loop");
+            assert_eq!(refined[0].first(), refined[0].last());
+
+            let max_res = |branches: &[Vec<SamplePoint>]| -> f64 {
+                branches
+                    .iter()
+                    .flatten()
+                    .map(|p| bound.eval(p.x, p.y).abs())
+                    .fold(0.0_f64, f64::max)
+            };
+            let u_max = max_res(&unrefined);
+            let r_max = max_res(&refined);
+            assert!(
+                u_max > 1e-3,
+                "{src} expected coarse unrefined residual > 1e-3, got {u_max:.3e}"
+            );
+            assert!(
+                r_max < tol && r_max < u_max * 1e-5,
+                "{src} expected refined residual < {tol:.0e}, got {r_max:.3e} (unrefined={u_max:.3e})"
+            );
+        }
+    }
+
+    #[test]
+    fn implicit_grad_refinement_preserves_viewport_boundary_endpoints() {
+        let empty = HashMap::new();
+        let expr = CompiledExpr::parse("x^2 - y^2 - 1").unwrap();
+        let bound = expr.bind_2(&empty, "x", "y");
+
+        let yr_branches = sample_implicit_with_grad(
+            &|x, y| bound.eval(x, y),
+            &|x, y| bound.eval_grad(x, y),
+            [-2.5, 2.5],
+            [-1.5, 1.5],
+            24,
+            24,
+        );
+        assert_eq!(yr_branches.len(), 2);
+        for b in &yr_branches {
+            assert_ne!(b.first(), b.last());
+            for end in [b.first().unwrap(), b.last().unwrap()] {
+                assert!(
+                    (end.y - (-1.5)).abs() < 1e-12 || (end.y - 1.5).abs() < 1e-12,
+                    "endpoint y={} drifted off y_range edge",
+                    end.y
+                );
+            }
+            for p in b {
+                assert!(
+                    bound.eval(p.x, p.y).abs() < 1e-9,
+                    "hyperbola y-edge residual too large: {}",
+                    bound.eval(p.x, p.y)
+                );
+            }
+        }
+
+        let xr_branches = sample_implicit_with_grad(
+            &|x, y| bound.eval(x, y),
+            &|x, y| bound.eval_grad(x, y),
+            [-2.0, 2.0],
+            [-2.5, 2.5],
+            24,
+            24,
+        );
+        assert_eq!(xr_branches.len(), 2);
+        for b in &xr_branches {
+            assert_ne!(b.first(), b.last());
+            for end in [b.first().unwrap(), b.last().unwrap()] {
+                assert!(
+                    (end.x - (-2.0)).abs() < 1e-12 || (end.x - 2.0).abs() < 1e-12,
+                    "endpoint x={} drifted off x_range edge",
+                    end.x
+                );
+            }
+            for p in b {
+                assert!(
+                    bound.eval(p.x, p.y).abs() < 1e-9,
+                    "hyperbola x-edge residual too large: {}",
+                    bound.eval(p.x, p.y)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn implicit_grad_refinement_handles_singularities_saddles_and_nonsmooth() {
+        let empty = HashMap::new();
+        let cases = [
+            ("x^3 + y^3 - 3.6*x*y", [-3.0, 3.0], [-3.0, 3.0], 32usize),
+            (
+                "(x^2 + y^2)^2 - 2*(x^2 - y^2)",
+                [-2.0, 2.0],
+                [-1.5, 1.5],
+                32,
+            ),
+            ("y^2 - x^3", [-1.0, 2.0], [-2.0, 2.0], 32),
+            ("|x| + |y| - 1", [-1.5, 1.5], [-1.5, 1.5], 24),
+        ];
+
+        for (src, xr, yr, n) in cases {
+            let expr = CompiledExpr::parse(src).unwrap();
+            let bound = expr.bind_2(&empty, "x", "y");
+            let branches = sample_implicit_with_grad(
+                &|x, y| bound.eval(x, y),
+                &|x, y| bound.eval_grad(x, y),
+                xr,
+                yr,
+                n,
+                n,
+            );
+            assert!(!branches.is_empty(), "{src} produced no branches");
+            let dx = (xr[1] - xr[0]) / n as f64;
+            let dy = (yr[1] - yr[0]) / n as f64;
+            for b in &branches {
+                assert!(b.len() >= 2, "{src} produced degenerate branch");
+                for p in b {
+                    assert!(p.x.is_finite() && p.y.is_finite(), "{src} non-finite point");
+                    assert!(
+                        (xr[0]..=xr[1]).contains(&p.x) && (yr[0]..=yr[1]).contains(&p.y),
+                        "{src} point out of bounds: ({}, {})",
+                        p.x,
+                        p.y
+                    );
+                }
+                for w in b.windows(2) {
+                    let cell_jump = ((w[1].x - w[0].x) / dx).hypot((w[1].y - w[0].y) / dy);
+                    assert!(
+                        cell_jump <= 3.0,
+                        "{src} wild jump of {cell_jump} cells between {:?} and {:?}",
+                        w[0],
+                        w[1]
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn implicit_grad_refinement_preserves_adjacent_edge_root_separation() {
+        let empty = HashMap::new();
+        let expr = CompiledExpr::parse("(x + 0.05) * (x - 0.2)").unwrap();
+        let bound = expr.bind_2(&empty, "x", "y");
+        let branches = sample_implicit_with_grad(
+            &|x, y| bound.eval(x, y),
+            &|x, y| bound.eval_grad(x, y),
+            [-4.0, 4.0],
+            [-4.0, 4.0],
+            8,
+            8,
+        );
+        assert_eq!(branches.len(), 2, "two roots must remain separate branches");
+        let mut xs: Vec<f64> = branches
+            .iter()
+            .map(|b| b.iter().map(|p| p.x).sum::<f64>() / b.len() as f64)
+            .collect();
+        xs.sort_by(f64::total_cmp);
+        assert!(
+            xs[0] >= -1.0 && xs[0] <= 0.0,
+            "left branch escaped [-1, 0]: {}",
+            xs[0]
+        );
+        assert!(
+            xs[1] > 0.0 && xs[1] <= 1.0,
+            "right branch collapsed across x=0 into left root: {}",
+            xs[1]
+        );
     }
 }

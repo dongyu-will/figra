@@ -28,7 +28,7 @@ use crate::scene3d::{
 use crate::viewport::ViewportTransform;
 use figra_expr::{
     CompiledExpr, SamplePoint, SamplerConfig, clip_polygon_half_plane, find_extremum_jet,
-    find_roots, minimize_1d, sample_function, sample_implicit, sample_inequality_regions,
+    find_roots, minimize_1d, sample_function, sample_implicit_with_grad, sample_inequality_regions,
     sample_parametric, sample_polar,
 };
 use figra_scene::{

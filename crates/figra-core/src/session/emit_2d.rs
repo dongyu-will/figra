@@ -235,8 +235,9 @@ impl SceneSession {
             }
             (NodeKind::ImplicitPlot { style, .. }, EvaluatedNode::Implicit(expr)) => {
                 let bound = expr.bind_2(params, "x", "y");
-                let branches = sample_implicit(
+                let branches = sample_implicit_with_grad(
                     &|x, y| bound.eval(x, y),
+                    &|x, y| bound.eval_grad(x, y),
                     tf.world_x_range,
                     tf.world_y_range,
                     96,

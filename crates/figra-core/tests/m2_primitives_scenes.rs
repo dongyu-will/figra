@@ -761,3 +761,64 @@ fn codex_review_3d_bowtie_micro_cube_and_singular_calculus_regressions() {
     );
     assert!(s5.render(&HeuristicLabelMeasurer).is_err());
 }
+
+#[test]
+fn implicit_plot_gradient_refinement_places_vertices_on_zero_set() {
+    let json = r#"{
+        "viewport": { "width": 560, "height": 420, "x_range": [-1.5, 1.5], "y_range": [-1.5, 1.5], "aspect_lock": true },
+        "axes": { "grid": true },
+        "nodes": [
+            { "id": "quartic", "kind": "implicit_plot", "expr": "x^4 + y^4 - 1" },
+            { "id": "ellipse", "kind": "implicit_plot", "expr": "x^2 + 2*y^2 - 1" }
+        ]
+    }"#;
+    let scene = Scene::from_json_str(json).unwrap();
+    let tf = figra_core::ViewportTransform::from_viewport(&scene.viewport);
+    let mut session = SceneSession::new(CompiledScene::compile(scene).unwrap());
+    let res = session
+        .render_with_quality(&HeuristicLabelMeasurer)
+        .unwrap();
+    assert_ne!(
+        res.quality.status,
+        QualityStatus::Fail,
+        "{:?}",
+        res.quality.issues
+    );
+
+    let check_curve = |id: &str, eval_fn: &dyn Fn(f64, f64) -> f64| {
+        let mut vertex_count = 0usize;
+        let mut max_res = 0.0_f64;
+        for item in &res.display_list.items {
+            if let DisplayItem::Path {
+                source: Some(src),
+                commands,
+                ..
+            } = item
+                && src.0 == id
+            {
+                for cmd in commands {
+                    let (sx, sy) = match cmd {
+                        figra_core::PathCommand::MoveTo { x, y }
+                        | figra_core::PathCommand::LineTo { x, y } => (*x, *y),
+                        _ => continue,
+                    };
+                    let wp = tf.screen_to_world(figra_scene::ScreenPoint::new(sx, sy));
+                    let residual = eval_fn(wp.x, wp.y).abs();
+                    max_res = max_res.max(residual);
+                    vertex_count += 1;
+                }
+            }
+        }
+        assert!(
+            vertex_count >= 20,
+            "{id} produced too few vertices: {vertex_count}"
+        );
+        assert!(
+            max_res < 1e-8,
+            "{id} emitted vertices drifted off zero set: max |f| = {max_res:.3e}"
+        );
+    };
+
+    check_curve("quartic", &|x, y| x.powi(4) + y.powi(4) - 1.0);
+    check_curve("ellipse", &|x, y| x * x + 2.0 * y * y - 1.0);
+}
