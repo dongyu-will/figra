@@ -13,14 +13,14 @@
 ## 2. 当前核心能力
 
 - **DSL 与表达式内核**：支持 LLM 容错数学表达式规范化（`x**2`、`|x|`、`π`、`\frac`、`\sqrt`、`e^{-x}`、上标、隐式乘法与函数别名）、2D/3D 声明式语法糖脱糖、批量多错误收集与编辑距离纠错建议。
-- **2D/3D 求值与确定性质检**：覆盖 34 类图元（显式/隐式/极坐标/参数/分段函数、微分切线、定/二重/极坐标积分区域、旋转体与空间曲面/投影、离散 PMF/阶梯 CDF、ODE 方向场与几何构造），支持 `range auto` / `camera auto` 与 8 类几何/标注质检门禁（[`crates/figra-core/src/quality.rs`](./crates/figra-core/src/quality.rs)），并同步生成 `self_correction_prompt`。
+- **2D/3D 求值与确定性质检**：覆盖 38 类图元（显式/隐式/极坐标/参数/分段函数、微分切线/法线、定/二重/极坐标积分区域、黎曼和、2D 向量场、旋转体与空间曲面/投影、离散 PMF/阶梯 CDF、ODE 方向场与平面/立体几何构造，含圆弧/椭圆、垂足/重心/内心/垂心/外接圆/内切圆、对称/旋转、等长/平行/等角标记、3D 直角记号、引线 Callout 及极坐标/π 刻度网格），支持 `range auto` / `camera auto` 与 8 类几何/标注质检门禁（[`crates/figra-core/src/quality.rs`](./crates/figra-core/src/quality.rs)），并同步生成 `self_correction_prompt` 与数值/几何语义校验报告。
 - **轻量多形态分发**：提供 `<figra-diagram>` Web Component SDK、`markdown-it` / `remark` 插件（支持 AI 流式 Markdown 占位）、浏览器 SVG/PNG 导出、无头 `figra-cli render`、离线 Obsidian 插件与可分享在线 Playground。
 
 ## 3. 后续重点（迈向 v1.0）
 
-- **平面几何与 3D 渲染深化**：等长/等角标记、圆弧标注、更多几何约束及更精细的 3D 遮挡消隐。
+- **平面几何与 3D 渲染深化**：更多几何约束求解与更精细的 3D 遮挡消隐。
 - **教学向运行时交互钩子**：在保持 DSL 纯静态声明的前提下，按需提供极薄的按节点 `id` 高亮/显隐运行时接口。
-- **DSL Spec v1.0 锁定与公开评测发布**：稳定语法与语义向后兼容性，并发布多模型实测 Benchmark 对比数据。
+- **DSL Spec v1.0 锁定与公开评测发布**：稳定语法与语义向后兼容性，并在已落地的数值/几何语义验证门禁与 52 场景引擎性能基线基础上，发布公开多模型 API 实测成功率对比数据。
 
 ## 4. 明确非目标（Non-Goals）
 

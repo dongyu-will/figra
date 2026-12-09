@@ -434,6 +434,23 @@ body {
   margin-bottom: 16px;
 }
 
+.gallery-toolbar .btn-group {
+  flex-wrap: wrap;
+  gap: 6px;
+  border: none;
+  border-radius: 0;
+  overflow: visible;
+}
+
+.gallery-toolbar .btn-group button {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.gallery-toolbar .btn-group button.active {
+  border-color: var(--accent);
+}
+
 .dsl-audit-bar {
   display: flex;
   align-items: center;

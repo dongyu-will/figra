@@ -37,6 +37,9 @@ jobs:
         run: |
           cargo run -p figra-cli -- eval fixtures/benchmark/calculus_26.jsonl --strict
           cargo run -p figra-cli -- eval fixtures/benchmark/math_suite_16.jsonl --strict
+          cargo run -p figra-cli -- eval fixtures/benchmark/geometry_teaching_10.jsonl --strict
+          node benchmarks/run_benchmark.mjs --mock-jsonl fixtures/benchmark/math_suite_16.jsonl
+          node benchmarks/run_benchmark.mjs --prompts benchmarks/prompts_geometry_10.jsonl --mock-jsonl fixtures/benchmark/geometry_teaching_10.jsonl
 
       - name: Verify npm tarball contents
         working-directory: packages/figra

@@ -23,5 +23,5 @@
 
 ## 4. Visual Quality & Verification Floors
 
-- **Deterministic Geometry & Label Floor**: [`crates/figra-core/src/quality.rs`](crates/figra-core/src/quality.rs) enforces zero `fail` ratings across [`fixtures/benchmark/math_suite_16.jsonl`](fixtures/benchmark/math_suite_16.jsonl) (16/16), [`fixtures/benchmark/calculus_26.jsonl`](fixtures/benchmark/calculus_26.jsonl) (26/26), and all JSON fixtures.
+- **Deterministic Geometry & Label Floor**: [`crates/figra-core/src/quality.rs`](crates/figra-core/src/quality.rs) enforces zero `fail` ratings across [`fixtures/benchmark/math_suite_16.jsonl`](fixtures/benchmark/math_suite_16.jsonl) (16/16), [`fixtures/benchmark/geometry_teaching_10.jsonl`](fixtures/benchmark/geometry_teaching_10.jsonl) (10/10), [`fixtures/benchmark/calculus_26.jsonl`](fixtures/benchmark/calculus_26.jsonl) (26/26), and all JSON fixtures.
 - **Live Browser Verification**: After UI or renderer edits, run `pnpm dev` and inspect light + dark themes across the 3 preset widths (`360px`, `500px`, desktop `auto`); static builds do not replace visual inspection.

@@ -79,7 +79,7 @@ projection3d Dxy of par onto xy, coord=0, drops=4, color=secondary_curve, fill=s
 
 | Crate / Dir | Responsibility |
 | --- | --- |
-| [`crates/figra-scene`](./crates/figra-scene) | `Scene` IR, 34 `NodeKind` primitives, single-source traversal, structural validation |
+| [`crates/figra-scene`](./crates/figra-scene) | `Scene` IR, 38 `NodeKind` primitives, single-source traversal, structural validation |
 | [`crates/figra-expr`](./crates/figra-expr) | LLM-tolerant math normalization, AST evaluation, derivatives/integrals, asymptote-safe sampling |
 | [`crates/figra-core`](./crates/figra-core) | Topological DAG engine, auto-viewport, 8-dir label placement, 3D projection, `DisplayList`, `QualityReport` |
 | [`crates/figra-dsl`](./crates/figra-dsl) | Line-level DSL compiler, syntax desugaring, multi-error diagnostics & suggestions |
@@ -97,12 +97,12 @@ projection3d Dxy of par onto xy, coord=0, drops=4, color=secondary_curve, fill=s
 - **npm Package (`figra`)**:
   - `figra` — `<figra-diagram>` Custom Element (`dsl`, `theme="light|dark|auto"`, `transparent`, `labels="all|axes|none"`, `responsive`, `lightbox`, `scroll-guard`, `exportSvg()`, `exportPng()`), `FigraView`, `displayListToSvg`, and `FigraWasm` / `configureFigraRuntime`.
   - `figra/markdown` — `markdownItFigra`, `remarkFigra`, `renderFigraBlockHtml`, `detectStreamingFigraFence`, `hydrateFigraMarkdown`.
-  - `figra/wasm/figra.wasm` — Single self-contained Rust/WASM runtime (`~360 KB` gzipped), auto-located via `import.meta.url` with zero manual copying in Vite, Astro, VitePress, Webpack, or CDNs.
+  - `figra/wasm/figra.wasm` — Single self-contained Rust/WASM runtime (`~446 KiB` gzipped), auto-located via `import.meta.url` with zero manual copying in Vite, Astro, VitePress, Webpack, or CDNs.
 - **AI Agent & Notes Ecosystem**:
   - Pure Rust `figra-mcp` stdio server, official Agent Skill (`skills/figra/SKILL.md`), and public LLM Math-Diagram Benchmark (`benchmarks/`).
   - Offline `integrations/obsidian-figra` plugin and VitePress / Astro / Web integration guides (`docs/INTEGRATIONS.md`).
 - **Roadmap (toward v1.0)**:
-  - Expanded Euclidean geometry & 3D occlusion polish, optional thin node-`id` highlight/visibility runtime hooks (keeping the DSL purely declarative), and DSL Spec v1.0 freeze with public multi-model benchmark results.
+  - Further geometry constraint solving & 3D occlusion polish, optional thin node-`id` highlight/visibility runtime hooks (keeping the DSL purely declarative), and DSL Spec v1.0 freeze with public multi-model API benchmark results (building on the built-in `semantic_checks` verifier and 52-scene engine performance baseline in [`benchmarks/`](./benchmarks/README.md)).
 
 See [`PRODUCT.md`](./PRODUCT.md) for full details.
 
@@ -115,6 +115,8 @@ See [`PRODUCT.md`](./PRODUCT.md) for full details.
 # Run headless benchmark evaluation
 cargo run -p figra-cli -- eval fixtures/benchmark/calculus_26.jsonl --strict
 cargo run -p figra-cli -- eval fixtures/benchmark/math_suite_16.jsonl --strict
+cargo run -p figra-cli -- eval fixtures/benchmark/geometry_teaching_10.jsonl --strict
+node benchmarks/run_benchmark.mjs --perf
 
 # Audit a single .figra file from stdin
 cargo run -p figra-cli -- audit - --json < my_diagram.figra

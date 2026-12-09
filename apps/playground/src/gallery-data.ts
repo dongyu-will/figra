@@ -23,6 +23,7 @@ import subj04 from '../../../fixtures/subjects/04_slope_and_vector_field.json';
 import subj05 from '../../../fixtures/subjects/05_3d_cube_section.json';
 import subj06 from '../../../fixtures/subjects/06_3d_pyramid_and_solids.json';
 import calculus26Raw from '../../../fixtures/benchmark/calculus_26.jsonl?raw';
+import geometryTeaching10Raw from '../../../fixtures/benchmark/geometry_teaching_10.jsonl?raw';
 import mathSuite16Raw from '../../../fixtures/benchmark/math_suite_16.jsonl?raw';
 
 import type { FigraRuntime, ParamDef, QualityStatus, SceneJson } from 'figra';
@@ -31,6 +32,7 @@ import { BENCHMARK_TITLES_ZH, type LocalizedText } from './i18n';
 export type GalleryGroupKey =
   | 'calculus26'
   | 'mathSuite16'
+  | 'geometryTeaching10'
   | 'calculus'
   | 'subjects'
   | 'interactive'
@@ -56,6 +58,7 @@ export interface DslPreset {
 export interface GalleryDataset {
   calculus26: CardMeta[];
   mathSuite16: CardMeta[];
+  geometryTeaching10: CardMeta[];
   calculus: CardMeta[];
   subjects: CardMeta[];
   interactive: CardMeta[];
@@ -273,7 +276,8 @@ function buildJsonlCards(runtime: FigraRuntime, raw: string): CardMeta[] {
 export function buildGalleryDataset(runtime: FigraRuntime): GalleryDataset {
   const calculus26 = buildJsonlCards(runtime, calculus26Raw);
   const mathSuite16 = buildJsonlCards(runtime, mathSuite16Raw);
-  const presets: DslPreset[] = mathSuite16.map((card) => ({
+  const geometryTeaching10 = buildJsonlCards(runtime, geometryTeaching10Raw);
+  const presets: DslPreset[] = [...mathSuite16, ...geometryTeaching10].map((card) => ({
     id: card.id,
     name: card.title,
     source: card.dsl ?? '',
@@ -282,6 +286,7 @@ export function buildGalleryDataset(runtime: FigraRuntime): GalleryDataset {
   return {
     calculus26,
     mathSuite16,
+    geometryTeaching10,
     calculus: CALCULUS_FIGURES,
     subjects: SUBJECT_FIGURES,
     interactive: INTERACTIVE_FIGURES,

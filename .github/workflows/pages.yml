@@ -40,7 +40,6 @@ jobs:
 
       - name: Build Playground bundle
         run: |
-          pnpm build:wasm
           pnpm build:sdk
           pnpm build:playground
 

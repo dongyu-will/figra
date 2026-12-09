@@ -220,6 +220,22 @@ impl SceneSession {
         self.camera3d.as_ref()
     }
 
+    pub fn scene(&self) -> &figra_scene::Scene {
+        &self.compiled.scene
+    }
+
+    pub fn viewport(&self) -> &Viewport {
+        &self.viewport
+    }
+
+    pub fn evaluated_node(&self, id: &NodeId) -> Option<&EvaluatedNode> {
+        self.geo_cache.get(id)
+    }
+
+    pub fn param_values(&self) -> HashMap<String, f64> {
+        self.collect_param_map()
+    }
+
     pub fn set_viewport(&mut self, viewport: Viewport) {
         self.viewport = viewport;
         self.mark_viewport_dependent_dirty();

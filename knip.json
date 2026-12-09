@@ -1,11 +1,11 @@
 {
   "workspaces": {
     ".": {
-      "entry": ["benchmarks/run_benchmark.mjs"]
+      "entry": ["scripts/build-wasm.mjs"],
+      "ignoreBinaries": ["wasm-opt", "rustc"]
     },
     "packages/figra": {
-      "project": ["src/**/*.{ts,d.ts}"],
-      "ignoreBinaries": ["wasm-opt"]
+      "project": ["src/**/*.{ts,d.ts}"]
     },
     "apps/playground": {
       "entry": ["src/main.ts"],

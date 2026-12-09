@@ -1,11 +1,17 @@
 #![forbid(unsafe_code)]
 
+pub mod semantic;
+
 use figra_core::{
     CompiledScene, HeuristicLabelMeasurer, QualityReport, QualityStatus, SceneSession,
 };
 use figra_dsl::{DslCompileReport, compile_dsl_with_diagnostics};
 use figra_scene::{Scene, ThemeMode};
 use figra_svg::{LabelVisibility, SvgOptions, render_display_list_svg};
+pub use semantic::{
+    SemanticCheck, SemanticCheckFailure, SemanticReport, evaluate_semantic_checks,
+    format_semantic_correction_prompt,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
@@ -73,6 +79,8 @@ pub struct EvalItemReport {
     pub quality: Option<QualityReport>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub runtime_error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub semantic: Option<SemanticReport>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub self_correction_prompt: Option<String>,
 }
@@ -102,6 +110,15 @@ struct InputRow {
 }
 
 pub fn evaluate_dsl_item(id: &str, subject: Option<String>, dsl: &str) -> EvalItemReport {
+    evaluate_dsl_item_with_checks(id, subject, dsl, None)
+}
+
+pub fn evaluate_dsl_item_with_checks(
+    id: &str,
+    subject: Option<String>,
+    dsl: &str,
+    checks: Option<&[SemanticCheck]>,
+) -> EvalItemReport {
     let compile = compile_dsl_with_diagnostics(dsl);
     if !compile.ok {
         let prompt = format_compile_correction_prompt(&compile);
@@ -114,6 +131,7 @@ pub fn evaluate_dsl_item(id: &str, subject: Option<String>, dsl: &str) -> EvalIt
             compile,
             quality: None,
             runtime_error: None,
+            semantic: None,
             self_correction_prompt: Some(prompt),
         };
     }
@@ -125,8 +143,17 @@ pub fn evaluate_dsl_item(id: &str, subject: Option<String>, dsl: &str) -> EvalIt
             match session.render_with_quality(&HeuristicLabelMeasurer) {
                 Ok(res) => {
                     let status = res.quality.status;
-                    let prompt = (status == QualityStatus::Fail)
-                        .then(|| format_quality_correction_prompt(&res.quality));
+                    let semantic = checks.map(|c| evaluate_semantic_checks(&session, c));
+                    let mut prompt_parts = Vec::new();
+                    if status == QualityStatus::Fail {
+                        prompt_parts.push(format_quality_correction_prompt(&res.quality));
+                    }
+                    if let Some(sem) = &semantic
+                        && !sem.passed
+                    {
+                        prompt_parts.push(format_semantic_correction_prompt(sem));
+                    }
+                    let prompt = (!prompt_parts.is_empty()).then(|| prompt_parts.join("\n\n"));
                     EvalItemReport {
                         id: id.to_owned(),
                         subject,
@@ -136,6 +163,7 @@ pub fn evaluate_dsl_item(id: &str, subject: Option<String>, dsl: &str) -> EvalIt
                         compile,
                         quality: Some(res.quality),
                         runtime_error: None,
+                        semantic,
                         self_correction_prompt: prompt,
                     }
                 }
@@ -150,6 +178,7 @@ pub fn evaluate_dsl_item(id: &str, subject: Option<String>, dsl: &str) -> EvalIt
                         compile,
                         quality: None,
                         runtime_error: Some(msg.clone()),
+                        semantic: None,
                         self_correction_prompt: Some(format!(
                             "Figra runtime evaluation error: {msg}. Adjust expressions or domain bounds."
                         )),
@@ -168,6 +197,7 @@ pub fn evaluate_dsl_item(id: &str, subject: Option<String>, dsl: &str) -> EvalIt
                 compile,
                 quality: None,
                 runtime_error: Some(msg.clone()),
+                semantic: None,
                 self_correction_prompt: Some(format!(
                     "Figra scene compilation error: {msg}. Fix referenced nodes or expressions."
                 )),
@@ -495,5 +525,255 @@ mod tests {
         .unwrap();
         assert_eq!(strict_none.quality.status, QualityStatus::Pass);
         assert!(!strict_none.svg.contains("<text "));
+    }
+
+    #[derive(Debug, Deserialize)]
+    struct PromptSuiteRow {
+        id: String,
+        #[serde(default)]
+        semantic_checks: Vec<SemanticCheck>,
+    }
+
+    fn verify_suite_semantics(prompt_rel: &str, fixture_rel: &str, expected_count: usize) {
+        let root = format!("{}/../..", env!("CARGO_MANIFEST_DIR"));
+        let prompts_raw = std::fs::read_to_string(format!("{root}/{prompt_rel}")).unwrap();
+        let fixtures_raw = std::fs::read_to_string(format!("{root}/{fixture_rel}")).unwrap();
+
+        let checks_by_id: HashMap<String, Vec<SemanticCheck>> = prompts_raw
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .map(|l| {
+                let row: PromptSuiteRow = serde_json::from_str(l).unwrap();
+                (row.id, row.semantic_checks)
+            })
+            .collect();
+
+        let mut verified = 0usize;
+        for line in fixtures_raw.lines().filter(|l| !l.trim().is_empty()) {
+            let row: InputRow = serde_json::from_str(line).unwrap();
+            let id = row.id.unwrap();
+            let checks = checks_by_id
+                .get(&id)
+                .unwrap_or_else(|| panic!("missing prompt row for `{id}`"));
+            assert!(!checks.is_empty(), "`{id}` must define semantic_checks");
+            let rep = evaluate_dsl_item_with_checks(&id, row.subject, &row.dsl, Some(checks));
+            assert!(
+                rep.compile_ok && rep.runtime_ok,
+                "`{id}` failed compile/runtime: {:?} / {:?}",
+                rep.compile.errors,
+                rep.runtime_error
+            );
+            assert_ne!(rep.quality_status, Some(QualityStatus::Fail));
+            let sem = rep.semantic.expect("semantic report present");
+            assert!(
+                sem.passed,
+                "`{id}` failed semantic checks: {:?}",
+                sem.failures
+            );
+            verified += 1;
+        }
+        assert_eq!(verified, expected_count);
+    }
+
+    #[test]
+    fn math_suite_16_passes_all_semantic_checks() {
+        verify_suite_semantics(
+            "benchmarks/prompts_16.jsonl",
+            "fixtures/benchmark/math_suite_16.jsonl",
+            16,
+        );
+    }
+
+    #[test]
+    fn geometry_teaching_10_passes_all_semantic_checks() {
+        verify_suite_semantics(
+            "benchmarks/prompts_geometry_10.jsonl",
+            "fixtures/benchmark/geometry_teaching_10.jsonl",
+            10,
+        );
+    }
+
+    #[test]
+    fn semantic_checks_reject_wrong_math_even_when_primitives_match() {
+        let root = format!("{}/../..", env!("CARGO_MANIFEST_DIR"));
+        let prompts_raw =
+            std::fs::read_to_string(format!("{root}/benchmarks/prompts_16.jsonl")).unwrap();
+        let checks_by_id: HashMap<String, Vec<SemanticCheck>> = prompts_raw
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .map(|l| {
+                let row: PromptSuiteRow = serde_json::from_str(l).unwrap();
+                (row.id, row.semantic_checks)
+            })
+            .collect();
+
+        // 1) Wrong function formula, wrong extremum point, wrong tangent slope
+        let wrong_extrema = "size 540 360\nrange auto\naxes grid=true\nf(x) = x^2 on -2.2..2.2\npoint M_max = (0, 0)\npoint M_min = (2, 4)\npoint P = on(f, 1.5)\ntangent T of f at P";
+        let rep1 = evaluate_dsl_item_with_checks(
+            "ms_01_extrema_tangent",
+            None,
+            wrong_extrema,
+            Some(&checks_by_id["ms_01_extrema_tangent"]),
+        );
+        assert!(rep1.compile_ok && rep1.runtime_ok);
+        assert!(!rep1.semantic.as_ref().unwrap().passed);
+        assert!(
+            rep1.self_correction_prompt
+                .as_deref()
+                .unwrap()
+                .contains("mathematical semantic mismatches")
+        );
+
+        // 2) Wrong integral area (upper - lower on [0, 2] gives 8/3 instead of 4.5)
+        let wrong_area = "size 540 360\nrange auto\naxes grid=true\nf(x) = x^2 on -1..2\ng(x) = x + 2 on -1..2\narea D between g and f on 0..2\nslice dx between g and f on 0.45..0.62";
+        let rep2 = evaluate_dsl_item_with_checks(
+            "ms_02_integral_slice",
+            None,
+            wrong_area,
+            Some(&checks_by_id["ms_02_integral_slice"]),
+        );
+        assert!(!rep2.semantic.as_ref().unwrap().passed);
+
+        // 3) Wrong asymptote position (x = 2 instead of x = 1)
+        let wrong_asym = "size 540 360\nrange x -3..5 y auto\nf(x) = x/(x-1)\nasymptote va: x = 2\nasymptote ha: y = 1";
+        let rep3 = evaluate_dsl_item_with_checks(
+            "ms_03_asymptote_break",
+            None,
+            wrong_asym,
+            Some(&checks_by_id["ms_03_asymptote_break"]),
+        );
+        assert!(!rep3.semantic.as_ref().unwrap().passed);
+
+        // 4) Wrong interval openness ([0.5..3.5] closed instead of half-open [0.5..3.5))
+        let wrong_interval = "size 540 220\nrange x -4.5..5.5 y -0.7..2.3\naxes numberline x=\"x\"\ninterval iv1: (-inf..-1.5), level=0.65\ninterval iv2: [0.5..3.5], level=1.05";
+        let rep4 = evaluate_dsl_item_with_checks(
+            "ms_16_numberline_intervals",
+            None,
+            wrong_interval,
+            Some(&checks_by_id["ms_16_numberline_intervals"]),
+        );
+        assert!(!rep4.semantic.as_ref().unwrap().passed);
+
+        // 5) Wrong LP feasible area (x + y <= 3 instead of 4)
+        let wrong_lp = "size 540 360\nrange auto aspect=lock\nregion D: x >= 0, y >= 0, x + y <= 3, 2*x + y <= 6\npoint P = (2, 2)\nbrace bx = ((0, 0), (3, 0))";
+        let rep5 = evaluate_dsl_item_with_checks(
+            "ms_15_lp_hatch_brace",
+            None,
+            wrong_lp,
+            Some(&checks_by_id["ms_15_lp_hatch_brace"]),
+        );
+        assert!(!rep5.semantic.as_ref().unwrap().passed);
+
+        let geom_raw =
+            std::fs::read_to_string(format!("{root}/benchmarks/prompts_geometry_10.jsonl"))
+                .unwrap();
+        let geom_checks: HashMap<String, Vec<SemanticCheck>> = geom_raw
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .map(|l| {
+                let row: PromptSuiteRow = serde_json::from_str(l).unwrap();
+                (row.id, row.semantic_checks)
+            })
+            .collect();
+
+        // 6) Parabolic cylinder z = 2*x^2 shares bbox & vertex count with z = x^2 + y^2
+        let wrong_par = "size 540 380\nrange x -2..2 y -2..2 aspect=lock\naxes off\ncamera auto yaw=-52 pitch=25 proj=persp(10) axes=true axis_len=2.2\nsurface3d par: z = 2*x^2 on x=-1.2..1.2, y=-1.2..1.2, grid=12x12\nprojection3d Dxy of par onto xy, coord=0, drops=4";
+        let rep6 = evaluate_dsl_item_with_checks(
+            "ms_09_surface3d_projection",
+            None,
+            wrong_par,
+            Some(&checks_by_id["ms_09_surface3d_projection"]),
+        );
+        assert!(!rep6.semantic.as_ref().unwrap().passed);
+
+        // 7) Tetrahedron missing one triangular face (3 faces instead of 4)
+        let open_tet = "size 540 380\naxes off\ncamera auto yaw=-50 pitch=24 proj=persp(10) axes=true axis_len=2.8\npoint3d A = (0, 0, 0)\npoint3d B = (2, 0, 0)\npoint3d C = (0.8, 1.8, 0)\npoint3d S = (0.9, 0.6, 2.1)\nsolid tet = polyhedron(verts=[A, B, C, S], faces=[[0,1,2],[0,1,3],[1,2,3]])";
+        let rep7 = evaluate_dsl_item_with_checks(
+            "gt_09_polyhedron_prism_point3d",
+            None,
+            open_tet,
+            Some(&geom_checks["gt_09_polyhedron_prism_point3d"]),
+        );
+        assert!(!rep7.semantic.as_ref().unwrap().passed);
+
+        // 8) Reversed helix parameterization (3*pi - t) flips arrow direction
+        let rev_helix = "size 540 380\nrange x -2..2 y -2..2 aspect=lock\naxes off\ncamera auto yaw=-50 pitch=24 proj=persp(10) axes=true axis_len=2.6\ncurve3d helix(t) = (cos(3*pi-t), sin(3*pi-t), 0.22*(3*pi-t)) on 0..3*pi, res=90, arrow=7.5\nprojection3d Pxy of helix onto xy, coord=0, drops=4";
+        let rep8 = evaluate_dsl_item_with_checks(
+            "ms_10_curve3d_helix_proj",
+            None,
+            rev_helix,
+            Some(&checks_by_id["ms_10_curve3d_helix_proj"]),
+        );
+        assert!(!rep8.semantic.as_ref().unwrap().passed);
+
+        // 9) Hardcoded C = -0.4 instead of using param C
+        let hardcoded_ode = "size 540 360\nrange x -2.5..2.5 y -2..3\naxes grid=true\nparam C = -0.4 in -1.5..1.5 step 0.05\nslope_field sf: dy/dx = y - x\nsol(x) = x + 1 - 0.4*exp(x)";
+        let rep9 = evaluate_dsl_item_with_checks(
+            "ms_07_ode_slope_field",
+            None,
+            hardcoded_ode,
+            Some(&checks_by_id["ms_07_ode_slope_field"]),
+        );
+        assert!(!rep9.semantic.as_ref().unwrap().passed);
+
+        // 10) Closed endpoint [0..1.5] on piecewise jump
+        let closed_jump = "size 540 340\nrange auto\naxes grid=true\npiecewise f(x) = { 0.5*x + 1 on [-2.5..0); x^2 on [0..1.5]; 3.5 - 0.6*x on (1.5..3.5] }\npoint P0 = (1.5, 1.2)";
+        let rep10 = evaluate_dsl_item_with_checks(
+            "ms_04_piecewise_jumps",
+            None,
+            closed_jump,
+            Some(&checks_by_id["ms_04_piecewise_jumps"]),
+        );
+        assert!(!rep10.semantic.as_ref().unwrap().passed);
+
+        // 11) Missing dashed perpendicular B -- H in 2D projection
+        let missing_bh = "size 540 360\nrange auto aspect=lock\naxes grid=true\npoint O = (0, 0)\npoint A = (3, 1)\npoint B = (2, 2.5)\nline la = through(O, A)\npoint H = foot(B, la)\nvector va = O -> A\nvector vb = O -> B\nright_angle ra = (B, H, O)";
+        let rep11 = evaluate_dsl_item_with_checks(
+            "ms_12_vector2d_projection",
+            None,
+            missing_bh,
+            Some(&checks_by_id["ms_12_vector2d_projection"]),
+        );
+        assert!(!rep11.semantic.as_ref().unwrap().passed);
+
+        // 12) Extra 2*pi turn on arc
+        let extra_turn = "size 540 380\nrange auto aspect=lock\naxes grid=true\npoint O = (0, 0)\nellipse E = (O, 3.0, 1.5), rot=pi/6\npoint P = on(E, 0.28)\narc (O, 1.15, 0..2*pi+pi/6), arrow=true";
+        let rep12 = evaluate_dsl_item_with_checks(
+            "gt_04_ellipse_drops",
+            None,
+            extra_turn,
+            Some(&geom_checks["gt_04_ellipse_drops"]),
+        );
+        assert!(!rep12.semantic.as_ref().unwrap().passed);
+
+        // 13) Replacing normal with a second tangent in gt_06
+        let two_tangents = "size 540 360\nrange x -1.2..2.8 y -1.5..4.2 aspect=lock\naxes grid=true\nf(x) = x^2 - 0.5*x + 0.5 on -1..2.5\npoint P = on(f, 1.3)\ntangent T of f at P, span=local(0.8, 0.8)\ntangent N of f at P, span=local(0.7, 0.7)\ncallout at P \"法线\", from=(0.6, 3.4)";
+        let rep13 = evaluate_dsl_item_with_checks(
+            "gt_06_tangent_normal_callout",
+            None,
+            two_tangents,
+            Some(&geom_checks["gt_06_tangent_normal_callout"]),
+        );
+        assert!(!rep13.semantic.as_ref().unwrap().passed);
+
+        // 14) Wrong 3D right_angle arm (SMA instead of SMB)
+        let wrong_arm_3d = "size 540 380\naxes off\ncamera auto yaw=-62 pitch=22 proj=persp(10) axes=true axis_len=3.2\npoint3d A = (0, 0, 0)\npoint3d B = (2.4, 0, 0)\npoint3d C = (2.4, 2.0, 0)\npoint3d D = (0, 2.0, 0)\npoint3d S = (1.2, 1.0, 2.5)\npoint3d M = centroid(A, B, C, D)\nsolid pyr = pyramid(base=[A, B, C, D], apex=S)\nsegment3d alt = S -- M\nright_angle3d (S, M, A)";
+        let rep14 = evaluate_dsl_item_with_checks(
+            "gt_08_pyramid_right_angle3d",
+            None,
+            wrong_arm_3d,
+            Some(&geom_checks["gt_08_pyramid_right_angle3d"]),
+        );
+        assert!(!rep14.semantic.as_ref().unwrap().passed);
+
+        // 15) Bipartite point-set matching succeeds when tolerance intervals overlap
+        assert!(semantic::point_set_matches_2d(
+            &[
+                figra_scene::WorldPoint::new(0.0, 0.0),
+                figra_scene::WorldPoint::new(0.014, 0.0),
+            ],
+            &[[0.006, 0.0], [0.0, 0.0]],
+            0.01,
+        ));
     }
 }

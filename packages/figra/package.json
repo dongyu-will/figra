@@ -54,7 +54,7 @@
     "./wasm/figra.wasm": "./wasm/figra.wasm"
   },
   "scripts": {
-    "build:wasm": "cargo build --profile wasm-release --target wasm32-unknown-unknown -p figra-wasm && mkdir -p wasm && cp ../../target/wasm32-unknown-unknown/wasm-release/figra_wasm.wasm wasm/figra.wasm && (command -v wasm-opt >/dev/null 2>&1 && wasm-opt -Oz --enable-bulk-memory --enable-nontrapping-float-to-int --enable-sign-ext --enable-mutable-globals wasm/figra.wasm -o wasm/figra.wasm || true)",
+    "build:wasm": "node ../../scripts/build-wasm.mjs",
     "build:lib": "vite build && tsc",
     "build": "pnpm build:wasm && pnpm build:lib",
     "typecheck": "tsc --noEmit",

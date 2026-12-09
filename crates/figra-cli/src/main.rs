@@ -1,6 +1,8 @@
 #![forbid(unsafe_code)]
 
-use figra_cli::{evaluate_dsl_item, evaluate_jsonl, render_source_to_svg};
+use figra_cli::{
+    SemanticCheck, evaluate_dsl_item_with_checks, evaluate_jsonl, render_source_to_svg,
+};
 use figra_core::QualityStatus;
 use figra_scene::ThemeMode;
 use figra_svg::{LabelVisibility, SvgLabelMode, SvgOptions};
@@ -13,7 +15,7 @@ fn print_usage() {
         "figra-cli — Headless Figra DSL audit, SVG render & benchmark evaluator\n\
          \n\
          USAGE:\n\
-           figra-cli audit <path.figra | -> [--json]\n\
+           figra-cli audit <path.figra | -> [--json] [--semantic-checks-json <json>] [--semantic-checks-file <path>]\n\
            figra-cli eval <path.jsonl> [--out <out.jsonl>] [--summary-json] [--strict]\n\
            figra-cli render <input.figra | input.json | -> [-o <out.svg>] [--theme light|dark] [--labels all|axes|none] [--transparent] [--title <text>] [--xml-header] [--raw-latex] [--strict]"
     );
@@ -43,7 +45,53 @@ fn cmd_audit(args: &[String]) -> ExitCode {
         eprintln!("missing <path.figra | ->");
         return ExitCode::from(2);
     };
-    let as_json = args.iter().any(|a| a == "--json");
+    let mut as_json = false;
+    let mut checks_json: Option<String> = None;
+    let mut i = 1;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--json" => as_json = true,
+            "--semantic-checks-json" => {
+                i += 1;
+                let Some(raw) = args.get(i) else {
+                    eprintln!("expected JSON array after `--semantic-checks-json`");
+                    return ExitCode::from(2);
+                };
+                checks_json = Some(raw.clone());
+            }
+            "--semantic-checks-file" => {
+                i += 1;
+                let Some(file_path) = args.get(i) else {
+                    eprintln!("expected file path after `--semantic-checks-file`");
+                    return ExitCode::from(2);
+                };
+                match std::fs::read_to_string(file_path) {
+                    Ok(raw) => checks_json = Some(raw),
+                    Err(e) => {
+                        eprintln!("failed to read semantic checks file `{file_path}`: {e}");
+                        return ExitCode::from(2);
+                    }
+                }
+            }
+            other => {
+                eprintln!("unknown option `{other}`");
+                return ExitCode::from(2);
+            }
+        }
+        i += 1;
+    }
+
+    let checks: Option<Vec<SemanticCheck>> = match checks_json {
+        Some(raw) => match serde_json::from_str(&raw) {
+            Ok(parsed) => Some(parsed),
+            Err(e) => {
+                eprintln!("invalid semantic checks JSON: {e}");
+                return ExitCode::from(2);
+            }
+        },
+        None => None,
+    };
+
     let source = if path == "-" {
         let mut buf = String::new();
         if let Err(e) = std::io::stdin().read_to_string(&mut buf) {
@@ -61,20 +109,29 @@ fn cmd_audit(args: &[String]) -> ExitCode {
         }
     };
 
-    let report = evaluate_dsl_item(path, None, &source);
+    let report = evaluate_dsl_item_with_checks(path, None, &source, checks.as_deref());
     if as_json {
         println!("{}", serde_json::to_string_pretty(&report).unwrap());
     } else {
+        let sem_str = report
+            .semantic
+            .as_ref()
+            .map(|s| format!(" semantic={}/{}", s.passed_count, s.total))
+            .unwrap_or_default();
         println!(
-            "id={} compile_ok={} runtime_ok={} quality={:?}",
-            report.id, report.compile_ok, report.runtime_ok, report.quality_status
+            "id={} compile_ok={} runtime_ok={} quality={:?}{}",
+            report.id, report.compile_ok, report.runtime_ok, report.quality_status, sem_str
         );
         if let Some(prompt) = &report.self_correction_prompt {
             println!("{prompt}");
         }
     }
 
-    if report.compile_ok && report.runtime_ok && report.quality_status != Some(QualityStatus::Fail)
+    let semantic_ok = report.semantic.as_ref().is_none_or(|s| s.passed);
+    if report.compile_ok
+        && report.runtime_ok
+        && report.quality_status != Some(QualityStatus::Fail)
+        && semantic_ok
     {
         ExitCode::SUCCESS
     } else {
