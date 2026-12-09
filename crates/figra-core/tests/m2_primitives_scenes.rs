@@ -403,3 +403,361 @@ fn explicit_out_of_range_ticks_do_not_trigger_auto_grid_and_filtered_hit_test_sk
             || hit_no_labels.as_ref().unwrap().kind != figra_core::HitKind::Label
     );
 }
+
+#[test]
+fn concave_polygon3d_occlusion_respects_notch_and_arm() {
+    let json = r#"{
+        "viewport": { "width": 480, "height": 420, "x_range": [-1, 4], "y_range": [-1, 4], "aspect_lock": true },
+        "axes": null,
+        "camera3d": { "yaw_deg": -90, "pitch_deg": 89, "zoom": 1.0, "show_axes": false },
+        "nodes": [
+            { "id": "p0", "kind": "point3d", "def": { "type": "free", "x": 0, "y": 0, "z": 1 } },
+            { "id": "p1", "kind": "point3d", "def": { "type": "free", "x": 3, "y": 0, "z": 1 } },
+            { "id": "p2", "kind": "point3d", "def": { "type": "free", "x": 3, "y": 3, "z": 1 } },
+            { "id": "p3", "kind": "point3d", "def": { "type": "free", "x": 2, "y": 3, "z": 1 } },
+            { "id": "p4", "kind": "point3d", "def": { "type": "free", "x": 2, "y": 1, "z": 1 } },
+            { "id": "p5", "kind": "point3d", "def": { "type": "free", "x": 1, "y": 1, "z": 1 } },
+            { "id": "p6", "kind": "point3d", "def": { "type": "free", "x": 1, "y": 3, "z": 1 } },
+            { "id": "p7", "kind": "point3d", "def": { "type": "free", "x": 0, "y": 3, "z": 1 } },
+            {
+                "id": "u_poly",
+                "kind": "polygon3d",
+                "vertices": ["p0", "p1", "p2", "p3", "p4", "p5", "p6", "p7"],
+                "occludes": true,
+                "fill": { "color": "shaded_fill", "opacity": 0.25 }
+            },
+            {
+                "id": "seg_notch",
+                "kind": "segment3d",
+                "a": [1.2, 2.0, 0.0],
+                "b": [1.8, 2.0, 0.0]
+            },
+            {
+                "id": "seg_arm",
+                "kind": "segment3d",
+                "a": [0.2, 2.0, 0.0],
+                "b": [0.8, 2.0, 0.0]
+            }
+        ]
+    }"#;
+    let scene = Scene::from_json_str(json).unwrap();
+    let mut session = SceneSession::new(CompiledScene::compile(scene).unwrap());
+    let dl = session.render(&HeuristicLabelMeasurer).unwrap();
+
+    let notch_dashes: Vec<_> = dl
+        .items
+        .iter()
+        .filter_map(|it| match it {
+            DisplayItem::Path {
+                source: Some(s),
+                stroke,
+                ..
+            } if s.0 == "seg_notch" => Some(stroke.dash.clone()),
+            _ => None,
+        })
+        .collect();
+    assert!(!notch_dashes.is_empty());
+    assert!(
+        notch_dashes
+            .iter()
+            .all(|d| matches!(d, figra_scene::DashPattern::Solid)),
+        "segment in concave U-notch must remain visible (solid): {notch_dashes:?}"
+    );
+
+    let arm_dashes: Vec<_> = dl
+        .items
+        .iter()
+        .filter_map(|it| match it {
+            DisplayItem::Path {
+                source: Some(s),
+                stroke,
+                ..
+            } if s.0 == "seg_arm" => Some(stroke.dash.clone()),
+            _ => None,
+        })
+        .collect();
+    assert!(!arm_dashes.is_empty());
+    assert!(
+        arm_dashes
+            .iter()
+            .all(|d| matches!(d, figra_scene::DashPattern::Dashed)),
+        "segment under U-arm must be occluded (dashed): {arm_dashes:?}"
+    );
+}
+
+#[test]
+fn concave_solid_and_folded_surface_projections_preserve_true_footprint() {
+    // 1. L-shaped concave prism projection preserves all 6 vertices (convex hull would only have 5)
+    let prism_json = r#"{
+        "viewport": { "width": 460, "height": 380, "x_range": [-1, 3], "y_range": [-1, 3], "aspect_lock": true },
+        "axes": null,
+        "camera3d": { "yaw_deg": -90, "pitch_deg": 89, "zoom": 1.0, "show_axes": false },
+        "nodes": [
+            {
+                "id": "l_prism",
+                "kind": "solid3d",
+                "solid": {
+                    "type": "prism",
+                    "base": [[0, 0, 1], [2, 0, 1], [2, 1, 1], [1, 1, 1], [1, 2, 1], [0, 2, 1]],
+                    "extrude": [0, 0, 1]
+                },
+                "visible": true
+            },
+            {
+                "id": "proj_l",
+                "kind": "projection3d",
+                "target": "l_prism",
+                "plane": "xy",
+                "coord": 0,
+                "fill": { "color": "shaded_fill", "opacity": 0.3 }
+            }
+        ]
+    }"#;
+    let mut s1 = SceneSession::new(
+        CompiledScene::compile(Scene::from_json_str(prism_json).unwrap()).unwrap(),
+    );
+    let dl1 = s1.render(&HeuristicLabelMeasurer).unwrap();
+    let line_count = dl1
+        .items
+        .iter()
+        .find_map(|it| match it {
+            DisplayItem::Fill {
+                source: Some(s),
+                commands,
+                ..
+            } if s.0 == "proj_l" => Some(
+                commands
+                    .iter()
+                    .filter(|c| matches!(c, figra_core::PathCommand::LineTo { .. }))
+                    .count(),
+            ),
+            _ => None,
+        })
+        .expect("expected Fill for L-prism projection");
+    assert!(
+        line_count >= 5,
+        "L-shape footprint needs at least 6 vertices (5 LineTo), got {line_count}"
+    );
+
+    // 2. Folded parametric surface (u^2 - 1, v, u) folds over u=0 in XY projection
+    let fold_json = r#"{
+        "viewport": { "width": 460, "height": 380, "x_range": [-2, 2], "y_range": [-2, 2], "aspect_lock": true },
+        "axes": null,
+        "camera3d": { "auto_fit": true, "yaw_deg": -45, "pitch_deg": 35, "show_axes": true },
+        "nodes": [
+            {
+                "id": "folded",
+                "kind": "surface3d",
+                "def": {
+                    "type": "parametric",
+                    "x_expr": "u^2 - 1",
+                    "y_expr": "v",
+                    "z_expr": "u",
+                    "u_range": [-1, 1],
+                    "v_range": [-1, 1]
+                },
+                "u_steps": 10,
+                "v_steps": 6
+            },
+            {
+                "id": "proj_fold",
+                "kind": "projection3d",
+                "target": "folded",
+                "plane": "xy",
+                "coord": 0,
+                "fill": { "color": "shaded_fill", "opacity": 0.3 }
+            }
+        ]
+    }"#;
+    let mut s2 = SceneSession::new(
+        CompiledScene::compile(Scene::from_json_str(fold_json).unwrap()).unwrap(),
+    );
+    let r2 = s2.render_with_quality(&HeuristicLabelMeasurer).unwrap();
+    assert_ne!(r2.quality.status, figra_core::QualityStatus::Fail);
+    assert!(r2.display_list.items.iter().any(|it| matches!(
+        it,
+        DisplayItem::Fill { source: Some(s), commands, .. } if s.0 == "proj_fold" && !commands.is_empty()
+    )));
+}
+
+#[test]
+fn dual2_exact_tangents_and_cusp_extrema() {
+    let json = r#"{
+        "viewport": { "width": 460, "height": 340, "x_range": [-1, 3], "y_range": [-1, 3], "aspect_lock": true },
+        "axes": { "grid": true },
+        "nodes": [
+            { "id": "sq", "kind": "function_plot", "expr": "sqrt(x)", "domain": [0, 3] },
+            { "id": "par", "kind": "function_plot", "expr": "x^2", "domain": [-1.5, 1.5] },
+            { "id": "cusp", "kind": "function_plot", "expr": "|x - 0.5|", "domain": [-1, 2] },
+            {
+                "id": "tan_vert",
+                "kind": "tangent_line",
+                "curve": "sq",
+                "at": 0.0,
+                "span": { "radius": 1.0 }
+            },
+            {
+                "id": "tan_horiz",
+                "kind": "tangent_line",
+                "curve": "par",
+                "at": 0.0,
+                "span": { "radius": 1.0 }
+            },
+            {
+                "id": "cusp_min",
+                "kind": "point",
+                "def": { "type": "extrema", "curve": "cusp", "x_bracket": [-1, 2], "mode": "min" }
+            }
+        ]
+    }"#;
+    let scene = Scene::from_json_str(json).unwrap();
+    let mut session = SceneSession::new(CompiledScene::compile(scene).unwrap());
+    let dl = session.render(&HeuristicLabelMeasurer).unwrap();
+
+    let vert = session
+        .evaluated_line(&figra_scene::NodeId("tan_vert".into()))
+        .unwrap();
+    assert!(vert.dir[0].abs() < 1e-9 && (vert.dir[1].abs() - 1.0).abs() < 1e-9);
+
+    let horiz = session
+        .evaluated_line(&figra_scene::NodeId("tan_horiz".into()))
+        .unwrap();
+    assert!((horiz.dir[0].abs() - 1.0).abs() < 1e-9 && horiz.dir[1].abs() < 1e-9);
+
+    let cusp_pt = session
+        .evaluated_point(&figra_scene::NodeId("cusp_min".into()))
+        .unwrap();
+    assert!((cusp_pt.x - 0.5).abs() < 1e-6);
+    assert!(cusp_pt.y.abs() < 1e-6);
+    assert!(!dl.items.is_empty());
+}
+
+#[test]
+fn codex_review_3d_bowtie_micro_cube_and_singular_calculus_regressions() {
+    // 1. Coarse 2x2 twisted surface (u, v*cos(pi*u), v) produces bowtie quads whose diagonals preserve footprint
+    let bowtie_json = r#"{
+        "viewport": { "width": 460, "height": 380, "x_range": [-2, 3], "y_range": [-3, 3], "aspect_lock": true },
+        "axes": null,
+        "camera3d": { "auto_fit": true, "yaw_deg": -45, "pitch_deg": 35, "show_axes": true },
+        "nodes": [
+            {
+                "id": "twist",
+                "kind": "surface3d",
+                "def": {
+                    "type": "parametric",
+                    "x_expr": "u",
+                    "y_expr": "v*cos(pi*u)",
+                    "z_expr": "v",
+                    "u_range": [0, 2],
+                    "v_range": [0, 2]
+                },
+                "u_steps": 2,
+                "v_steps": 2
+            },
+            {
+                "id": "proj_twist",
+                "kind": "projection3d",
+                "target": "twist",
+                "plane": "xy",
+                "coord": 0,
+                "fill": { "color": "shaded_fill", "opacity": 0.3 }
+            }
+        ]
+    }"#;
+    let mut s1 = SceneSession::new(
+        CompiledScene::compile(Scene::from_json_str(bowtie_json).unwrap()).unwrap(),
+    );
+    let r1 = s1.render_with_quality(&HeuristicLabelMeasurer).unwrap();
+    assert_ne!(r1.quality.status, figra_core::QualityStatus::Fail);
+    assert!(r1.display_list.items.iter().any(|it| matches!(
+        it,
+        DisplayItem::Fill { source: Some(s), commands, .. } if s.0 == "proj_twist" && !commands.is_empty()
+    )));
+
+    // 2. Micro-scale cube (edge 5e-5, area 2.5e-9) preserves visible projection footprint
+    let tiny_json = r#"{
+        "viewport": { "width": 460, "height": 380, "x_range": [-0.00005, 0.0001], "y_range": [-0.00005, 0.0001], "aspect_lock": true },
+        "axes": null,
+        "camera3d": { "auto_fit": true, "yaw_deg": -45, "pitch_deg": 35, "show_axes": true, "axis_length": 0.00008 },
+        "nodes": [
+            {
+                "id": "tiny_box",
+                "kind": "solid3d",
+                "solid": { "type": "box", "min": [0, 0, 0], "max": [0.00005, 0.00005, 0.00005] }
+            },
+            {
+                "id": "proj_tiny",
+                "kind": "projection3d",
+                "target": "tiny_box",
+                "plane": "xy",
+                "coord": 0,
+                "fill": { "color": "shaded_fill", "opacity": 0.3 }
+            }
+        ]
+    }"#;
+    let mut s2 = SceneSession::new(
+        CompiledScene::compile(Scene::from_json_str(tiny_json).unwrap()).unwrap(),
+    );
+    let r2 = s2.render_with_quality(&HeuristicLabelMeasurer).unwrap();
+    assert_ne!(r2.quality.status, figra_core::QualityStatus::Fail);
+    assert!(r2.display_list.items.iter().any(|it| matches!(
+        it,
+        DisplayItem::Fill { source: Some(s), commands, .. } if s.0 == "proj_tiny" && !commands.is_empty()
+    )));
+
+    // 3. cbrt(x^3) at x=0 yields slope 1 tangent; max(sqrt(x), x) at x=-1 yields slope 1 tangent
+    let tan_json = r#"{
+        "viewport": { "width": 460, "height": 340, "x_range": [-2, 2], "y_range": [-2, 2], "aspect_lock": true },
+        "axes": { "grid": true },
+        "nodes": [
+            { "id": "cc", "kind": "function_plot", "expr": "cbrt(x^3)", "domain": [-1.5, 1.5] },
+            { "id": "mx", "kind": "function_plot", "expr": "max(sqrt(x), x)", "domain": [-1.5, 1.5] },
+            { "id": "tan_cc", "kind": "tangent_line", "curve": "cc", "at": 0.0, "span": { "radius": 1.0 } },
+            { "id": "tan_mx", "kind": "tangent_line", "curve": "mx", "at": -1.0, "span": { "radius": 1.0 } }
+        ]
+    }"#;
+    let mut s3 =
+        SceneSession::new(CompiledScene::compile(Scene::from_json_str(tan_json).unwrap()).unwrap());
+    s3.render(&HeuristicLabelMeasurer).unwrap();
+    let d_cc = s3
+        .evaluated_line(&figra_scene::NodeId("tan_cc".into()))
+        .unwrap()
+        .dir;
+    assert!(
+        (d_cc[0] - d_cc[1]).abs() < 1e-5,
+        "cbrt(x^3) at 0 must have slope 1, got dir={d_cc:?}"
+    );
+    let d_mx = s3
+        .evaluated_line(&figra_scene::NodeId("tan_mx".into()))
+        .unwrap()
+        .dir;
+    assert!(
+        (d_mx[0] - d_mx[1]).abs() < 1e-5,
+        "max(sqrt(x), x) at -1 must have slope 1, got dir={d_mx:?}"
+    );
+
+    // 4. abs(sqrt(x)) tangent at x=-1 and sqrt(x) stationary point in [-1, 1] fail cleanly
+    let undef_tan_json = r#"{
+        "viewport": { "width": 400, "height": 300, "x_range": [-2, 2], "y_range": [-2, 2] },
+        "nodes": [
+            { "id": "f", "kind": "function_plot", "expr": "abs(sqrt(x))" },
+            { "id": "t", "kind": "tangent_line", "curve": "f", "at": -1.0, "span": { "radius": 1.0 } }
+        ]
+    }"#;
+    let mut s4 = SceneSession::new(
+        CompiledScene::compile(Scene::from_json_str(undef_tan_json).unwrap()).unwrap(),
+    );
+    assert!(s4.render(&HeuristicLabelMeasurer).is_err());
+
+    let undef_stat_json = r#"{
+        "viewport": { "width": 400, "height": 300, "x_range": [-2, 2], "y_range": [-2, 2] },
+        "nodes": [
+            { "id": "f", "kind": "function_plot", "expr": "sqrt(x)" },
+            { "id": "p", "kind": "point", "def": { "type": "extrema", "curve": "f", "x_bracket": [-1, 1], "mode": "stationary" } }
+        ]
+    }"#;
+    let mut s5 = SceneSession::new(
+        CompiledScene::compile(Scene::from_json_str(undef_stat_json).unwrap()).unwrap(),
+    );
+    assert!(s5.render(&HeuristicLabelMeasurer).is_err());
+}

@@ -931,3 +931,147 @@ pub fn convex_hull_2d(pts: &[[f64; 2]]) -> Vec<[f64; 2]> {
     lower.extend(upper);
     lower
 }
+
+/// Computes an average unit normal for a 3D polygon face using Newell's method.
+pub fn face_normal_newell(vertices: &[Vec3], face: &[usize]) -> Option<Vec3> {
+    if face.len() < 3 {
+        return None;
+    }
+    let mut nx = 0.0;
+    let mut ny = 0.0;
+    let mut nz = 0.0;
+    let n = face.len();
+    for i in 0..n {
+        let a = *vertices.get(face[i])?;
+        let b = *vertices.get(face[(i + 1) % n])?;
+        nx += (a.y - b.y) * (a.z + b.z);
+        ny += (a.z - b.z) * (a.x + b.x);
+        nz += (a.x - b.x) * (a.y + b.y);
+    }
+    Vec3::new(nx, ny, nz).normalize()
+}
+
+fn triangulate_face_3d(vertices: &[Vec3], face: &[usize]) -> Vec<[usize; 3]> {
+    if face.len() < 3 {
+        return Vec::new();
+    }
+    if face.len() == 3 {
+        return vec![[face[0], face[1], face[2]]];
+    }
+    let Some(normal) = face_normal_newell(vertices, face) else {
+        return if face.len() == 4 {
+            vec![[face[0], face[1], face[2]], [face[0], face[2], face[3]]]
+        } else {
+            Vec::new()
+        };
+    };
+    let ref_axis = if normal.x.abs() < 0.9 {
+        Vec3::new(1.0, 0.0, 0.0)
+    } else {
+        Vec3::new(0.0, 1.0, 0.0)
+    };
+    let Some(u) = normal.cross(ref_axis).normalize() else {
+        return Vec::new();
+    };
+    let v = normal.cross(u);
+    let origin = vertices[face[0]];
+    let poly2d: Vec<[f64; 2]> = face
+        .iter()
+        .filter_map(|&idx| {
+            vertices.get(idx).map(|p| {
+                let d = p.sub(origin);
+                [d.dot(u), d.dot(v)]
+            })
+        })
+        .collect();
+    if poly2d.len() != face.len() {
+        return Vec::new();
+    }
+    crate::poly2d::triangulate_polygon_2d(&poly2d)
+        .into_iter()
+        .map(|[i0, i1, i2]| [face[i0], face[i1], face[i2]])
+        .collect()
+}
+
+/// Triangulates a convex or concave 3D face on its Newell tangent plane and appends screen occluders.
+pub fn push_occluder_face(
+    vertices: &[Vec3],
+    face: &[usize],
+    cam: &Camera3DTransform,
+    out: &mut Vec<OccluderTri3d>,
+) {
+    for [v0, v1, v2] in triangulate_face_3d(vertices, face) {
+        if let Some(tri) = OccluderTri3d::from_points(vertices[v0], vertices[v1], vertices[v2], cam)
+        {
+            out.push(tri);
+        }
+    }
+}
+
+/// Computes the exact 2D union footprint of projected 3D faces on `plane = coord`, preserving outer loops and holes.
+pub fn project_faces_footprint<F, I>(
+    vertices: &[Vec3],
+    faces: I,
+    plane: Plane3d,
+    coord: f64,
+) -> Vec<Vec<Vec3>>
+where
+    F: AsRef<[usize]>,
+    I: IntoIterator<Item = F>,
+{
+    let mut polys2d = Vec::new();
+    for face in faces {
+        let indices = face.as_ref();
+        if indices.len() < 3 {
+            continue;
+        }
+        // Split quads along mesh diagonals before 2D projection so twisted/folded quads cannot
+        // self-intersect into bowties whose signed areas cancel out.
+        if indices.len() == 4 {
+            if let (Some(v0), Some(v1), Some(v2), Some(v3)) = (
+                vertices.get(indices[0]),
+                vertices.get(indices[1]),
+                vertices.get(indices[2]),
+                vertices.get(indices[3]),
+            ) {
+                let p0 = plane_coords_2d(*v0, plane);
+                let p1 = plane_coords_2d(*v1, plane);
+                let p2 = plane_coords_2d(*v2, plane);
+                let p3 = plane_coords_2d(*v3, plane);
+                polys2d.push(vec![p0, p1, p2]);
+                polys2d.push(vec![p0, p2, p3]);
+            }
+        } else {
+            for [v0, v1, v2] in triangulate_face_3d(vertices, indices) {
+                if let (Some(p0), Some(p1), Some(p2)) =
+                    (vertices.get(v0), vertices.get(v1), vertices.get(v2))
+                {
+                    polys2d.push(vec![
+                        plane_coords_2d(*p0, plane),
+                        plane_coords_2d(*p1, plane),
+                        plane_coords_2d(*p2, plane),
+                    ]);
+                }
+            }
+        }
+    }
+    let shapes = crate::poly2d::union_polygons_2d(&polys2d);
+    let mut loops = Vec::new();
+    for shape in shapes {
+        loops.push(
+            shape
+                .outer
+                .into_iter()
+                .map(|uv| lift_plane_2d(uv, plane, coord))
+                .collect(),
+        );
+        for hole in shape.holes {
+            loops.push(
+                hole.into_iter()
+                    .map(|uv| lift_plane_2d(uv, plane, coord))
+                    .collect(),
+            );
+        }
+    }
+    loops
+}

@@ -21,22 +21,22 @@ use crate::quality::{RenderWithQuality, audit_render};
 use crate::scene3d::{
     Camera3DTransform, OccluderTri3d, SolidMesh3d, SurfaceQuadMesh3d, Vec3, build_box_mesh,
     build_cone_mesh, build_cylinder_mesh, build_grid_surface_mesh, build_polyhedron_mesh,
-    build_prism_mesh, build_pyramid_mesh, build_sphere_mesh, convex_hull_2d, emit_3d_axes,
-    foot_on_line_3d, foot_on_plane_3d, lift_plane_2d, plane_coords_2d, project_point_to_plane,
+    build_prism_mesh, build_pyramid_mesh, build_sphere_mesh, emit_3d_axes, foot_on_line_3d,
+    foot_on_plane_3d, project_faces_footprint, project_point_to_plane, push_occluder_face,
     solid_silhouette_segments, split_edge_visibility,
 };
 use crate::viewport::ViewportTransform;
 use figra_expr::{
-    CompiledExpr, SamplePoint, SamplerConfig, clip_polygon_half_plane, derivative_1, find_extremum,
-    find_roots, sample_function, sample_implicit, sample_inequality_regions, sample_parametric,
-    sample_polar,
+    CompiledExpr, SamplePoint, SamplerConfig, clip_polygon_half_plane, find_extremum_jet,
+    find_roots, minimize_1d, sample_function, sample_implicit, sample_inequality_regions,
+    sample_parametric, sample_polar,
 };
 use figra_scene::{
     AngleMarkKind, AsymptoteKind, AxesConfig, AxesMode, BandSpan, BraceEndpoint, BraceSide,
     Camera3D, CircleDef, ColorRole, ColorSpec, CurveBound, DashPattern, Direction8, ExprOrNum,
     ExtremaMode, InequalityOp, InfBound, IntersectionSelector, IntervalBound, LabelAnchor,
     LabelPlacement, LineDef, LineRef, LineSpan, LineSpanKeyword, NodeId, NodeKind, NodeLabel,
-    Plane3d, Point3dDef, PointDef, PointMarker, PolarBound, RevolveAxis, ScalarRef, ScanDirection,
+    Point3dDef, PointDef, PointMarker, PolarBound, RevolveAxis, ScalarRef, ScanDirection,
     SceneNode, ScreenPoint, Solid3dDef, StrokeStyle, Surface3dDef, TangentAt, TangentAtTagged,
     ThemeMode, TickSpec, VecEndpoint2d, VecEndpoint3d, Viewport, WorldPoint,
 };
@@ -331,54 +331,32 @@ impl SceneSession {
                     }) => {
                         let params = self.collect_param_map();
                         let (lo, hi) = if *d0 <= *d1 { (*d0, *d1) } else { (*d1, *d0) };
-                        let steps = 96usize;
-                        let dt = (hi - lo) / steps as f64;
-                        let mut best_t = lo;
-                        let mut best_d2 = f64::INFINITY;
-                        for i in 0..=steps {
-                            let t = if i == steps { hi } else { lo + i as f64 * dt };
-                            let px = x_expr.eval_with_var(&params, var, t);
-                            let py = y_expr.eval_with_var(&params, var, t);
-                            if px.is_finite() && py.is_finite() {
-                                let d2 = (px - pt.x).powi(2) + (py - pt.y).powi(2);
-                                if d2 < best_d2 {
-                                    best_d2 = d2;
-                                    best_t = t;
-                                }
-                            }
-                        }
-                        let mut a = (best_t - dt).max(lo);
-                        let mut b = (best_t + dt).min(hi);
-                        const PHI: f64 = 0.618_033_988_749_894_9;
+                        let bx = x_expr.bind_1(&params, var);
+                        let by = y_expr.bind_1(&params, var);
                         let dist2 = |t: f64| -> f64 {
-                            let px = x_expr.eval_with_var(&params, var, t);
-                            let py = y_expr.eval_with_var(&params, var, t);
+                            let px = bx.eval(t);
+                            let py = by.eval(t);
                             if px.is_finite() && py.is_finite() {
                                 (px - pt.x).powi(2) + (py - pt.y).powi(2)
                             } else {
                                 f64::INFINITY
                             }
                         };
-                        let mut x1 = b - PHI * (b - a);
-                        let mut x2 = a + PHI * (b - a);
-                        let mut f1 = dist2(x1);
-                        let mut f2 = dist2(x2);
-                        for _ in 0..28 {
-                            if f1 < f2 {
-                                b = x2;
-                                x2 = x1;
-                                f2 = f1;
-                                x1 = b - PHI * (b - a);
-                                f1 = dist2(x1);
-                            } else {
-                                a = x1;
-                                x1 = x2;
-                                f1 = f2;
-                                x2 = a + PHI * (b - a);
-                                f2 = dist2(x2);
+                        let steps = 96usize;
+                        let dt = (hi - lo) / steps as f64;
+                        let mut best_t = lo;
+                        let mut best_d2 = f64::INFINITY;
+                        for i in 0..=steps {
+                            let t = if i == steps { hi } else { lo + i as f64 * dt };
+                            let d2 = dist2(t);
+                            if d2 < best_d2 {
+                                best_d2 = d2;
+                                best_t = t;
                             }
                         }
-                        0.5 * (a + b)
+                        let a = (best_t - dt).max(lo);
+                        let b = (best_t + dt).min(hi);
+                        minimize_1d(&dist2, a, b, 1e-10)
                     }
                     Some(EvaluatedNode::Circle(c)) => (pt.y - c.center.y).atan2(pt.x - c.center.x),
                     Some(EvaluatedNode::Polar { domain, .. }) => {

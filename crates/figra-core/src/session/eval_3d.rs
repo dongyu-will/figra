@@ -1,4 +1,3 @@
-use super::emit_3d::project_surface_boundary_loops;
 use super::*;
 
 impl SceneSession {
@@ -155,15 +154,13 @@ impl SceneSession {
                         let z_c = self.compiled.expr_cache.get(z_expr).unwrap();
                         let u_name = u_var.as_deref().unwrap_or("x");
                         let v_name = v_var.as_deref().unwrap_or("y");
-                        let mut env = params.clone();
+                        let z_bound = z_c.bind_2(params, u_name, v_name);
                         let mut grid = Vec::with_capacity((nu + 1) * (nv + 1));
                         for iu in 0..=nu {
                             let u = u_lo + (u_hi - u_lo) * (iu as f64 / nu as f64);
-                            env.insert(u_name.to_owned(), u);
                             for iv in 0..=nv {
                                 let v = v_lo + (v_hi - v_lo) * (iv as f64 / nv as f64);
-                                env.insert(v_name.to_owned(), v);
-                                let z = z_c.eval_with_map(&env);
+                                let z = z_bound.eval(u, v);
                                 grid.push((z.is_finite()).then_some(Vec3::new(u, v, z)));
                             }
                         }
@@ -187,17 +184,17 @@ impl SceneSession {
                         let zc = self.compiled.expr_cache.get(z_expr).unwrap();
                         let u_name = u_var.as_deref().unwrap_or("u");
                         let v_name = v_var.as_deref().unwrap_or("v");
-                        let mut env = params.clone();
+                        let xb = xc.bind_2(params, u_name, v_name);
+                        let yb = yc.bind_2(params, u_name, v_name);
+                        let zb = zc.bind_2(params, u_name, v_name);
                         let mut grid = Vec::with_capacity((nu + 1) * (nv + 1));
                         for iu in 0..=nu {
                             let u = u_lo + (u_hi - u_lo) * (iu as f64 / nu as f64);
-                            env.insert(u_name.to_owned(), u);
                             for iv in 0..=nv {
                                 let v = v_lo + (v_hi - v_lo) * (iv as f64 / nv as f64);
-                                env.insert(v_name.to_owned(), v);
-                                let x = xc.eval_with_map(&env);
-                                let y = yc.eval_with_map(&env);
-                                let z = zc.eval_with_map(&env);
+                                let x = xb.eval(u, v);
+                                let y = yb.eval(u, v);
+                                let z = zb.eval(u, v);
                                 grid.push(
                                     (x.is_finite() && y.is_finite() && z.is_finite())
                                         .then_some(Vec3::new(x, y, z)),
@@ -232,10 +229,11 @@ impl SceneSession {
                     RevolveAxis::Y => "y",
                     RevolveAxis::Z => "z",
                 });
+                let comp_bound = comp.bind_1(params, vname);
                 let mut grid = Vec::with_capacity((nu + 1) * (nv + 1));
                 for iu in 0..=nu {
                     let s = d0 + (d1 - d0) * (iu as f64 / nu as f64);
-                    let r = comp.eval_with_var(params, vname, s);
+                    let r = comp_bound.eval(s);
                     for iv in 0..=nv {
                         let th = th0 + (th1 - th0) * (iv as f64 / nv as f64);
                         let (st, ct) = th.sin_cos();
@@ -275,14 +273,17 @@ impl SceneSession {
                 let yc = self.compiled.expr_cache.get(y_expr).unwrap();
                 let zc = self.compiled.expr_cache.get(z_expr).unwrap();
                 let vname = var.as_deref().unwrap_or("t");
+                let xb = xc.bind_1(params, vname);
+                let yb = yc.bind_1(params, vname);
+                let zb = zc.bind_1(params, vname);
                 let n = (*steps).clamp(2, 512);
                 let mut segments: Vec<Vec<Vec3>> = Vec::new();
                 let mut cur: Vec<Vec3> = Vec::new();
                 for i in 0..=n {
                     let t = d0 + (d1 - d0) * (i as f64 / n as f64);
-                    let x = xc.eval_with_var(params, vname, t);
-                    let y = yc.eval_with_var(params, vname, t);
-                    let z = zc.eval_with_var(params, vname, t);
+                    let x = xb.eval(t);
+                    let y = yb.eval(t);
+                    let z = zb.eval(t);
                     if x.is_finite() && y.is_finite() && z.is_finite() {
                         cur.push(Vec3::new(x, y, z));
                     } else if !cur.is_empty() {
@@ -375,7 +376,15 @@ impl SceneSession {
                         }
                     }
                     EvaluatedNode::Surface3d(mesh) => {
-                        polygons = project_surface_boundary_loops(mesh, *plane, c_val);
+                        polygons = project_faces_footprint(
+                            &mesh.vertices,
+                            mesh.quads
+                                .iter()
+                                .map(|q| q.as_slice())
+                                .chain(mesh.cap_faces.iter().map(|c| c.as_slice())),
+                            *plane,
+                            c_val,
+                        );
                         if *drop_lines > 0
                             && let Some(outer) = polygons.first()
                             && !outer.is_empty()
@@ -406,19 +415,15 @@ impl SceneSession {
                         }
                     }
                     EvaluatedNode::Solid3d(mesh) => {
-                        let pts2d: Vec<[f64; 2]> = mesh
-                            .vertices
-                            .iter()
-                            .map(|p| plane_coords_2d(*p, *plane))
-                            .collect();
-                        let hull2d = convex_hull_2d(&pts2d);
-                        let hull3d: Vec<Vec3> = hull2d
-                            .iter()
-                            .map(|uv| lift_plane_2d(*uv, *plane, c_val))
-                            .collect();
-                        if *drop_lines > 0 && !hull3d.is_empty() && !mesh.vertices.is_empty() {
-                            let step = (hull3d.len() / (*drop_lines).max(1)).max(1);
-                            for h in hull3d.iter().step_by(step).take(*drop_lines) {
+                        polygons =
+                            project_faces_footprint(&mesh.vertices, &mesh.faces, *plane, c_val);
+                        if *drop_lines > 0
+                            && let Some(outer) = polygons.first()
+                            && !outer.is_empty()
+                            && !mesh.vertices.is_empty()
+                        {
+                            let step = (outer.len() / (*drop_lines).max(1)).max(1);
+                            for h in outer.iter().step_by(step).take(*drop_lines) {
                                 if let Some(src) = mesh.vertices.iter().min_by(|a, b| {
                                     let da =
                                         project_point_to_plane(**a, *plane, c_val).sub(*h).len();
@@ -432,9 +437,6 @@ impl SceneSession {
                                     }
                                 }
                             }
-                        }
-                        if hull3d.len() >= 3 {
-                            polygons.push(hull3d);
                         }
                     }
                     _ => {

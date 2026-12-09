@@ -163,14 +163,15 @@ impl SceneSession {
                     x_range: [x0.max(tf.world_x_range[0]), x1.min(tf.world_x_range[1])],
                     ..sampler_cfg
                 };
-                let branches = sample_function(&|x| expr.eval_with_var(params, &var, x), &cfg);
+                let bound = expr.bind_1(params, &var);
+                let branches = sample_function(&|x| bound.eval(x), &cfg);
                 self.emit_sampled_branches(
                     node,
                     &branches,
                     style,
                     true,
                     tf,
-                    Some(&|p| WorldPoint::new(p, expr.eval_with_var(params, &var, p))),
+                    Some(&|p| WorldPoint::new(p, bound.eval(p))),
                     measurer,
                     items,
                     obstacles,
@@ -187,28 +188,17 @@ impl SceneSession {
                     domain,
                 },
             ) => {
-                let branches = sample_parametric(
-                    &|t| {
-                        (
-                            x_expr.eval_with_var(params, &var, t),
-                            y_expr.eval_with_var(params, &var, t),
-                        )
-                    },
-                    domain,
-                    &sampler_cfg,
-                );
+                let bx = x_expr.bind_1(params, &var);
+                let by = y_expr.bind_1(params, &var);
+                let branches =
+                    sample_parametric(&|t| (bx.eval(t), by.eval(t)), domain, &sampler_cfg);
                 self.emit_sampled_branches(
                     node,
                     &branches,
                     style,
                     true,
                     tf,
-                    Some(&|t| {
-                        WorldPoint::new(
-                            x_expr.eval_with_var(params, &var, t),
-                            y_expr.eval_with_var(params, &var, t),
-                        )
-                    }),
+                    Some(&|t| WorldPoint::new(bx.eval(t), by.eval(t))),
                     measurer,
                     items,
                     obstacles,
@@ -224,11 +214,8 @@ impl SceneSession {
                     domain,
                 },
             ) => {
-                let branches = sample_polar(
-                    &|th| r_expr.eval_with_var(params, &var, th),
-                    domain,
-                    &sampler_cfg,
-                );
+                let br = r_expr.bind_1(params, &var);
+                let branches = sample_polar(&|th| br.eval(th), domain, &sampler_cfg);
                 self.emit_sampled_branches(
                     node,
                     &branches,
@@ -236,7 +223,7 @@ impl SceneSession {
                     true,
                     tf,
                     Some(&|th| {
-                        let r = r_expr.eval_with_var(params, &var, th);
+                        let r = br.eval(th);
                         WorldPoint::new(r * th.cos(), r * th.sin())
                     }),
                     measurer,
@@ -247,8 +234,9 @@ impl SceneSession {
                 )?;
             }
             (NodeKind::ImplicitPlot { style, .. }, EvaluatedNode::Implicit(expr)) => {
+                let bound = expr.bind_2(params, "x", "y");
                 let branches = sample_implicit(
-                    &|x, y| expr.eval_with_xy(params, x, y),
+                    &|x, y| bound.eval(x, y),
                     tf.world_x_range,
                     tf.world_y_range,
                     96,
@@ -685,8 +673,8 @@ impl SceneSession {
                             x_range: [x0, x1],
                             ..sampler_cfg
                         };
-                        let sampled =
-                            sample_function(&|x| br.expr.eval_with_var(params, &var, x), &cfg);
+                        let bound = br.expr.bind_1(params, &var);
+                        let sampled = sample_function(&|x| bound.eval(x), &cfg);
                         for sub in sampled {
                             if sub.len() < 2 {
                                 continue;
@@ -939,12 +927,13 @@ impl SceneSession {
                 let cell_h_w = (y1 - y0) / grid_y as f64;
                 let cell_px = (cell_w_w * tf.scale_x).min(cell_h_w * tf.scale_y);
                 let half = 0.5 * cell_px * length_factor;
+                let bound = dy_dx_expr.bind_2(params, "x", "y");
                 let mut cmds = Vec::new();
                 for j in 0..grid_y {
                     let y = y0 + (j as f64 + 0.5) * cell_h_w;
                     for i in 0..grid_x {
                         let x = x0 + (i as f64 + 0.5) * cell_w_w;
-                        let m = dy_dx_expr.eval_with_xy(params, x, y);
+                        let m = bound.eval(x, y);
                         if !m.is_finite() {
                             continue;
                         }

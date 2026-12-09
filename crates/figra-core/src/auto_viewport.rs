@@ -132,11 +132,13 @@ impl SceneSession {
                     var,
                     domain: [d0, d1],
                 } => {
+                    let bx = x_expr.bind_1(&params, var);
+                    let by = y_expr.bind_1(&params, var);
                     let steps = 96usize;
                     for i in 0..=steps {
                         let t = d0 + (d1 - d0) * (i as f64 / steps as f64);
-                        let x = x_expr.eval_with_var(&params, var, t);
-                        let y = y_expr.eval_with_var(&params, var, t);
+                        let x = bx.eval(t);
+                        let y = by.eval(t);
                         push_xy(&mut hard_xs, &mut hard_ys, x, y);
                     }
                 }
@@ -145,10 +147,11 @@ impl SceneSession {
                     var,
                     domain: [d0, d1],
                 } => {
+                    let br = r_expr.bind_1(&params, var);
                     let steps = 96usize;
                     for i in 0..=steps {
                         let th = d0 + (d1 - d0) * (i as f64 / steps as f64);
-                        let r = r_expr.eval_with_var(&params, var, th);
+                        let r = br.eval(th);
                         if r.is_finite() {
                             push_xy(&mut hard_xs, &mut hard_ys, r * th.cos(), r * th.sin());
                         }
@@ -159,10 +162,11 @@ impl SceneSession {
                         let [d0, d1] = br.domain;
                         push_finite(&mut hard_xs, d0);
                         push_finite(&mut hard_xs, d1);
+                        let bound = br.expr.bind_1(&params, var);
                         let steps = 48usize;
                         for i in 0..=steps {
                             let x = d0 + (d1 - d0) * (i as f64 / steps as f64);
-                            let y = br.expr.eval_with_var(&params, var, x);
+                            let y = bound.eval(x);
                             if y.is_finite() && y.abs() <= 1e5 {
                                 push_finite(&mut curve_xs, x);
                                 push_finite(&mut curve_ys, y);
@@ -208,6 +212,7 @@ impl SceneSession {
                     } else {
                         self.viewport.y_range
                     };
+                    let bound = expr.bind_2(&params, "x", "y");
                     let n = 36usize;
                     for ix in 0..n {
                         let x0 = xr[0] + (xr[1] - xr[0]) * (ix as f64 / n as f64);
@@ -216,10 +221,10 @@ impl SceneSession {
                             let y0 = yr[0] + (yr[1] - yr[0]) * (iy as f64 / n as f64);
                             let y1 = yr[0] + (yr[1] - yr[0]) * ((iy + 1) as f64 / n as f64);
                             let vals = [
-                                expr.eval_with_xy(&params, x0, y0),
-                                expr.eval_with_xy(&params, x1, y0),
-                                expr.eval_with_xy(&params, x1, y1),
-                                expr.eval_with_xy(&params, x0, y1),
+                                bound.eval(x0, y0),
+                                bound.eval(x1, y0),
+                                bound.eval(x1, y1),
+                                bound.eval(x0, y1),
                             ];
                             if vals.iter().all(|v| v.is_finite()) {
                                 let has_pos = vals.iter().any(|v| *v >= 0.0);
@@ -452,6 +457,7 @@ fn sample_func_into(
     xs: &mut Vec<f64>,
     ys: &mut Vec<f64>,
 ) {
+    let bound = expr.bind_1(params, var);
     let steps = 128usize;
     for i in 0..=steps {
         let x = if i == steps {
@@ -459,7 +465,7 @@ fn sample_func_into(
         } else {
             x0 + (x1 - x0) * (i as f64 / steps as f64)
         };
-        let y = expr.eval_with_var(params, var, x);
+        let y = bound.eval(x);
         if y.is_finite() && y.abs() <= 1e5 {
             xs.push(x);
             ys.push(y);

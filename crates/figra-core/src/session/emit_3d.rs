@@ -49,16 +49,8 @@ impl SceneSession {
                 ) => {
                     if vertices.len() >= 3 {
                         if *occludes {
-                            for i in 1..vertices.len() - 1 {
-                                if let Some(tri) = OccluderTri3d::from_points(
-                                    vertices[0],
-                                    vertices[i],
-                                    vertices[i + 1],
-                                    &cam_tf,
-                                ) {
-                                    occluders.push(tri);
-                                }
-                            }
+                            let face: Vec<usize> = (0..vertices.len()).collect();
+                            push_occluder_face(vertices, &face, &cam_tf, &mut occluders);
                         }
                         if let Some(f) = fill {
                             let mut pts = Vec::with_capacity(vertices.len());
@@ -86,16 +78,7 @@ impl SceneSession {
                             continue;
                         }
                         if *occludes {
-                            for i in 1..face.len() - 1 {
-                                if let Some(tri) = OccluderTri3d::from_points(
-                                    mesh.vertices[face[0]],
-                                    mesh.vertices[face[i]],
-                                    mesh.vertices[face[i + 1]],
-                                    &cam_tf,
-                                ) {
-                                    occluders.push(tri);
-                                }
-                            }
+                            push_occluder_face(&mesh.vertices, face, &cam_tf, &mut occluders);
                         }
                         if let Some(f) = fill {
                             let mut pts = Vec::with_capacity(face.len());
@@ -189,16 +172,7 @@ impl SceneSession {
                             continue;
                         }
                         if *occludes {
-                            for i in 1..cap.len() - 1 {
-                                if let Some(tri) = OccluderTri3d::from_points(
-                                    mesh.vertices[cap[0]],
-                                    mesh.vertices[cap[i]],
-                                    mesh.vertices[cap[i + 1]],
-                                    &cam_tf,
-                                ) {
-                                    occluders.push(tri);
-                                }
-                            }
+                            push_occluder_face(&mesh.vertices, cap, &cam_tf, &mut occluders);
                         }
                         let mut pts = Vec::with_capacity(cap.len());
                         let mut depth_sum = 0.0;
@@ -705,195 +679,4 @@ impl SceneSession {
 
         Ok(())
     }
-}
-
-pub(super) fn project_surface_boundary_loops(
-    mesh: &SurfaceQuadMesh3d,
-    plane: Plane3d,
-    c_val: f64,
-) -> Vec<Vec<Vec3>> {
-    if mesh.vertices.is_empty() {
-        return Vec::new();
-    }
-    let mut pts2d = Vec::with_capacity(mesh.vertices.len());
-    let mut weld_map: HashMap<(i64, i64), usize> = HashMap::new();
-    let mut welded_sum: Vec<[f64; 2]> = Vec::new();
-    let mut welded_cnt: Vec<usize> = Vec::new();
-    let mut v_to_wid = Vec::with_capacity(mesh.vertices.len());
-
-    for &v in &mesh.vertices {
-        let uv = plane_coords_2d(v, plane);
-        pts2d.push(uv);
-        let key = ((uv[0] * 1e4).round() as i64, (uv[1] * 1e4).round() as i64);
-        let wid = *weld_map.entry(key).or_insert_with(|| {
-            let id = welded_sum.len();
-            welded_sum.push([0.0, 0.0]);
-            welded_cnt.push(0);
-            id
-        });
-        if uv[0].is_finite() && uv[1].is_finite() {
-            welded_sum[wid][0] += uv[0];
-            welded_sum[wid][1] += uv[1];
-            welded_cnt[wid] += 1;
-        }
-        v_to_wid.push(wid);
-    }
-
-    let welded_pts: Vec<[f64; 2]> = welded_sum
-        .into_iter()
-        .zip(welded_cnt)
-        .map(|(s, c)| {
-            if c > 0 {
-                [s[0] / c as f64, s[1] / c as f64]
-            } else {
-                [0.0, 0.0]
-            }
-        })
-        .collect();
-
-    let mut edge_counts: HashMap<(usize, usize), usize> = HashMap::new();
-    let mut add_face = |indices: &[usize]| {
-        let mut ring: Vec<usize> = Vec::with_capacity(indices.len());
-        for &vi in indices {
-            let wid = v_to_wid[vi];
-            if ring.last() != Some(&wid) {
-                ring.push(wid);
-            }
-        }
-        if ring.len() >= 2 && ring.first() == ring.last() {
-            ring.pop();
-        }
-        if ring.len() < 3 {
-            return;
-        }
-        for i in 0..ring.len() {
-            let a = ring[i];
-            let b = ring[(i + 1) % ring.len()];
-            if a != b {
-                let key = if a < b { (a, b) } else { (b, a) };
-                *edge_counts.entry(key).or_insert(0) += 1;
-            }
-        }
-    };
-
-    for q in &mesh.quads {
-        add_face(q);
-    }
-    for cap in &mesh.cap_faces {
-        add_face(cap);
-    }
-
-    let mut adj: HashMap<usize, Vec<usize>> = HashMap::new();
-    let mut boundary_edges: Vec<(usize, usize)> = Vec::new();
-    for (&(a, b), &cnt) in &edge_counts {
-        if cnt == 1 {
-            adj.entry(a).or_default().push(b);
-            adj.entry(b).or_default().push(a);
-            boundary_edges.push((a, b));
-        }
-    }
-    boundary_edges.sort_unstable();
-
-    let mut used: HashSet<(usize, usize)> = HashSet::new();
-    let mut loops2d: Vec<(f64, Vec<[f64; 2]>)> = Vec::new();
-
-    for (start, first_next) in boundary_edges {
-        let ek = if start < first_next {
-            (start, first_next)
-        } else {
-            (first_next, start)
-        };
-        if used.contains(&ek) {
-            continue;
-        }
-        used.insert(ek);
-        let mut loop_ids = vec![start, first_next];
-        let mut prev = start;
-        let mut curr = first_next;
-
-        for _ in 0..welded_pts.len() + 2 {
-            if curr == start {
-                break;
-            }
-            let Some(neighbors) = adj.get(&curr) else {
-                break;
-            };
-            let p_prev = welded_pts[prev];
-            let p_curr = welded_pts[curr];
-            let in_dx = p_curr[0] - p_prev[0];
-            let in_dy = p_curr[1] - p_prev[1];
-            let mut best: Option<(f64, usize)> = None;
-            for &cand in neighbors {
-                let ck = if curr < cand {
-                    (curr, cand)
-                } else {
-                    (cand, curr)
-                };
-                if used.contains(&ck) {
-                    continue;
-                }
-                let p_cand = welded_pts[cand];
-                let out_dx = p_cand[0] - p_curr[0];
-                let out_dy = p_cand[1] - p_curr[1];
-                let dot = in_dx * out_dx + in_dy * out_dy;
-                let cross = in_dx * out_dy - in_dy * out_dx;
-                let ang = cross.atan2(dot).abs();
-                if best.is_none_or(|(best_ang, _)| ang < best_ang) {
-                    best = Some((ang, cand));
-                }
-            }
-            let Some((_, next_v)) = best else {
-                break;
-            };
-            let ck = if curr < next_v {
-                (curr, next_v)
-            } else {
-                (next_v, curr)
-            };
-            used.insert(ck);
-            if next_v == start {
-                break;
-            }
-            loop_ids.push(next_v);
-            prev = curr;
-            curr = next_v;
-        }
-
-        if loop_ids.len() >= 3 {
-            let poly: Vec<[f64; 2]> = loop_ids.into_iter().map(|id| welded_pts[id]).collect();
-            let mut area2 = 0.0_f64;
-            for i in 0..poly.len() {
-                let p = poly[i];
-                let q = poly[(i + 1) % poly.len()];
-                area2 += p[0] * q[1] - q[0] * p[1];
-            }
-            let abs_area = 0.5 * area2.abs();
-            if abs_area > 1e-8 {
-                loops2d.push((abs_area, poly));
-            }
-        }
-    }
-
-    if loops2d.is_empty() {
-        let hull2d = convex_hull_2d(&pts2d);
-        if hull2d.len() >= 3 {
-            return vec![
-                hull2d
-                    .into_iter()
-                    .map(|uv| lift_plane_2d(uv, plane, c_val))
-                    .collect(),
-            ];
-        }
-        return Vec::new();
-    }
-
-    loops2d.sort_by(|a, b| b.0.total_cmp(&a.0));
-    loops2d
-        .into_iter()
-        .map(|(_, poly)| {
-            poly.into_iter()
-                .map(|uv| lift_plane_2d(uv, plane, c_val))
-                .collect()
-        })
-        .collect()
 }

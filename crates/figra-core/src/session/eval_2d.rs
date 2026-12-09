@@ -510,10 +510,14 @@ impl SceneSession {
                         Vec::new()
                     }
                 } else {
+                    let bound_list: Vec<_> = compiled_list
+                        .iter()
+                        .map(|(comp, op)| (comp.bind_2(params, "x", "y"), *op))
+                        .collect();
                     let eval_max = |x: f64, y: f64| -> f64 {
                         let mut m = f64::NEG_INFINITY;
-                        for (comp, op) in &compiled_list {
-                            let v = comp.eval_with_xy(params, x, y);
+                        for (bound, op) in &bound_list {
+                            let v = bound.eval(x, y);
                             if !v.is_finite() {
                                 return 1.0;
                             }
@@ -828,20 +832,19 @@ impl SceneSession {
                         reason: format!("extrema curve `{}` must be function_plot", curve.0),
                     });
                 };
-                let f = |x: f64| expr.eval_with_var(params, var, x);
+                let bound = expr.bind_1(params, var);
                 let (maximize, stationary_only) = match mode {
                     ExtremaMode::Max => (true, false),
                     ExtremaMode::Min => (false, false),
                     ExtremaMode::Stationary => (true, true),
                 };
                 let x_opt =
-                    find_extremum(&f, lo, hi, maximize, stationary_only).ok_or_else(|| {
-                        CoreError::Eval {
+                    find_extremum_jet(&|x| bound.eval_jet(x), lo, hi, maximize, stationary_only)
+                        .ok_or_else(|| CoreError::Eval {
                             node: id.to_owned(),
                             reason: "failed to locate extremum".to_owned(),
-                        }
-                    })?;
-                Ok(WorldPoint::new(x_opt, f(x_opt)))
+                        })?;
+                Ok(WorldPoint::new(x_opt, bound.eval(x_opt)))
             }
             PointDef::Intersection { a, b, selector } => {
                 let candidates = self.solve_intersections(id, a, b, params, tf)?;
@@ -907,12 +910,13 @@ impl SceneSession {
                 if x_lo > x_hi {
                     return Ok(Vec::new());
                 }
-                let diff =
-                    |x: f64| ea.eval_with_var(params, va, x) - eb.eval_with_var(params, vb, x);
+                let ba = ea.bind_1(params, va);
+                let bb = eb.bind_1(params, vb);
+                let diff = |x: f64| ba.eval(x) - bb.eval(x);
                 let roots = find_roots(&diff, x_lo, x_hi, 256);
                 Ok(roots
                     .into_iter()
-                    .map(|x| WorldPoint::new(x, ea.eval_with_var(params, va, x)))
+                    .map(|x| WorldPoint::new(x, ba.eval(x)))
                     .collect())
             }
             (Some(EvaluatedNode::Function { expr, var, domain }), _) if line_from(nb).is_some() => {
@@ -959,14 +963,15 @@ impl SceneSession {
         if x_lo > x_hi {
             return Ok(Vec::new());
         }
+        let bound = expr.bind_1(params, var);
         let diff = |x: f64| {
             let y_line = line.p.y + slope * (x - line.p.x);
-            expr.eval_with_var(params, var, x) - y_line
+            bound.eval(x) - y_line
         };
         let roots = find_roots(&diff, x_lo, x_hi, 256);
         Ok(roots
             .into_iter()
-            .map(|x| WorldPoint::new(x, expr.eval_with_var(params, var, x)))
+            .map(|x| WorldPoint::new(x, bound.eval(x)))
             .collect())
     }
 
@@ -1064,23 +1069,24 @@ impl SceneSession {
                 self.require_point(caller, pid)?.x
             }
         };
-        let f = |x: f64| expr.eval_with_var(params, var, x);
-        let y0 = f(x0);
+        let bound = expr.bind_1(params, var);
+        let jet = bound.eval_jet(x0);
+        let y0 = jet.value;
         if !y0.is_finite() {
             return Err(CoreError::Eval {
                 node: caller.to_owned(),
                 reason: "curve is undefined at tangent point".to_owned(),
             });
         }
-        let mut slope = derivative_1(&f, x0);
-        let mut is_vertical = slope.is_finite() && slope.abs() > 1e5;
-        if !slope.is_finite() {
-            // Try one-sided derivative at domain endpoints (e.g. sqrt(x) at x = 0)
+        let mut slope = jet.d1;
+        let mut is_vertical = slope.is_infinite() || (slope.is_finite() && slope.abs() > 1e5);
+        if slope.is_nan() {
+            // Try one-sided derivative at non-differentiable corners or domain endpoints
             let check_side = |dir: f64| -> Option<(f64, bool)> {
                 let h_big = 1e-7 * dir;
                 let h_small = 1e-10 * dir;
-                let y_big = f(x0 + h_big);
-                let y_small = f(x0 + h_small);
+                let y_big = bound.eval(x0 + h_big);
+                let y_small = bound.eval(x0 + h_small);
                 if y_big.is_finite() && y_small.is_finite() {
                     let s_big = (y_big - y0) / h_big;
                     let s_small = (y_small - y0) / h_small;

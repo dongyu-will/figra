@@ -6,6 +6,7 @@ pub mod display;
 pub mod geometry;
 pub mod label;
 pub mod placement;
+mod poly2d;
 pub mod quality;
 pub mod scene3d;
 pub mod session;

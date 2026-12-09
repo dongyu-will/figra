@@ -6,7 +6,9 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+earcutr = "0.5.0"
 figra-scene = { path = "../figra-scene" }
 figra-expr = { path = "../figra-expr" }
+i_overlay = "9.2.1"
 serde.workspace = true
 thiserror.workspace = true
