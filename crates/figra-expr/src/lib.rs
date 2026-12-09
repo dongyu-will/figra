@@ -23,7 +23,6 @@ pub use sampler::{SamplePoint, SamplerConfig, sample_function, sample_parametric
 
 use std::collections::{HashMap, HashSet};
 
-/// Compiled mathematical expression wrapper.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CompiledExpr {
     ast: Expr,

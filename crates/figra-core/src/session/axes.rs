@@ -92,7 +92,6 @@ impl SceneSession {
             opacity: 1.0,
         };
 
-        // X and Y axis lines + ticks
         let x0 = tf.world_to_screen(WorldPoint::new(x_min, axis_y));
         let x1 = tf.world_to_screen(WorldPoint::new(x_max, axis_y));
         let y0 = tf.world_to_screen(WorldPoint::new(axis_x, y_min));

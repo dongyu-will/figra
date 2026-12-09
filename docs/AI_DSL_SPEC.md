@@ -1,8 +1,6 @@
-# Figra DSL — 数学 AI 自动出图规范（V1）
+# Figra DSL — 数学 AI 自动出图规范
 
 > 本文档面向大模型（LLM）、AI Agent 与批量配图管线，定义精简高通过率的 Figra DSL 语法、配图决策规则、默认视口/审美约定以及报错自愈提示格式。精简英文速查见 [../llms.txt](../llms.txt)。
-
----
 
 ## 1. 配图决策规则（何时画图 / 何时不画）
 
@@ -15,8 +13,6 @@
 - **不要强行画图**：
   - 纯抽象代数计算/行列式化简/矩阵秩证明；
   - 无具体函数或区域的纯中值定理/级数收敛性符号证明。
-
----
 
 ## 2. AI 出图黄金规则（最大化一次通过率）
 
@@ -38,8 +34,6 @@
    - `label="..."` 内使用标准 LaTeX（无需外层 `$`），如 `label="y = x^2"`、`label="A(1,1)"`、`label="D_{xy}"`。
    - 渲染端可通过 `<figra-diagram labels="all|axes|none">`、`figra-cli render --labels` 或 `figra_render_svg` 的 `labels` 参数统一过滤或关闭所有文字。
 
----
-
 ## 3. 紧凑 DSL 速查表
 
 ### 3.1 全局指令
@@ -47,7 +41,7 @@
 size 540 360
 range auto                       # 或 range x 0..3*pi y auto aspect=lock
 axes grid=true x="x" y="y" origin="O" ticks=auto   # 默认无轴字与数字刻度，按需开启；另有 axes numberline / axes off
-camera auto yaw=-52 pitch=24 proj=persp(9) axes=true
+camera auto yaw=-52 pitch=24 proj=persp(10) axes=true
 param a = 1.0 in -2..2 step 0.05
 ```
 
@@ -100,21 +94,17 @@ polygon3d sec = (A, B, C), fill=accent, fill_opacity=0.25
 vector3d n = (0, 0, 0) -> (1, 1, 2), color=accent, label="\\vec{n}"
 ```
 
----
-
 ## 4. 语义色与常用属性
 
 - 语义色：`primary_curve`、`secondary_curve`、`tertiary_curve`、`accent`、`auxiliary`、`shaded_fill`、`axis`、`label_text`（或 `#RRGGBB`）。
 - 方位 `pos`：`n`、`ne`、`e`、`se`、`s`、`sw`、`w`、`nw`。
-
----
 
 ## 5. 批量自愈流程（Self-Correction）
 
 1. **CLI 批量评测 / 单图审计**（`figra-cli eval <batch.jsonl> --strict` 或 `figra-cli audit <file.figra | -> --json`，返回 `EvalItemReport`）：
    - 检查 `compile_ok`、`runtime_ok` 与 `quality_status`（`"pass" | "warn" | "fail"`）；
    - 若 `compile_ok == false`、`runtime_ok == false` 或 `quality_status == "fail"`，可直接将 `self_correction_prompt`（或 `compile.errors` / `quality.issues`）回传 LLM 修正后重跑；
-   - `quality_status == "pass"` 直接入库；`"warn"` 视阈值直接入库或进入 M3 人工复核队列。
+   - `quality_status == "pass"` 直接入库；`"warn"` 视阈值直接入库或进入人工复核队列。
 2. **浏览器端 WASM 审计**（`wasm.auditDsl(dsl)`，返回 `AuditDslResult`）：
    - 检查 `compile.ok`、`runtime_error` 与 `quality?.status`（WASM 端不生成 `self_correction_prompt`）；
    - 若 `compile.ok == false`：把 `compile.errors`（含 `line`、`code`、`snippet`、`hint`、`suggestions`）回传 LLM 修正；

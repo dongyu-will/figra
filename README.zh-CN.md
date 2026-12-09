@@ -6,16 +6,12 @@
 
 Figra 能把紧凑、人类与大模型都易读易写的数学 DSL（```` ```figra ````）实时渲染为网页端可交互的 2D / 3D 数学图形——原生集成 KaTeX 公式标注、自动视口推导，并内置**确定性出图质检门禁**以驱动大模型自愈重试闭环。
 
----
-
 ## 核心特性
 
 1. **面向 LLM 容错的声明式 DSL**：自动规范化大模型常见书写习惯（`x**2`、`|x|`、`π`、`\frac`、`\sqrt`、`e^{-x}`、上标 `x²`、隐式乘法及函数别名），并通过 `range auto` / `camera auto` 自动推导最佳视野。
-2. **确定性质检与自愈闭环**：单次编译返回全量行号/列号诊断与编辑距离拼写建议（`suggestions`），并同步执行 8 类几何与排版质检（`Q_EMPTY_SCENE`、`Q_EMPTY_GEOMETRY`、`Q_DEGENERATE_AREA`、`Q_CLIPPED_ANCHOR`、`Q_LABEL_OVERLAP`、`Q_LABEL_CLIPPED`、`Q_LABEL_CURVE_COLLISION`、`Q_ASPECT_DISTORTION`），自动生成 `self_correction_prompt`。
+2. **确定性质检与自愈闭环**：单次编译返回全量行号/列号诊断与编辑距离拼写建议（`suggestions`），并同步执行 8 类几何与排版质检（[`crates/figra-core/src/quality.rs`](./crates/figra-core/src/quality.rs)），自动生成 `self_correction_prompt`。
 3. **纯 Rust `#![forbid(unsafe_code)]` 统一内核**：静态配图与动态交互（参数滑块 `param`、拖拽几何点、2D 平移缩放、3D 轨道旋转）共用同一套拓扑 DAG 求值器与平台无关 `DisplayList`。
 4. **KaTeX 真实度量 + 8 方向避让标注**：通过极薄 `LabelMeasurer` 接口读取真实公式宽高，在 8 个方位自动寻找无遮挡位置放置标注。
-
----
 
 ## 快速示例
 
@@ -42,8 +38,6 @@ surface3d par: z = x^2 + y^2 on x=-1.2..1.2, y=-1.2..1.2, grid=12x12, color=prim
 projection3d Dxy of par onto xy, coord=0, drops=4, color=secondary_curve, fill=shaded_fill, fill_opacity=0.24, label="D_{xy}"
 ```
 
----
-
 ## 仓库结构
 
 | Crate / 目录 | 职责说明 |
@@ -56,11 +50,9 @@ projection3d Dxy of par onto xy, coord=0, drops=4, color=secondary_curve, fill=s
 | [`crates/figra-svg`](./crates/figra-svg) | 纯 Rust 无头 SVG 渲染器（消费 `DisplayList` / `Scene`，支持亮/暗主题与图案填充） |
 | [`crates/figra-cli`](./crates/figra-cli) | 无头命令行 `figra-cli audit` / `eval` / `render` 批量评测、自愈提示与 SVG 导出 |
 | [`crates/figra-mcp`](./crates/figra-mcp) | 纯 Rust 标准输入输出 MCP Server（`figra_compile` / `figra_audit` / `figra_render_svg` / `figra_dsl_spec`） |
-| [`web/`](./web) | `<figra-diagram>` Web SDK（`src/sdk/`）、M3 批量审阅微调台（`src/workbench/`）与 Playground（`src/demo/`） |
+| [`web/`](./web) | `<figra-diagram>` Web SDK（`src/sdk/`）、批量审阅微调台（`src/workbench/`）与 Playground（`src/demo/`） |
 | [`integrations/obsidian-figra/`](./integrations/obsidian-figra) | 离线 WASM 版 Obsidian 插件，在笔记中直接渲染 ```` ```figra ```` 代码块 |
 | [`skills/figra/`](./skills/figra/SKILL.md) & [`benchmarks/`](./benchmarks/README.md) | 官方 Agent Skill 与可复现 LLM 数学出图评测框架 |
-
----
 
 ## 分发形态与演进方向
 
@@ -69,15 +61,13 @@ projection3d Dxy of par onto xy, coord=0, drops=4, color=secondary_curve, fill=s
   - `figra/markdown` — `markdownItFigra`、`remarkFigra`、`renderFigraBlockHtml`、`detectStreamingFigraFence`、`hydrateFigraMarkdown`。
   - `figra/solid` — `<FigraDiagram />` 包装组件（原生兼容 SolidJS 2.0 `createEffect` 双阶段与 `onSettled` 清理返回值，并向下兼容 Solid 1.x）。
   - `figra/wasm` 与 `figra/wasm/figra_wasm_slim.wasm` — 共享 WASM 运行时与精简包体。
-- **Phase 4 已交付**：
-  - **AI Agent 生态**：纯 Rust `figra-mcp` Server、官方 Agent Skill（[`skills/figra/SKILL.md`](./skills/figra/SKILL.md)）与可复现 LLM 评测基准（[`benchmarks/`](./benchmarks/README.md)）；
-  - **理科写作与笔记生态**：离线 `integrations/obsidian-figra` 插件与 VitePress / Astro / SolidJS 2.0 集成指南（[`docs/INTEGRATIONS.md`](./docs/INTEGRATIONS.md)）。
-- **后续演进路线（Phase 5 / v1.0）**：
+- **AI Agent 与笔记生态**：
+  - 纯 Rust `figra-mcp` Server、官方 Agent Skill（[`skills/figra/SKILL.md`](./skills/figra/SKILL.md)）与可复现 LLM 评测基准（[`benchmarks/`](./benchmarks/README.md)）；
+  - 离线 `integrations/obsidian-figra` 插件与 VitePress / Astro / SolidJS 2.0 集成指南（[`docs/INTEGRATIONS.md`](./docs/INTEGRATIONS.md)）。
+- **后续演进（迈向 v1.0）**：
   - `daguan-2.0` 标杆宿主实战打磨、平面几何与 3D 遮挡精细化、按需提供极薄节点 `id` 高亮/显隐运行时钩子（DSL 保持纯静态声明），以及 DSL Spec v1.0 锁定与公开多模型评测发布。
 
 完整规划见 [`PRODUCT.md`](./PRODUCT.md)。
-
----
 
 ## 本地开发与校验
 
@@ -98,8 +88,6 @@ cargo run -p figra-cli -- render - -o diagram.svg --theme dark --strict < my_dia
 # 启动本地 Web 画廊、审阅台与 DSL 创作工坊
 pnpm --dir web dev
 ```
-
----
 
 ## 开源许可
 

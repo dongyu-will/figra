@@ -481,7 +481,6 @@ impl SceneSession {
         let mut pending_labels: Vec<PendingLabel> = Vec::new();
         let mut hit_index = HitIndex::default();
 
-        // 1. Axes & Grid (drawn underneath data layers)
         if let Some(axes) = self.compiled.scene.axes.clone() {
             self.emit_axes(
                 &axes,
@@ -494,12 +493,11 @@ impl SceneSession {
             )?;
         }
 
-        // 2. Collect visible scene nodes ordered by (z_index, declaration_index)
         let mut ordered_nodes: Vec<(usize, &SceneNode)> =
             self.compiled.scene.nodes.iter().enumerate().collect();
         ordered_nodes.sort_by_key(|(idx, n)| (n.z_index, *idx));
 
-        // 2a. Fills first (AreaBetween & polygon/circle fills) so curves/lines stay crisp on top
+        // Emit fills before strokes so curves and lines stay crisp on top.
         for (_, node) in &ordered_nodes {
             if !node.visible {
                 continue;
@@ -507,7 +505,6 @@ impl SceneSession {
             self.emit_node_fills(node, &tf, &mut items);
         }
 
-        // 2b. Strokes (curves, segments, lines, polygons, circles, arcs, angle marks)
         for (_, node) in &ordered_nodes {
             if !node.visible {
                 continue;
@@ -524,7 +521,6 @@ impl SceneSession {
             )?;
         }
 
-        // 2c. Point markers & standalone/point labels
         for (_, node) in &ordered_nodes {
             if !node.visible {
                 continue;
@@ -540,7 +536,6 @@ impl SceneSession {
             )?;
         }
 
-        // 2d. 3D geometry & solids pass (when camera3d is active or 3D nodes exist)
         self.emit_3d_scene(
             &ordered_nodes,
             &tf,
@@ -550,7 +545,6 @@ impl SceneSession {
             &mut pending_labels,
         )?;
 
-        // 3. Run deterministic 8-direction collision-avoiding label placement for visible labels
         pending_labels.retain(|lbl| {
             if lbl.source.is_some() {
                 include_node_labels

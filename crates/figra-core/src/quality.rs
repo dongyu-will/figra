@@ -145,7 +145,6 @@ pub(crate) fn audit_render(
             needs_aspect_lock = true;
         }
 
-        // 1. Empty geometry check for primary plot / area / region / 3D nodes
         if matches!(
             node.kind,
             NodeKind::FunctionPlot { .. }
@@ -188,7 +187,6 @@ pub(crate) fn audit_render(
             });
         }
 
-        // 2. Degenerate area / polygon check
         match session.geo_cache.get(&node.id) {
             Some(EvaluatedNode::Area { polygon_world, .. }) => {
                 if polygon_world.len() < 3 || polygon_area(polygon_world) < 1e-9 {
@@ -237,7 +235,6 @@ pub(crate) fn audit_render(
             _ => {}
         }
 
-        // 3. Clipped point anchors (2D and 3D)
         if let NodeKind::Point { marker, .. } = &node.kind
             && (*marker != PointMarker::None || node.label.is_some())
             && let Some(EvaluatedNode::Point(wp)) = session.geo_cache.get(&node.id)
@@ -306,7 +303,6 @@ pub(crate) fn audit_render(
         });
     }
 
-    // 4. Aspect ratio distortion check
     if needs_aspect_lock && !session.viewport.aspect_lock {
         let ratio = (tf.scale_x / tf.scale_y).max(tf.scale_y / tf.scale_x);
         if ratio > 1.25 {
@@ -322,7 +318,6 @@ pub(crate) fn audit_render(
         }
     }
 
-    // 5. Label audits: overlap, clipping, curve collision
     let mut labels = Vec::new();
     for item in &dl.items {
         if let DisplayItem::MathLabel {

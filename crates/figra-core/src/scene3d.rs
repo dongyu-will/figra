@@ -399,7 +399,6 @@ pub fn build_sphere_mesh(center: Vec3, radius: f64, segments: usize) -> SolidMes
     let mut faces = Vec::new();
     let mut edges = Vec::new();
 
-    // UV grid for occlusion faces
     for r in 0..=rings {
         let phi = -std::f64::consts::FRAC_PI_2 + (r as f64 / rings as f64) * std::f64::consts::PI;
         let cp = phi.cos();
@@ -431,7 +430,6 @@ pub fn build_sphere_mesh(center: Vec3, radius: f64, segments: usize) -> SolidMes
         }
     }
 
-    // Equator ring (middle ring)
     let eq_ring = rings / 2;
     for s in 0..segs {
         let sn = (s + 1) % segs;
@@ -611,7 +609,6 @@ pub fn split_edge_visibility(
             .iter()
             .any(|&v| point_near_3d(v, a) || point_near_3d(v, b));
 
-        // Clip 2D segment against CCW triangle half-planes
         let mut t0 = 0.0_f64;
         let mut t1 = 1.0_f64;
         let mut inside = true;
@@ -620,7 +617,6 @@ pub fn split_edge_visibility(
             let p1 = tri.s2[(i + 1) % 3];
             let ex = p1.x - p0.x;
             let ey = p1.y - p0.y;
-            // Inward normal for CCW triangle
             let nx = -ey;
             let ny = ex;
             let num = nx * (sa.x - p0.x) + ny * (sa.y - p0.y);

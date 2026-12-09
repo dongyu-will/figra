@@ -199,7 +199,6 @@ impl HitIndex {
             return best_point;
         }
 
-        // Next check labels when visible
         if include_labels {
             for (id, rect, wp) in &self.labels {
                 if screen_pt.x >= rect.x - 2.0
@@ -218,7 +217,6 @@ impl HitIndex {
             }
         }
 
-        // Finally check curves and segments
         let mut best_line: Option<HitResult> = None;
         for (id, kind, pts) in &self.polylines {
             for w in pts.windows(2) {

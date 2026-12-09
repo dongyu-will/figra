@@ -257,7 +257,6 @@ pub fn find_extremum(
         return None;
     }
 
-    // First try stationary points via f'(x) == 0 inside (lo, hi)
     let df = |x: f64| derivative_1(f, x);
     let roots = find_roots(&df, lo, hi, 64);
     if stationary_only {
@@ -283,7 +282,6 @@ pub fn find_extremum(
     }
 
     if let Some(x) = best_x {
-        // Golden-section polish around the stationary point
         let span = (hi - lo) * 0.02;
         return Some(golden_section(
             f,
@@ -293,7 +291,6 @@ pub fn find_extremum(
         ));
     }
 
-    // Fallback: grid scan + golden-section search
     let steps = 128;
     let dx = (hi - lo) / steps as f64;
     let mut idx_best = 0usize;
@@ -314,7 +311,7 @@ pub fn find_extremum(
 }
 
 fn golden_section(f: &dyn Fn(f64) -> f64, mut a: f64, mut b: f64, maximize: bool) -> f64 {
-    let phi = 0.5 * (5.0_f64.sqrt() - 1.0); // ~0.6180339887
+    let phi = 0.5 * (5.0_f64.sqrt() - 1.0);
     let mut c = b - phi * (b - a);
     let mut d = a + phi * (b - a);
     let mut fc = f(c);

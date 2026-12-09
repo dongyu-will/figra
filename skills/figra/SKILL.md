@@ -33,7 +33,7 @@ Never emit unverified `figra` DSL when a Figra tool is available. Always run a c
 1. Call `figra_dsl_spec` if you need a syntax reminder for 2D/3D primitives.
 2. Write the ```figra DSL block and call `figra_audit` (or `figra_render_svg` with `strict: true` when an SVG artifact is needed).
 3. If `isError: true` or `quality_status == "fail"`:
-   - Read `self_correction_prompt` and `compile.errors` / `quality.issues` (`Q_EMPTY_GEOMETRY`, `Q_CLIPPED_ANCHOR`, `Q_LABEL_OVERLAP`, `Q_LABEL_CURVE_COLLISION`, etc.).
+   - Read `self_correction_prompt`, `compile.errors`, and `quality.issues` (such as `Q_EMPTY_GEOMETRY` or `Q_LABEL_OVERLAP`).
    - Fix the root cause (switch to `range auto` / `camera auto`, fix typos from `suggestions`, declare missing IDs, or adjust `pos`), then re-run `figra_audit` / `figra_render_svg`.
 
 ### Option B: Via `figra-cli` (Shell)

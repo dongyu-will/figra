@@ -2,8 +2,6 @@
 
 Complete recipes for embedding ```` ```figra ```` math diagrams across static site generators, SolidJS 2.0 apps, Obsidian, and AI agents.
 
----
-
 ## 1. VitePress (`figra/markdown`)
 
 ```ts
@@ -42,8 +40,6 @@ export default DefaultTheme;
 
 Copy `node_modules/figra/wasm/figra_wasm_slim.wasm` into `docs/public/figra_wasm_slim.wasm`.
 
----
-
 ## 2. Astro (`remarkFigra` + Client or Headless SVG)
 
 ### Option A: Interactive `<figra-diagram>` via `remark-rehype`
@@ -78,9 +74,7 @@ Use `figra-cli render` during build/content generation:
 cargo run -p figra-cli -- render diagram.figra -o public/diagrams/area.svg --theme light --strict
 ```
 
----
-
-## 3. SolidJS 2.0 (`figra/solid`, Reference Pattern for `daguan-2.0`)
+## 3. SolidJS 2.0 (`figra/solid`)
 
 `figra/solid` separates `createEffect` compute/apply phases and returns cleanup from `onSettled` to satisfy SolidJS 2.0 reactivity diagnostics (with automatic Solid 1.x fallback):
 
@@ -104,13 +98,9 @@ export function MathFigure(props: { dsl: string; streaming?: boolean }) {
 
 For streaming AI Markdown replies, pair `markdownItFigra(md, { isStreaming: () => isStreaming(), theme: 'auto' })` with `hydrateFigraMarkdown(containerEl)` after DOM updates.
 
----
-
 ## 4. Obsidian (`integrations/obsidian-figra`)
 
 See [`integrations/obsidian-figra/README.md`](../integrations/obsidian-figra/README.md). The plugin loads `figra_wasm_slim.wasm` directly from local vault binary storage via `configureFigraRuntime({ wasmSource })` with zero network access.
-
----
 
 ## 5. AI Agents: `figra-mcp` + Agent Skill
 

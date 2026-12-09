@@ -105,7 +105,6 @@ export function mountReviewWorkbench(options: ReviewWorkbenchOptions): ReviewWor
   container.innerHTML = '';
   container.className = 'review-workbench';
 
-  // --- Top bar ---
   const topbar = document.createElement('div');
   topbar.className = 'review-topbar';
 
@@ -201,11 +200,9 @@ export function mountReviewWorkbench(options: ReviewWorkbenchOptions): ReviewWor
   );
   topbar.append(topLeft, topRight);
 
-  // --- Spacious 2-Column Split Grid (Queue + Workspace) ---
   const grid = document.createElement('div');
   grid.className = 'review-grid-v2';
 
-  // Column 1: Queue
   const queuePane = document.createElement('aside');
   queuePane.className = 'review-pane review-queue-pane';
   const queueHeader = document.createElement('div');
@@ -214,7 +211,6 @@ export function mountReviewWorkbench(options: ReviewWorkbenchOptions): ReviewWor
   queueListEl.className = 'review-queue';
   queuePane.append(queueHeader, queueListEl);
 
-  // Column 2: Workspace
   const workspacePane = document.createElement('section');
   workspacePane.className = 'review-workspace';
 
@@ -290,7 +286,6 @@ export function mountReviewWorkbench(options: ReviewWorkbenchOptions): ReviewWor
   aiCompareBox.append(aiCompareHead, aiCompareStage, aiCompareErr);
   canvasCol.append(stage, writebackBar, aiCompareBox);
 
-  // Right: Visual Tweak Dock (3 Cards)
   const dockCol = document.createElement('div');
   dockCol.className = 'review-dock';
 
@@ -368,7 +363,6 @@ export function mountReviewWorkbench(options: ReviewWorkbenchOptions): ReviewWor
   dockCol.append(viewCard, elemCard, aiCard);
   visualSplit.append(canvasCol, dockCol);
 
-  // Bottom Decision & Source Bar
   const decisionCard = document.createElement('div');
   decisionCard.className = 'review-pane review-decision-card';
 
@@ -453,7 +447,6 @@ export function mountReviewWorkbench(options: ReviewWorkbenchOptions): ReviewWor
   workspacePane.append(headerCard, visualSplit, decisionCard);
   grid.append(queuePane, workspacePane);
 
-  // --- Modal 1: Import JSONL ---
   const modalBackdrop = document.createElement('div');
   modalBackdrop.className = 'review-modal-backdrop';
   const modal = document.createElement('div');
@@ -893,7 +886,7 @@ export function mountReviewWorkbench(options: ReviewWorkbenchOptions): ReviewWor
     activeRow?.scrollIntoView({ block: 'nearest' });
 
     statusEl.classList.remove('error');
-    statusEl.textContent = `M3 批处理审阅台：当前 [${rec.id}] — 零代码点选微调 + 一句话 AI 返修（快捷键 A 通过 / R 重生成 / S 跳过 / J K 切题 / Z 撤销）。`;
+    statusEl.textContent = `批处理审阅台：当前 [${rec.id}] — 零代码点选微调 + 一句话 AI 返修（快捷键 A 通过 / R 重生成 / S 跳过 / J K 切题 / Z 撤销）。`;
   }
 
   function loadDataset(datasetKey: string): void {
@@ -1016,7 +1009,6 @@ export function mountReviewWorkbench(options: ReviewWorkbenchOptions): ReviewWor
     });
   }
 
-  // --- Event Listeners ---
   datasetSelect.addEventListener('change', () => {
     loadDataset(datasetSelect.value);
   });
@@ -1097,7 +1089,6 @@ export function mountReviewWorkbench(options: ReviewWorkbenchOptions): ReviewWor
   prevBtn.addEventListener('click', () => stepRecord(-1));
   nextBtn.addEventListener('click', () => stepRecord(1));
 
-  // AI Repair Actions
   const buildCurrentPrompt = (rec: ReviewRecord) => {
     const audit = auditCache.get(rec.id);
     return buildAiRepairPrompt({
@@ -1207,7 +1198,6 @@ export function mountReviewWorkbench(options: ReviewWorkbenchOptions): ReviewWor
     setWritebackMessage('已放弃 AI 候选修复，保留当前版本');
   });
 
-  // Canvas -> UI / DSL listener
   const onDiagramInteraction = (ev: Event): void => {
     const rec = getRecord(activeId);
     if (!rec) return;
@@ -1298,7 +1288,6 @@ export function mountReviewWorkbench(options: ReviewWorkbenchOptions): ReviewWor
   };
   diagramEl.addEventListener('figra-interaction', onDiagramInteraction);
 
-  // Import / Export / Clear
   const closeModal = (): void => {
     modalBackdrop.classList.remove('open');
     modalErr.textContent = '';
@@ -1402,7 +1391,6 @@ export function mountReviewWorkbench(options: ReviewWorkbenchOptions): ReviewWor
     try {
       window.localStorage.removeItem(storageKey(activeDatasetKey));
     } catch {
-      // ignore
     }
     setWritebackMessage('已清空当前数据集的本地审阅缓存与微调状态');
     loadDataset(activeDatasetKey);

@@ -412,7 +412,6 @@ fn parse_node_stmt(
     if let Some(rest) = strip_kw(stmt, "label") {
         return parse_label_stmt(rest, line);
     }
-    // Function shorthand: `f(x) = expr [on a..b] [, attrs]`
     parse_function_shorthand(stmt, line)
 }
 

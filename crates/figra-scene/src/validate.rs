@@ -797,7 +797,6 @@ fn validate_node_fields(node: &SceneNode) -> Result<(), SceneError> {
     Ok(())
 }
 
-/// Helper for callers validating an ad-hoc `NodeId`.
 pub fn is_valid_node_id(id: &str) -> bool {
     NodeId(id.to_owned()).is_valid()
 }

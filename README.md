@@ -6,8 +6,6 @@
 
 Figra turns compact, human- and LLM-readable math DSL blocks (```` ```figra ````) into interactive 2D/3D mathematical diagrams in the browser—complete with KaTeX labels, automatic viewport inference, and a **deterministic quality audit gate** that enables LLM self-correction loops.
 
----
-
 ## Why Figra?
 
 | Tool | Declarative Text | Browser Interactive (2D/3D) | LLM-Friendly & Self-Healing | Math Calculus & Geometry |
@@ -20,11 +18,9 @@ Figra turns compact, human- and LLM-readable math DSL blocks (```` ```figra ````
 
 ### Core Pillars
 1. **AI-Tolerant Declarative DSL**: Normalizes common LLM quirks (`x**2`, `|x|`, `π`, `\frac`, `\sqrt`, `e^{-x}`, superscript `x²`, implicit multiplication) and infers viewports automatically via `range auto` / `camera auto`.
-2. **Deterministic Audit & Self-Healing**: Collects multi-error compiler diagnostics (with edit-distance `suggestions`) and runs an 8-check geometric & label quality gate (`Q_EMPTY_SCENE`, `Q_EMPTY_GEOMETRY`, `Q_DEGENERATE_AREA`, `Q_CLIPPED_ANCHOR`, `Q_LABEL_OVERLAP`, `Q_LABEL_CLIPPED`, `Q_LABEL_CURVE_COLLISION`, `Q_ASPECT_DISTORTION`), emitting structured `self_correction_prompt` feedback.
+2. **Deterministic Audit & Self-Healing**: Collects multi-error compiler diagnostics (with edit-distance `suggestions`) and runs an 8-check geometric & label quality gate ([`crates/figra-core/src/quality.rs`](./crates/figra-core/src/quality.rs)), emitting structured `self_correction_prompt` feedback.
 3. **Pure `#![forbid(unsafe_code)]` Rust Kernel**: Static diagrams and interactive scenes (slider `param`s, draggable points, 2D pan/zoom, 3D orbit) share a single topological DAG evaluator and platform-agnostic `DisplayList`.
 4. **KaTeX Labels + Collision-Free Placement**: Measures real math typography via the thin `LabelMeasurer` interface and places labels across 8 directions without overlapping curves or other labels.
-
----
 
 ## Quick DSL Example
 
@@ -51,8 +47,6 @@ surface3d par: z = x^2 + y^2 on x=-1.2..1.2, y=-1.2..1.2, grid=12x12, color=prim
 projection3d Dxy of par onto xy, coord=0, drops=4, color=secondary_curve, fill=shaded_fill, fill_opacity=0.24, label="D_{xy}"
 ```
 
----
-
 ## Workspace Architecture
 
 | Crate / Dir | Responsibility |
@@ -69,24 +63,20 @@ projection3d Dxy of par onto xy, coord=0, drops=4, color=secondary_curve, fill=s
 | [`integrations/obsidian-figra/`](./integrations/obsidian-figra) | Offline Obsidian plugin rendering ```` ```figra ```` blocks with `figra_wasm_slim.wasm` |
 | [`skills/figra/`](./skills/figra/SKILL.md) & [`benchmarks/`](./benchmarks/README.md) | Official Agent Skill & public LLM Math-Diagram Benchmark harness |
 
----
-
 ## Distribution & Roadmap
 
 - **Single-Package Multi-Entry Web SDK (`figra`)**:
   - `figra` — `<figra-diagram>` Custom Element (`dsl`, `theme="light|dark|auto"`, `transparent`, `labels="all|axes|none"`, `responsive`, `lightbox`, `scroll-guard`, `exportSvg()`, `exportPng()`) + `FigraView` + `displayListToSvg`.
   - `figra/markdown` — `markdownItFigra`, `remarkFigra`, `renderFigraBlockHtml`, `detectStreamingFigraFence`, `hydrateFigraMarkdown`.
   - `figra/solid` — `<FigraDiagram />` wrapper compatible with both SolidJS 2.0 (`createEffect` compute/apply + `onSettled`) and Solid 1.x.
-  - `figra/wasm` & `figra/wasm/figra_wasm_slim.wasm` — Shared WASM loader and slim runtime (`~`dsl-only build).
-- **Delivered in Phase 4**:
-  - AI Agent ecosystem: pure Rust `figra-mcp` stdio server, official Agent Skill (`skills/figra/SKILL.md`), and public LLM Math-Diagram Benchmark (`benchmarks/`).
-  - Notes & docs integrations: offline `integrations/obsidian-figra` plugin and VitePress / Astro / SolidJS 2.0 guides (`docs/INTEGRATIONS.md`).
-- **Next (Phase 5 / v1.0)**:
+  - `figra/wasm` & `figra/wasm/figra_wasm_slim.wasm` — Shared WASM loader and slim runtime (DSL-only build).
+- **AI Agent & Notes Ecosystem**:
+  - Pure Rust `figra-mcp` stdio server, official Agent Skill (`skills/figra/SKILL.md`), and public LLM Math-Diagram Benchmark (`benchmarks/`).
+  - Offline `integrations/obsidian-figra` plugin and VitePress / Astro / SolidJS 2.0 guides (`docs/INTEGRATIONS.md`).
+- **Roadmap (toward v1.0)**:
   - Real-world host validation (`daguan-2.0`), expanded Euclidean geometry & 3D occlusion polish, optional thin node-`id` highlight/visibility hooks (keeping the DSL purely declarative), and DSL Spec v1.0 freeze with public multi-model benchmark results.
 
-See [`PRODUCT.md`](./PRODUCT.md) for full milestone details.
-
----
+See [`PRODUCT.md`](./PRODUCT.md) for full details.
 
 ## Local Development & Verification
 
@@ -107,8 +97,6 @@ cargo run -p figra-cli -- render - -o diagram.svg --theme dark --strict < my_dia
 # Start local Web gallery, workbench & DSL studio
 pnpm --dir web dev
 ```
-
----
 
 ## License
 

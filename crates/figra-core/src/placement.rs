@@ -189,7 +189,6 @@ impl ObstacleField {
         let mut score = 0.0;
         let pad = 3.0;
 
-        // 1. Canvas bounds penalty
         if rect.x < pad {
             score += 100_000.0 + (pad - rect.x) * 500.0;
         }
@@ -206,7 +205,6 @@ impl ObstacleField {
             return score;
         }
 
-        // 2. Placed label collisions (strictly avoid overlap)
         for placed in &self.placed_rects {
             if rect.intersects(placed, 2.5) {
                 let ox = (rect.right().min(placed.right()) - rect.x.max(placed.x)).max(0.0);
@@ -218,7 +216,6 @@ impl ObstacleField {
             }
         }
 
-        // 3. Point marker collisions
         for (pt, r) in &self.point_markers {
             let inflated = ScreenRect::new(
                 rect.x - r - 1.5,
@@ -238,7 +235,6 @@ impl ObstacleField {
             }
         }
 
-        // 4. Curve/axis segment intersections with chunk AABB pruning + early exit
         let seg_weight = match priority {
             LabelPriority::AxisTick => 350.0,
             _ => 900.0,

@@ -70,7 +70,7 @@ export const GALLERY_GROUP_LABELS: Record<GalleryGroupKey, string> = {
   mathSuite16: '通用数学全套（16 题）',
   calculus: '微积分精选场景（5 题）',
   subjects: '学科拓展（2D/3D · 6 张）',
-  interactive: '互动图解实验室（Phase 2 · 5 张）',
+  interactive: '互动图解实验室（5 张）',
   golden: '基础基准图（6 张）',
 };
 
@@ -132,7 +132,7 @@ const CALCULUS_FIGURES: CardMeta[] = [
 const INTERACTIVE_FIGURES: CardMeta[] = [
   {
     id: 'i01',
-    source: 'Phase 2 · 动态几何',
+    source: '动态几何',
     title: '可拖拽三角形 + 高线垂足 + 外接圆',
     subtitle: '直接拖动红色顶点 A / B / C，高线垂足 H 与外接圆 O 实时 DAG 联动',
     interactive: true,
@@ -140,7 +140,7 @@ const INTERACTIVE_FIGURES: CardMeta[] = [
   },
   {
     id: 'i02',
-    source: 'Phase 2 · 曲线吸附拖拽',
+    source: '曲线吸附拖拽',
     title: '可拖动切点 P 与动态切线',
     subtitle: '拖动红点 P 沿三次曲线滑动，自动重算斜率切线与到 x 轴垂足',
     interactive: true,

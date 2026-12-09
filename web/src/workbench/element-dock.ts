@@ -129,7 +129,6 @@ export function renderElementDock(ctx: RenderElementDockContext): void {
   const activeNode = nodes.find((n) => n.id === selectedNodeId);
   if (!activeNode) return;
 
-  // 1. Label text row
   const lblSection = document.createElement('div');
   lblSection.className = 'review-ctrl-group';
   const lblRowLabel = document.createElement('span');
@@ -186,7 +185,6 @@ export function renderElementDock(ctx: RenderElementDockContext): void {
   lblSection.append(lblRowLabel, lblInputRow);
   elemControlsEl.appendChild(lblSection);
 
-  // 2. Label position 8-dir pad + pixel nudge
   if (activeNode.isStandaloneLabel || Boolean(activeNode.label)) {
     const posSection = document.createElement('div');
     posSection.className = 'review-ctrl-group';
@@ -286,7 +284,6 @@ export function renderElementDock(ctx: RenderElementDockContext): void {
     elemControlsEl.appendChild(posSection);
   }
 
-  // 3. Color swatches
   const colorKey = FILL_COLOR_KINDS.has(activeNode.kind) ? 'fill' : 'color';
   const currentColor = colorKey === 'fill' ? activeNode.fill : activeNode.color;
   const colorSection = document.createElement('div');
@@ -324,7 +321,6 @@ export function renderElementDock(ctx: RenderElementDockContext): void {
   colorSection.append(colorLabel, swatchRow);
   elemControlsEl.appendChild(colorSection);
 
-  // 4. Dash options + Delete row
   const bottomRow = document.createElement('div');
   bottomRow.className = 'review-elem-bottom-row';
 

@@ -70,7 +70,6 @@ fn subject_2d_hatch_brace_piecewise_numberline_region_fields_render_cleanly() {
     let mut session = SceneSession::new(compiled);
     let dl = session.render(&HeuristicLabelMeasurer).unwrap();
 
-    // Check hatch & crosshatch patterns preserved in FillPaint
     let fills: Vec<_> = dl
         .items
         .iter()
@@ -83,7 +82,6 @@ fn subject_2d_hatch_brace_piecewise_numberline_region_fields_render_cleanly() {
     assert!(matches!(fills[0].pattern, FillPattern::Hatch { .. }));
     assert!(matches!(fills[1].pattern, FillPattern::Crosshatch { .. }));
 
-    // Check brace produced cubic curves
     let brace_has_cubic = dl.items.iter().any(|it| match it {
         DisplayItem::Path {
             source: Some(id),
@@ -96,7 +94,6 @@ fn subject_2d_hatch_brace_piecewise_numberline_region_fields_render_cleanly() {
     });
     assert!(brace_has_cubic);
 
-    // Check piecewise jump discontinuity emitted both hollow and solid endpoint markers
     let pw_markers: Vec<PointMarker> = dl
         .items
         .iter()
@@ -252,7 +249,6 @@ fn subject_3d_solids_emit_hidden_dashed_edges_and_orbit_updates() {
         "cube must have visible solid edges, got {solid_cube_edges}"
     );
 
-    // Orbit camera and ensure display list changes
     session.set_camera3d(35.0, 32.0, 1.3).unwrap();
     let dl2 = session.render(&HeuristicLabelMeasurer).unwrap();
     assert_ne!(dl1.items, dl2.items);

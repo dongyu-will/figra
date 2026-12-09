@@ -1,4 +1,4 @@
-/// Normalizes LLM-friendly and Kaoyan LaTeX/Unicode math syntax into canonical
+/// Normalizes LLM-friendly LaTeX/Unicode math syntax into canonical
 /// ASCII expressions understood by the `figra-expr` lexer and parser.
 ///
 /// Examples:
@@ -17,7 +17,6 @@ pub fn normalize_expr(src: &str) -> String {
     while i < bytes.len() {
         let ch = src[i..].chars().next().unwrap();
 
-        // 1. Unicode math operators & symbols
         match ch {
             'π' => {
                 if ends_with_ident_char(&out) {
@@ -73,7 +72,7 @@ pub fn normalize_expr(src: &str) -> String {
             _ => {}
         }
 
-        // 2. Unicode superscript runs: x² -> x^2, x¹² -> x^(12), x⁻² -> x^(-2)
+        // Unicode superscript runs: x² -> x^2, x¹² -> x^(12), x⁻² -> x^(-2)
         if let Some(sup_char) = map_superscript_char(ch) {
             let mut sup = String::new();
             sup.push(sup_char);
@@ -98,7 +97,6 @@ pub fn normalize_expr(src: &str) -> String {
             continue;
         }
 
-        // 3. LaTeX backslash commands
         if ch == '\\' {
             let rest = &src[i + 1..];
             if let Some(next_ch) = rest.chars().next() {

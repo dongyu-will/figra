@@ -42,7 +42,6 @@ fn interactive_01_triangle_drag_preserves_geometric_invariants_and_hit_test() {
     let dl = session.render(&HeuristicLabelMeasurer).unwrap();
     assert_labels_valid_and_non_overlapping(&dl.items, dl.width, dl.height);
 
-    // Hit-test point A at its screen position
     let a_screen = dl
         .items
         .iter()
@@ -61,7 +60,6 @@ fn interactive_01_triangle_drag_preserves_geometric_invariants_and_hit_test() {
     assert_eq!(hit.node_id.as_str(), "A");
     assert!(hit.interactive);
 
-    // Drag A to new coordinates and check circumcenter + altitude invariants
     session
         .set_point_drag(&NodeId::from("A"), WorldPoint::new(1.5, 2.8))
         .unwrap();

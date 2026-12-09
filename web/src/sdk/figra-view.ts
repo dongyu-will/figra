@@ -532,7 +532,6 @@ export class FigraView {
       try {
         el.setPointerCapture(e.pointerId);
       } catch {
-        // ignore
       }
       const cleanup = (): void => {
         el.removeEventListener('pointermove', onMove);
@@ -550,7 +549,6 @@ export class FigraView {
         try {
           el.releasePointerCapture(up.pointerId);
         } catch {
-          // ignore
         }
         dx = up.clientX - startClientX;
         dy = up.clientY - startClientY;

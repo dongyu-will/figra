@@ -201,8 +201,8 @@ pub fn sample_inequality_regions(
 
     // Padded grid has (nx + 3) x (ny + 3) vertices:
     // interior indices 1..=nx+1 map to [x0, x1], outer ring (0 and nx+2) is strictly infeasible (+1.0).
-    let gw = nx + 2; // number of cells in x
-    let gh = ny + 2; // number of cells in y
+    let gw = nx + 2;
+    let gh = ny + 2;
     let stride = gw + 1;
     let mut grid = vec![1.0_f64; (gw + 1) * (gh + 1)];
 
@@ -367,7 +367,6 @@ pub fn sample_inequality_regions(
             }
         }
 
-        // Remove closing duplicate if last == first
         if loop_pts.len() >= 2 {
             let first = loop_pts[0];
             let last = *loop_pts.last().unwrap();

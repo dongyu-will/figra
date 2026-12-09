@@ -131,7 +131,6 @@ fn golden_05_triangle_circumcircle() {
     let rc = dist(o, c);
     assert!((ra - rb).abs() < 1e-9 && (rb - rc).abs() < 1e-9);
 
-    // AH perpendicular to BC
     let dot = (a.x - h.x) * (c.x - b.x) + (a.y - h.y) * (c.y - b.y);
     assert!(dot.abs() < 1e-9);
 
@@ -146,7 +145,6 @@ fn golden_06_normal_distribution_and_param_update() {
     let dl = session.render(&HeuristicLabelMeasurer).unwrap();
     assert_labels_valid_and_non_overlapping(&dl.items, dl.width, dl.height);
 
-    // Verify Phase 2 incremental parameter override works
     session.set_param(&NodeId::from("mu"), 1.0).unwrap();
     let dl2 = session.render(&HeuristicLabelMeasurer).unwrap();
     assert_labels_valid_and_non_overlapping(&dl2.items, dl2.width, dl2.height);
