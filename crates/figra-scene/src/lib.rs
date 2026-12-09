@@ -1,0 +1,340 @@
+#![forbid(unsafe_code)]
+
+pub mod axes;
+pub mod camera3d;
+pub mod expr_ref;
+pub mod geom;
+pub mod id;
+pub mod label;
+pub mod node;
+pub mod style;
+pub mod validate;
+pub mod visit;
+
+pub use axes::{AxesConfig, AxesMode, TickMark, TickSpec};
+pub use camera3d::{Camera3D, Projection3D};
+pub use expr_ref::{ExprOrNum, PointCoordRef, ScalarRef};
+pub use geom::{Padding, ScreenPoint, ScreenRect, Viewport, WorldPoint};
+pub use id::NodeId;
+pub use label::{Direction8, LabelAnchor, LabelPlacement, NodeLabel};
+pub use node::{
+    AngleMarkKind, AsymptoteKind, BandSpan, BraceEndpoint, BraceSide, CircleDef, CurveBound,
+    ExtremaMode, InequalityConstraint, InequalityOp, InfBound, IntersectionSelector, IntervalBound,
+    LineDef, LineRef, LineSpan, LineSpanKeyword, NodeKind, PiecewiseBranch, Plane3d, Point3dDef,
+    PointDef, PolarBound, RevolveAxis, ScanDirection, SceneNode, Solid3dDef, Surface3dDef,
+    TangentAt, TangentAtTagged, VecEndpoint2d, VecEndpoint3d,
+};
+use serde::{Deserialize, Serialize};
+pub use style::{
+    ColorRole, ColorSpec, DashPattern, FillPattern, FillStyle, PointMarker, PointStyle,
+    StrokeStyle, ThemeMode, is_valid_hex_color,
+};
+pub use validate::{SceneError, validate_scene, validate_scene_all};
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Scene {
+    #[serde(default = "default_schema_version")]
+    pub schema_version: u32,
+    pub viewport: Viewport,
+    #[serde(default)]
+    pub theme: ThemeMode,
+    #[serde(default)]
+    pub axes: Option<AxesConfig>,
+    #[serde(default)]
+    pub camera3d: Option<Camera3D>,
+    pub nodes: Vec<SceneNode>,
+}
+
+fn default_schema_version() -> u32 {
+    1
+}
+
+impl Scene {
+    pub fn validate(&self) -> Result<(), SceneError> {
+        validate_scene(self)
+    }
+
+    pub fn validate_all(&self) -> Vec<SceneError> {
+        validate_scene_all(self)
+    }
+
+    pub fn from_json_str(json: &str) -> Result<Self, serde_json::Error> {
+        serde_json::from_str(json)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn minimal_scene_json() -> &'static str {
+        r##"{
+            "viewport": { "width": 640, "height": 420, "x_range": [-3, 3], "y_range": [-2, 2] },
+            "axes": { "grid": true, "x_label": "x", "y_label": "y" },
+            "nodes": [
+                { "id": "f", "kind": "function_plot", "expr": "x^2", "style": { "color": "primary_curve" } },
+                { "id": "P", "kind": "point", "def": { "type": "on_curve", "curve": "f", "param": 1.0 } },
+                { "id": "L", "kind": "tangent_line", "curve": "f", "at": "P", "style": { "color": "#e11d48" } }
+            ]
+        }"##
+    }
+
+    #[test]
+    fn round_trip_valid_scene() {
+        let scene = Scene::from_json_str(minimal_scene_json()).expect("valid json");
+        assert_eq!(scene.schema_version, 1);
+        scene.validate().expect("valid scene");
+        let serialized = serde_json::to_string(&scene).expect("serialize");
+        let reparsed = Scene::from_json_str(&serialized).expect("reparse");
+        assert_eq!(scene, reparsed);
+    }
+
+    #[test]
+    fn rejects_color_role_typo() {
+        let bad = minimal_scene_json().replace("primary_curve", "primry_curve");
+        let scene = Scene::from_json_str(&bad).expect("parses as ColorSpec::Hex");
+        let err = scene.validate().expect_err("must reject typo");
+        assert!(matches!(err, SceneError::InvalidColor(_)));
+    }
+
+    #[test]
+    fn rejects_dangling_node_ref() {
+        let bad = minimal_scene_json().replace(r#""at": "P""#, r#""at": "Missing""#);
+        let scene = Scene::from_json_str(&bad).expect("parses");
+        let err = scene.validate().expect_err("must reject missing node");
+        assert!(matches!(err, SceneError::UnknownNodeRef { .. }));
+    }
+
+    #[test]
+    fn rejects_reserved_param_name() {
+        let bad = r#"{
+            "viewport": { "width": 400, "height": 300, "x_range": [-1, 1], "y_range": [-1, 1] },
+            "nodes": [{ "id": "pi", "kind": "param", "value": 3.14 }]
+        }"#;
+        let scene = Scene::from_json_str(bad).expect("parses");
+        let err = scene.validate().expect_err("must reject reserved param");
+        assert!(matches!(err, SceneError::ReservedParamName(_)));
+    }
+
+    #[test]
+    fn polar_area_and_segment_arrow_defaults_round_trip() {
+        let json = r#"{
+            "viewport": { "width": 500, "height": 400, "x_range": [-1, 3], "y_range": [-1, 3], "aspect_lock": true },
+            "nodes": [
+                { "id": "A", "kind": "point", "def": { "type": "free", "x": 0, "y": 0 } },
+                { "id": "B", "kind": "point", "def": { "type": "free", "x": 1, "y": 1 } },
+                { "id": "ray", "kind": "segment", "a": "A", "b": "B", "arrow_end": true },
+                {
+                    "id": "reg",
+                    "kind": "polar_area",
+                    "r_outer": { "const": 2 },
+                    "r_inner": { "expr": "2 * cos(theta)" },
+                    "theta_range": [0, "pi / 2"]
+                }
+            ]
+        }"#;
+        let scene = Scene::from_json_str(json).expect("parses polar_area and arrow segment");
+        scene.validate().expect("validates cleanly");
+        match &scene.nodes[2].kind {
+            NodeKind::Segment {
+                arrow_start,
+                arrow_end,
+                arrow_size_px,
+                ..
+            } => {
+                assert!(!arrow_start);
+                assert!(*arrow_end);
+                assert!((*arrow_size_px - 7.5).abs() < 1e-12);
+            }
+            _ => panic!("expected segment"),
+        }
+        assert!(matches!(scene.nodes[3].kind, NodeKind::PolarArea { .. }));
+    }
+
+    #[test]
+    fn implicit_plot_and_band_round_trip() {
+        let json = r#"{
+            "viewport": { "width": 500, "height": 400, "x_range": [-3, 3], "y_range": [-3, 3] },
+            "nodes": [
+                { "id": "eps", "kind": "param", "value": 0.3 },
+                { "id": "band", "kind": "band", "span": { "horizontal": ["1 - eps", "1 + eps"] }, "border": { "color": "primary_curve", "dash": "dashed" } },
+                { "id": "curve", "kind": "implicit_plot", "expr": "x^3 + y^3 - 3*x*y" }
+            ]
+        }"#;
+        let scene = Scene::from_json_str(json).expect("parses implicit_plot and band");
+        scene.validate().expect("validates cleanly");
+        assert!(matches!(scene.nodes[1].kind, NodeKind::Band { .. }));
+        assert!(matches!(scene.nodes[2].kind, NodeKind::ImplicitPlot { .. }));
+    }
+
+    #[test]
+    fn new_2d_and_3d_nodes_round_trip_and_validate() {
+        let json = r#"{
+            "viewport": { "width": 560, "height": 360, "x_range": [-3, 3], "y_range": [-2, 2] },
+            "axes": { "mode": "number_line", "grid": false },
+            "camera3d": { "projection": { "type": "perspective", "distance": 12 }, "yaw_deg": -50, "pitch_deg": 25, "show_axes": true },
+            "nodes": [
+                {
+                    "id": "reg",
+                    "kind": "inequality_region",
+                    "constraints": [
+                        { "expr": "x + y - 2", "op": "le" },
+                        { "expr": "x", "op": "ge" }
+                    ],
+                    "style": { "color": "shaded_fill", "opacity": 0.6, "pattern": { "hatch": { "angle_deg": 45, "spacing_px": 7 } } }
+                },
+                {
+                    "id": "pw",
+                    "kind": "piecewise_plot",
+                    "branches": [
+                        { "expr": "x + 1", "domain": [-2, 0], "left_closed": true, "right_closed": false },
+                        { "expr": "x^2", "domain": [0, 2], "left_closed": true, "right_closed": true }
+                    ]
+                },
+                {
+                    "id": "iv",
+                    "kind": "interval",
+                    "range": ["-inf", 1.5],
+                    "left_closed": false,
+                    "right_closed": true
+                },
+                {
+                    "id": "br",
+                    "kind": "brace",
+                    "a": { "x": 0, "y": 0 },
+                    "b": { "x": 2, "y": 0 }
+                },
+                {
+                    "id": "sf",
+                    "kind": "slope_field",
+                    "dy_dx_expr": "y - x",
+                    "grid_x": 12,
+                    "grid_y": 10
+                },
+                {
+                    "id": "p0",
+                    "kind": "point3d",
+                    "def": { "type": "free", "x": 0, "y": 0, "z": 0 }
+                },
+                {
+                    "id": "p1",
+                    "kind": "point3d",
+                    "def": { "type": "free", "x": 1, "y": 1, "z": 1 }
+                },
+                {
+                    "id": "seg3",
+                    "kind": "segment3d",
+                    "a": "p0",
+                    "b": "p1"
+                },
+                {
+                    "id": "cube",
+                    "kind": "solid3d",
+                    "solid": { "type": "box", "min": [0, 0, 0], "max": [1, 1, 1] }
+                }
+            ]
+        }"#;
+        let scene = Scene::from_json_str(json).expect("parses new 2D/3D nodes");
+        scene.validate().expect("validates cleanly");
+        assert!(matches!(scene.nodes[2].kind, NodeKind::Interval { .. }));
+        let serialized = serde_json::to_string(&scene).unwrap();
+        let reparsed = Scene::from_json_str(&serialized).unwrap();
+        assert_eq!(scene, reparsed);
+    }
+
+    #[test]
+    fn rejects_invalid_new_node_fields() {
+        let bad_pw = r#"{
+            "viewport": { "width": 400, "height": 300, "x_range": [-1, 1], "y_range": [-1, 1] },
+            "nodes": [{ "id": "pw", "kind": "piecewise_plot", "branches": [] }]
+        }"#;
+        assert!(matches!(
+            Scene::from_json_str(bad_pw).unwrap().validate(),
+            Err(SceneError::InvalidNode { .. })
+        ));
+
+        let bad_seg3 = r#"{
+            "viewport": { "width": 400, "height": 300, "x_range": [-1, 1], "y_range": [-1, 1] },
+            "nodes": [{ "id": "s", "kind": "segment3d", "a": "missing1", "b": "missing2" }]
+        }"#;
+        assert!(matches!(
+            Scene::from_json_str(bad_seg3).unwrap().validate(),
+            Err(SceneError::UnknownNodeRef { .. })
+        ));
+    }
+
+    #[test]
+    fn rejects_non_finite_segment_endpoints() {
+        let base_vp = Viewport {
+            width: 400.0,
+            height: 300.0,
+            x_range: [-2.0, 2.0],
+            y_range: [-2.0, 2.0],
+            auto_x: false,
+            auto_y: false,
+            aspect_lock: false,
+            padding: Padding::default(),
+        };
+        let seg2d = Scene {
+            schema_version: 1,
+            viewport: base_vp.clone(),
+            theme: ThemeMode::Light,
+            axes: None,
+            camera3d: None,
+            nodes: vec![SceneNode {
+                id: NodeId::new("v2"),
+                label: None,
+                visible: true,
+                interactive: false,
+                z_index: 0,
+                kind: NodeKind::Segment {
+                    a: VecEndpoint2d::World([ExprOrNum::Num(f64::NAN), ExprOrNum::Num(0.0)]),
+                    b: VecEndpoint2d::World([ExprOrNum::Num(1.0), ExprOrNum::Num(1.0)]),
+                    arrow_start: false,
+                    arrow_end: true,
+                    arrow_size_px: 7.5,
+                    style: StrokeStyle::default(),
+                },
+            }],
+        };
+        assert!(matches!(
+            seg2d.validate(),
+            Err(SceneError::InvalidNode { .. })
+        ));
+
+        let seg3d = Scene {
+            schema_version: 1,
+            viewport: base_vp,
+            theme: ThemeMode::Light,
+            axes: None,
+            camera3d: None,
+            nodes: vec![SceneNode {
+                id: NodeId::new("v3"),
+                label: None,
+                visible: true,
+                interactive: false,
+                z_index: 0,
+                kind: NodeKind::Segment3d {
+                    a: VecEndpoint3d::World([
+                        ExprOrNum::Num(0.0),
+                        ExprOrNum::Num(f64::INFINITY),
+                        ExprOrNum::Num(0.0),
+                    ]),
+                    b: VecEndpoint3d::World([
+                        ExprOrNum::Num(1.0),
+                        ExprOrNum::Num(1.0),
+                        ExprOrNum::Num(1.0),
+                    ]),
+                    arrow_end: true,
+                    arrow_size_px: 7.5,
+                    style: StrokeStyle::default(),
+                    hidden_style: None,
+                },
+            }],
+        };
+        assert!(matches!(
+            seg3d.validate(),
+            Err(SceneError::InvalidNode { .. })
+        ));
+    }
+}

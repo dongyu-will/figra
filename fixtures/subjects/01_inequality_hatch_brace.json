@@ -1,0 +1,83 @@
+{
+  "schema_version": 1,
+  "viewport": {
+    "width": 540,
+    "height": 360,
+    "x_range": [-0.8, 5.2],
+    "y_range": [-1.2, 4.8],
+    "aspect_lock": true
+  },
+  "axes": {
+    "grid": true,
+    "arrows": true,
+    "x_label": "x",
+    "y_label": "y",
+    "origin_label": "O"
+  },
+  "nodes": [
+    {
+      "id": "feasible",
+      "kind": "inequality_region",
+      "constraints": [
+        { "expr": "x + y - 4", "op": "le" },
+        { "expr": "2*x + y - 6", "op": "le" },
+        { "expr": "x", "op": "ge" },
+        { "expr": "y", "op": "ge" }
+      ],
+      "style": {
+        "color": "shaded_fill",
+        "opacity": 0.72,
+        "background_opacity": 0.12,
+        "pattern": { "hatch": { "angle_deg": 45, "spacing_px": 7, "stroke_width": 1.2 } }
+      },
+      "border": { "color": "primary_curve", "width": 1.8 },
+      "label": { "latex": "D" }
+    },
+    {
+      "id": "l1",
+      "kind": "function_plot",
+      "expr": "4 - x",
+      "domain": [-0.3, 4.5],
+      "style": { "color": "primary_curve", "width": 1.7, "dash": "dashed" },
+      "label": { "latex": "x + y = 4", "param": 1.1, "placement": { "auto": { "prefer": "ne", "offset_px": 8 } } }
+    },
+    {
+      "id": "l2",
+      "kind": "function_plot",
+      "expr": "6 - 2*x",
+      "domain": [0.8, 3.3],
+      "style": { "color": "secondary_curve", "width": 1.7, "dash": "dashed" },
+      "label": { "latex": "2x + y = 6", "param": 2.45, "placement": { "auto": { "prefer": "ne", "offset_px": 8 } } }
+    },
+    {
+      "id": "O",
+      "kind": "point",
+      "def": { "type": "free", "x": 0, "y": 0 },
+      "marker": "solid"
+    },
+    {
+      "id": "A",
+      "kind": "point",
+      "def": { "type": "free", "x": 3, "y": 0 },
+      "label": { "latex": "A(3,0)", "placement": { "auto": { "prefer": "se", "offset_px": 7 } } }
+    },
+    {
+      "id": "P",
+      "kind": "point",
+      "def": { "type": "free", "x": 2, "y": 2 },
+      "style": { "color": "accent" },
+      "label": { "latex": "P(2,2)", "placement": { "auto": { "prefer": "ne", "offset_px": 8 } } }
+    },
+    {
+      "id": "brace_x",
+      "kind": "brace",
+      "a": "O",
+      "b": "A",
+      "side": "right",
+      "offset_px": 18,
+      "amplitude_px": 10,
+      "style": { "color": "axis", "width": 1.4 },
+      "label": { "latex": "x \\in [0, 3]" }
+    }
+  ]
+}

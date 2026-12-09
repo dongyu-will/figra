@@ -1,0 +1,96 @@
+# Figra
+
+> **AI 原生声明式数学配图语言与纯 Rust / WASM 引擎——「AI 时代的数学版 Mermaid」。**
+
+[English README](./README.md) · [AI 出图规范](./docs/AI_DSL_SPEC.md) · [LLM 速查 (`llms.txt`)](./llms.txt) · [产品路线图](./PRODUCT.md)
+
+Figra 能把紧凑、人类与大模型都易读易写的数学 DSL（```` ```figra ````）实时渲染为网页端可交互的 2D / 3D 数学图形——原生集成 KaTeX 公式标注、自动视口推导，并内置**确定性出图质检门禁**以驱动大模型自愈重试闭环。
+
+---
+
+## 核心特性
+
+1. **面向 LLM 容错的声明式 DSL**：自动规范化大模型常见书写习惯（`x**2`、`|x|`、`π`、`\frac`、`\sqrt`、`e^{-x}`、上标 `x²`、隐式乘法及函数别名），并通过 `range auto` / `camera auto` 自动推导最佳视野。
+2. **确定性质检与自愈闭环**：单次编译返回全量行号/列号诊断与编辑距离拼写建议（`suggestions`），并同步执行 8 类几何与排版质检（`Q_EMPTY_SCENE`、`Q_EMPTY_GEOMETRY`、`Q_DEGENERATE_AREA`、`Q_CLIPPED_ANCHOR`、`Q_LABEL_OVERLAP`、`Q_LABEL_CLIPPED`、`Q_LABEL_CURVE_COLLISION`、`Q_ASPECT_DISTORTION`），自动生成 `self_correction_prompt`。
+3. **纯 Rust `#![forbid(unsafe_code)]` 统一内核**：静态配图与动态交互（参数滑块 `param`、拖拽几何点、2D 平移缩放、3D 轨道旋转）共用同一套拓扑 DAG 求值器与平台无关 `DisplayList`。
+4. **KaTeX 真实度量 + 8 方向避让标注**：通过极薄 `LabelMeasurer` 接口读取真实公式宽高，在 8 个方位自动寻找无遮挡位置放置标注。
+
+---
+
+## 快速示例
+
+```figra
+size 540 360
+range x 0..3*pi y auto
+axes grid=true x="x" y="y" origin="O"
+
+f(x) = e^{-x}\sin x on 0..3*pi, color=primary_curve, label="y=e^{-x}\\sin x", param=1.1
+area A1 between f and 0 on 0..pi, fill=shaded_fill, fill_opacity=0.28
+area A2 between 0 and f on pi..2*pi, fill=accent, fill_opacity=0.28
+area A3 between f and 0 on 2*pi..3*pi, fill=shaded_fill, fill_opacity=0.28
+```
+
+3D 曲面、旋转体与空间向坐标面投影同样只需几行文本：
+
+```figra
+size 540 380
+range x -2..2 y -2..2 aspect=lock
+axes off
+camera auto yaw=-52 pitch=25 proj=persp(10) axes=true axis_len=2.2
+
+surface3d par: z = x^2 + y^2 on x=-1.2..1.2, y=-1.2..1.2, grid=12x12, color=primary_curve, fill=primary_curve, fill_opacity=0.16, label="z=x^2+y^2"
+projection3d Dxy of par onto xy, coord=0, drops=4, color=secondary_curve, fill=shaded_fill, fill_opacity=0.24, label="D_{xy}"
+```
+
+---
+
+## 仓库结构
+
+| Crate / 目录 | 职责说明 |
+| --- | --- |
+| [`crates/figra-scene`](./crates/figra-scene) | `Scene` IR、34 种 `NodeKind` 图元定义、单一事实源遍历与边界校验 |
+| [`crates/figra-expr`](./crates/figra-expr) | LLM 容错表达式规范化、AST 求值、导数/积分与渐近线安全采样 |
+| [`crates/figra-core`](./crates/figra-core) | 拓扑 DAG 求值、自动视口、8 方向标注避让、3D 投影、`DisplayList` 与 `QualityReport` |
+| [`crates/figra-dsl`](./crates/figra-dsl) | 行级 DSL 编译器、语法糖脱糖、批量诊断与纠错建议 |
+| [`crates/figra-wasm`](./crates/figra-wasm) | WASM FFI 适配层（支持 `default`、精简 `dsl`、纯运行时 3 档 feature） |
+| [`crates/figra-cli`](./crates/figra-cli) | 无头命令行 `figra-cli audit` / `figra-cli eval` 批量评测与自愈提示生成 |
+| [`web/`](./web) | `<figra-diagram>` Web SDK（`src/sdk/`）、M3 批量审阅微调台（`src/workbench/`）与演示工坊（`src/demo/`） |
+
+---
+
+## 分发形态与演进方向
+
+- **Web 生产包（下一阶段）**：以单包多入口 npm 包发布（`figra`、`figra/markdown`、`figra/solid`、`figra/wasm`），支持 `<figra-diagram dsl="...">`、`ResizeObserver`、深浅色主题跟随、默认防滚动劫持与浏览器端导出 PNG/SVG。
+- **双轨生态建设**：
+  - **AI Agent 生态**：[`llms.txt`](./llms.txt)、`figra-mcp` Server、Agent Skill 及公开 LLM 数学出图评测基准；
+  - **理科写作与笔记生态**：Rust 无头矢量导出 `figra-svg` + `figra-cli render`、公开在线 Playground 与 `obsidian-figra` 插件。
+
+完整规划见 [`PRODUCT.md`](./PRODUCT.md)。
+
+---
+
+## 本地开发与校验
+
+```bash
+# 运行完整质量门禁（cargo fmt、clippy/-D warnings、wasm 三档编译与测试、workspace 测试、web tsc + knip + Vite 构建）
+./scripts/check.sh
+
+# 运行无头基准集评测
+cargo run -p figra-cli -- eval fixtures/benchmark/calculus_26.jsonl --strict
+cargo run -p figra-cli -- eval fixtures/benchmark/math_suite_16.jsonl --strict
+
+# 通过标准输入校验单份 DSL
+cargo run -p figra-cli -- audit - --json < my_diagram.figra
+
+# 启动本地 Web 画廊、审阅台与 DSL 创作工坊
+pnpm --dir web dev
+```
+
+---
+
+## 开源许可
+
+本项目采用 Rust 生态标准双许可（任选其一）：
+
+- MIT License（[`LICENSE-MIT`](./LICENSE-MIT)）
+- Apache License, Version 2.0（[`LICENSE-APACHE`](./LICENSE-APACHE)）

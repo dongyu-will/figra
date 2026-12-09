@@ -1,0 +1,40 @@
+{
+  "schema_version": 1,
+  "viewport": {
+    "width": 640,
+    "height": 420,
+    "x_range": [-3.2, 5.2],
+    "y_range": [-4.5, 6.5],
+    "aspect_lock": false
+  },
+  "axes": {
+    "grid": true,
+    "arrows": true,
+    "x_label": "x",
+    "y_label": "y",
+    "origin_label": "O"
+  },
+  "nodes": [
+    {
+      "id": "f",
+      "kind": "function_plot",
+      "expr": "x / (x - 1)",
+      "style": { "color": "primary_curve", "width": 2.3 },
+      "label": { "latex": "y = \\frac{x}{x-1}", "param": 2.4 }
+    },
+    {
+      "id": "va",
+      "kind": "asymptote",
+      "orientation": { "vertical": 1 },
+      "style": { "color": "accent", "width": 1.4, "dash": "dashed" },
+      "label": { "latex": "x = 1", "placement": { "auto": { "prefer": "e", "offset_px": 8 } } }
+    },
+    {
+      "id": "ha",
+      "kind": "asymptote",
+      "orientation": { "horizontal": 1 },
+      "style": { "color": "auxiliary", "width": 1.4, "dash": "dashed" },
+      "label": { "latex": "y = 1", "placement": { "auto": { "prefer": "n", "offset_px": 8 } } }
+    }
+  ]
+}

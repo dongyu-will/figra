@@ -1,0 +1,64 @@
+{
+  "schema_version": 1,
+  "viewport": {
+    "width": 660,
+    "height": 390,
+    "x_range": [-3.6, 3.6],
+    "y_range": [-0.07, 0.48],
+    "aspect_lock": false
+  },
+  "axes": {
+    "grid": false,
+    "arrows": true,
+    "x_label": "x",
+    "y_label": "f(x)",
+    "origin_label": null,
+    "x_ticks": {
+      "explicit": [
+        { "value": "mu - 2*sigma", "label": "\\mu - 2\\sigma" },
+        { "value": "mu - sigma", "label": "\\mu - \\sigma" },
+        { "value": "mu", "label": "\\mu" },
+        { "value": "mu + sigma", "label": "\\mu + \\sigma" },
+        { "value": "mu + 2*sigma", "label": "\\mu + 2\\sigma" }
+      ]
+    },
+    "y_ticks": { "step": 0.2 }
+  },
+  "nodes": [
+    {
+      "id": "mu",
+      "kind": "param",
+      "value": 0.0,
+      "min": -2.0,
+      "max": 2.0
+    },
+    {
+      "id": "sigma",
+      "kind": "param",
+      "value": 1.0,
+      "min": 0.4,
+      "max": 2.5
+    },
+    {
+      "id": "pdf",
+      "kind": "function_plot",
+      "expr": "exp(-((x - mu)/sigma)^2 / 2) / (sigma * sqrt(2 * pi))",
+      "style": { "color": "primary_curve", "width": 2.3 }
+    },
+    {
+      "id": "ci",
+      "kind": "area_between",
+      "upper": { "curve": "pdf" },
+      "lower": { "const": 0 },
+      "x_range": ["mu - sigma", "mu + sigma"],
+      "style": { "color": "shaded_fill", "opacity": 0.28 }
+    },
+    {
+      "id": "p_lbl",
+      "kind": "label",
+      "anchor": { "world": { "x": "mu", "y": 0.16 } },
+      "latex": "P(|X-\\mu|\\le\\sigma) \\approx 68.27\\%",
+      "font_size": 13.5
+    }
+  ]
+}

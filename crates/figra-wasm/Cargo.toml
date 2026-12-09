@@ -1,0 +1,21 @@
+[package]
+name = "figra-wasm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+default = ["dsl", "audit"]
+dsl = ["dep:figra-dsl"]
+audit = ["dsl"]
+
+[dependencies]
+figra-scene = { path = "../figra-scene" }
+figra-core = { path = "../figra-core" }
+figra-dsl = { path = "../figra-dsl", optional = true }
+serde.workspace = true
+serde_json.workspace = true

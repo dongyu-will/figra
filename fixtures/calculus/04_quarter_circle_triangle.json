@@ -1,0 +1,120 @@
+{
+  "schema_version": 1,
+  "viewport": {
+    "width": 580,
+    "height": 390,
+    "x_range": [-1.35, 1.35],
+    "y_range": [-0.25, 1.35],
+    "aspect_lock": true
+  },
+  "axes": {
+    "grid": true,
+    "arrows": true,
+    "x_label": "x",
+    "y_label": "y",
+    "origin_label": "O",
+    "x_ticks": {
+      "explicit": [
+        { "value": -1, "label": "-1" },
+        { "value": 1, "label": "1" }
+      ]
+    },
+    "y_ticks": {
+      "explicit": [
+        { "value": 1, "label": "1" }
+      ]
+    }
+  },
+  "nodes": [
+    {
+      "id": "O",
+      "kind": "point",
+      "visible": false,
+      "def": { "type": "free", "x": 0, "y": 0 }
+    },
+    {
+      "id": "P1",
+      "kind": "point",
+      "visible": false,
+      "def": { "type": "free", "x": 1, "y": 0 }
+    },
+    {
+      "id": "P2",
+      "kind": "point",
+      "visible": false,
+      "def": { "type": "free", "x": 0, "y": 1 }
+    },
+    {
+      "id": "D2",
+      "kind": "polar_area",
+      "r_outer": { "const": 1 },
+      "r_inner": { "const": 0 },
+      "theta_range": ["pi / 2", "pi"],
+      "style": { "color": "shaded_fill", "opacity": 0.25 }
+    },
+    {
+      "id": "D1",
+      "kind": "polygon",
+      "vertices": ["O", "P1", "P2"],
+      "stroke": { "color": "secondary_curve", "width": 2.1 },
+      "fill": { "color": "secondary_curve", "opacity": 0.22 }
+    },
+    {
+      "id": "q_arc",
+      "kind": "arc",
+      "center": "O",
+      "radius": 1,
+      "start_angle": "pi / 2",
+      "end_angle": "pi",
+      "style": { "color": "primary_curve", "width": 2.2 }
+    },
+    {
+      "id": "sweep_l",
+      "kind": "point",
+      "visible": false,
+      "def": { "type": "free", "x": "-sqrt(1 - 0.45^2)", "y": 0.45 }
+    },
+    {
+      "id": "sweep_r",
+      "kind": "point",
+      "visible": false,
+      "def": { "type": "free", "x": "1 - 0.45", "y": 0.45 }
+    },
+    {
+      "id": "sweep",
+      "kind": "segment",
+      "a": "sweep_l",
+      "b": "sweep_r",
+      "arrow_end": true,
+      "style": { "color": "accent", "width": 1.9 }
+    },
+    {
+      "id": "lbl_d2",
+      "kind": "label",
+      "anchor": { "region_centroid": "D2" },
+      "latex": "D_2",
+      "font_size": 14
+    },
+    {
+      "id": "lbl_d1",
+      "kind": "label",
+      "anchor": { "world": { "x": 0.28, "y": 0.24 } },
+      "latex": "D_1",
+      "font_size": 14
+    },
+    {
+      "id": "lbl_line",
+      "kind": "label",
+      "anchor": { "world": { "x": 0.52, "y": 0.5 } },
+      "latex": "x + y = 1",
+      "placement": { "auto": { "prefer": "ne", "offset_px": 9 } }
+    },
+    {
+      "id": "lbl_arc",
+      "kind": "label",
+      "anchor": { "world": { "x": -0.71, "y": 0.71 } },
+      "latex": "x^2 + y^2 = 1",
+      "placement": { "auto": { "prefer": "nw", "offset_px": 9 } }
+    }
+  ]
+}

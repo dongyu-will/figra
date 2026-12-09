@@ -1,0 +1,126 @@
+{
+  "schema_version": 1,
+  "viewport": {
+    "width": 560,
+    "height": 430,
+    "x_range": [-0.6, 2.3],
+    "y_range": [-0.6, 2.3],
+    "aspect_lock": true
+  },
+  "axes": {
+    "grid": true,
+    "arrows": true,
+    "x_label": "x",
+    "y_label": "y",
+    "origin_label": "O",
+    "x_ticks": { "step": 1 },
+    "y_ticks": { "step": 1 }
+  },
+  "nodes": [
+    {
+      "id": "O",
+      "kind": "point",
+      "visible": false,
+      "def": { "type": "free", "x": 0, "y": 0 }
+    },
+    {
+      "id": "Xref",
+      "kind": "point",
+      "visible": false,
+      "def": { "type": "free", "x": 1, "y": 0 }
+    },
+    {
+      "id": "C1_c",
+      "kind": "point",
+      "visible": false,
+      "def": { "type": "free", "x": 1, "y": 0 }
+    },
+    {
+      "id": "C2_c",
+      "kind": "point",
+      "visible": false,
+      "def": { "type": "free", "x": 0, "y": 1 }
+    },
+    {
+      "id": "C1",
+      "kind": "circle",
+      "def": { "type": "center_radius", "center": "C1_c", "radius": 1 },
+      "style": { "color": "primary_curve", "width": 2.1 },
+      "label": { "latex": "r = 2\\cos\\theta", "placement": { "auto": { "prefer": "ne", "offset_px": 9 } } }
+    },
+    {
+      "id": "C2",
+      "kind": "circle",
+      "def": { "type": "center_radius", "center": "C2_c", "radius": 1 },
+      "style": { "color": "secondary_curve", "width": 2.1 },
+      "label": { "latex": "r = 2\\sin\\theta", "placement": { "auto": { "prefer": "ne", "offset_px": 9 } } }
+    },
+    {
+      "id": "D1",
+      "kind": "polar_area",
+      "r_outer": { "expr": "2 * sin(theta)" },
+      "r_inner": { "const": 0 },
+      "theta_range": [0, "pi / 4"],
+      "style": { "color": "shaded_fill", "opacity": 0.28 }
+    },
+    {
+      "id": "D2",
+      "kind": "polar_area",
+      "r_outer": { "expr": "2 * cos(theta)" },
+      "r_inner": { "const": 0 },
+      "theta_range": ["pi / 4", "pi / 2"],
+      "style": { "color": "secondary_curve", "opacity": 0.22 }
+    },
+    {
+      "id": "A",
+      "kind": "point",
+      "def": { "type": "intersection", "a": "C1", "b": "C2", "selector": "topmost" },
+      "label": { "latex": "A(1, 1)", "placement": { "auto": { "prefer": "ne", "offset_px": 8 } } }
+    },
+    {
+      "id": "diag",
+      "kind": "segment",
+      "a": "O",
+      "b": "A",
+      "style": { "color": "accent", "width": 1.6, "dash": "dashed" }
+    },
+    {
+      "id": "ang",
+      "kind": "angle_mark",
+      "a": "Xref",
+      "vertex": "O",
+      "b": "A",
+      "mark": { "arc": { "radius_px": 30 } },
+      "style": { "color": "accent", "width": 1.4 },
+      "label": { "latex": "\\frac{\\pi}{4}" }
+    },
+    {
+      "id": "sweep_p",
+      "kind": "point",
+      "visible": false,
+      "def": { "type": "free", "x": "2 * sin(pi / 7) * cos(pi / 7)", "y": "2 * sin(pi / 7) * sin(pi / 7)" }
+    },
+    {
+      "id": "sweep1",
+      "kind": "segment",
+      "a": "O",
+      "b": "sweep_p",
+      "arrow_end": true,
+      "style": { "color": "accent", "width": 1.8 }
+    },
+    {
+      "id": "lbl_d1",
+      "kind": "label",
+      "anchor": { "region_centroid": "D1" },
+      "latex": "D_1",
+      "font_size": 13.5
+    },
+    {
+      "id": "lbl_d2",
+      "kind": "label",
+      "anchor": { "region_centroid": "D2" },
+      "latex": "D_2",
+      "font_size": 13.5
+    }
+  ]
+}

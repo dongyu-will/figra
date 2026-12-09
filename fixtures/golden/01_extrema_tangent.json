@@ -1,0 +1,81 @@
+{
+  "schema_version": 1,
+  "viewport": {
+    "width": 640,
+    "height": 420,
+    "x_range": [-2.6, 2.6],
+    "y_range": [-1.1, 2.3],
+    "aspect_lock": false
+  },
+  "axes": {
+    "grid": true,
+    "arrows": true,
+    "x_label": "x",
+    "y_label": "y",
+    "origin_label": "O"
+  },
+  "nodes": [
+    {
+      "id": "f",
+      "kind": "function_plot",
+      "expr": "x^3 / 3 - x + 2/3",
+      "style": { "color": "primary_curve", "width": 2.3 },
+      "label": { "latex": "y = \\frac{1}{3}x^3 - x + \\frac{2}{3}", "param": 2.0, "placement": { "auto": { "prefer": "nw", "offset_px": 10 } } }
+    },
+    {
+      "id": "A",
+      "kind": "point",
+      "def": { "type": "extrema", "curve": "f", "x_bracket": [-2.0, 0.0], "mode": "max" },
+      "label": { "latex": "A(-1, \\tfrac{4}{3})", "placement": { "auto": { "prefer": "n", "offset_px": 9 } } }
+    },
+    {
+      "id": "B",
+      "kind": "point",
+      "def": { "type": "extrema", "curve": "f", "x_bracket": [0.0, 2.0], "mode": "min" },
+      "label": { "latex": "B(1, 0)", "placement": { "auto": { "prefer": "s", "offset_px": 9 } } }
+    },
+    {
+      "id": "P",
+      "kind": "point",
+      "def": { "type": "on_curve", "curve": "f", "param": 1.5 },
+      "style": { "color": "accent", "stroke_color": "canvas_bg", "radius_px": 4.2 },
+      "label": { "latex": "P(x_0, f(x_0))", "placement": { "auto": { "prefer": "nw", "offset_px": 10 } } }
+    },
+    {
+      "id": "H_A",
+      "kind": "point",
+      "visible": false,
+      "def": { "type": "foot_of_perpendicular", "point": "A", "to": "x_axis" }
+    },
+    {
+      "id": "drop_A",
+      "kind": "segment",
+      "a": "A",
+      "b": "H_A",
+      "style": { "color": "auxiliary", "width": 1.3, "dash": "dashed" }
+    },
+    {
+      "id": "H_P",
+      "kind": "point",
+      "visible": false,
+      "def": { "type": "foot_of_perpendicular", "point": "P", "to": "x_axis" }
+    },
+    {
+      "id": "drop_P",
+      "kind": "segment",
+      "a": "P",
+      "b": "H_P",
+      "style": { "color": "auxiliary", "width": 1.3, "dash": "dashed" }
+    },
+    {
+      "id": "tan_P",
+      "kind": "tangent_line",
+      "curve": "f",
+      "at": "P",
+      "normal": false,
+      "span": { "dx_neg": 0.85, "dx_pos": 0.85 },
+      "style": { "color": "accent", "width": 1.9 },
+      "label": { "latex": "k = f'(x_0)", "placement": { "auto": { "prefer": "se", "offset_px": 10 } } }
+    }
+  ]
+}

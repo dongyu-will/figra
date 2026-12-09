@@ -1,0 +1,15 @@
+[package]
+name = "figra-dsl"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+figra-expr = { path = "../figra-expr" }
+figra-scene = { path = "../figra-scene" }
+serde = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+figra-core = { path = "../figra-core" }

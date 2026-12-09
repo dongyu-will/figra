@@ -1,0 +1,51 @@
+{
+  "schema_version": 1,
+  "viewport": {
+    "width": 540,
+    "height": 340,
+    "x_range": [-3.2, 4.2],
+    "y_range": [-1.8, 4.2]
+  },
+  "axes": {
+    "grid": true,
+    "arrows": true,
+    "x_label": "x",
+    "y_label": "y",
+    "origin_label": "O"
+  },
+  "nodes": [
+    {
+      "id": "pw",
+      "kind": "piecewise_plot",
+      "branches": [
+        { "expr": "0.5 * x + 1", "domain": [-2.5, 0], "left_closed": true, "right_closed": false },
+        { "expr": "x^2", "domain": [0, 1.5], "left_closed": true, "right_closed": false },
+        { "expr": "3.5 - 0.6 * x", "domain": [1.5, 3.6], "left_closed": false, "right_closed": true }
+      ],
+      "show_endpoints": true,
+      "style": { "color": "primary_curve", "width": 2.3 },
+      "label": { "latex": "y = f(x)", "placement": { "auto": { "prefer": "ne", "offset_px": 8 } } }
+    },
+    {
+      "id": "isolated",
+      "kind": "point",
+      "def": { "type": "free", "x": 1.5, "y": 1.2 },
+      "marker": "solid",
+      "style": { "color": "accent", "radius_px": 4.2 },
+      "label": { "latex": "f(\\frac{3}{2})=1.2", "placement": { "auto": { "prefer": "se", "offset_px": 8 } } }
+    },
+    {
+      "id": "jmp_dash",
+      "kind": "segment",
+      "a": "isolated",
+      "b": "top_hole",
+      "style": { "color": "auxiliary", "width": 1.2, "dash": "dotted" }
+    },
+    {
+      "id": "top_hole",
+      "kind": "point",
+      "def": { "type": "free", "x": 1.5, "y": 2.6 },
+      "marker": "none"
+    }
+  ]
+}

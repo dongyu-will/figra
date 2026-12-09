@@ -1,0 +1,57 @@
+{
+  "schema_version": 1,
+  "viewport": {
+    "width": 540,
+    "height": 380,
+    "x_range": [-1.8, 1.8],
+    "y_range": [-1.4, 1.4],
+    "aspect_lock": true
+  },
+  "camera3d": {
+    "projection": { "type": "perspective", "distance": 9.5 },
+    "yaw_deg": -52,
+    "pitch_deg": 24,
+    "target": [0.5, 0.5, 0.5],
+    "zoom": 1.15,
+    "show_axes": true,
+    "axis_length": 1.55
+  },
+  "nodes": [
+    {
+      "id": "cube",
+      "kind": "solid3d",
+      "solid": { "type": "box", "min": [0, 0, 0], "max": [1, 1, 1] },
+      "fill": { "color": "primary_curve", "opacity": 0.08 },
+      "style": { "color": "primary_curve", "width": 2.0 },
+      "hidden_style": { "color": "auxiliary", "width": 1.4, "dash": "dashed", "opacity": 0.65 }
+    },
+    {
+      "id": "M",
+      "kind": "point3d",
+      "def": { "type": "free", "x": 1, "y": 0.5, "z": 0 },
+      "style": { "color": "accent" },
+      "label": { "latex": "M", "placement": { "auto": { "prefer": "se", "offset_px": 6 } } }
+    },
+    {
+      "id": "N",
+      "kind": "point3d",
+      "def": { "type": "free", "x": 0.5, "y": 1, "z": 0 },
+      "style": { "color": "accent" },
+      "label": { "latex": "N", "placement": { "auto": { "prefer": "e", "offset_px": 6 } } }
+    },
+    {
+      "id": "P",
+      "kind": "point3d",
+      "def": { "type": "free", "x": 0, "y": 0, "z": 1 },
+      "style": { "color": "accent" },
+      "label": { "latex": "P", "placement": { "auto": { "prefer": "nw", "offset_px": 6 } } }
+    },
+    {
+      "id": "sec",
+      "kind": "polygon3d",
+      "vertices": ["M", "N", "P"],
+      "fill": { "color": "accent", "opacity": 0.24 },
+      "stroke": { "color": "accent", "width": 2.0 }
+    }
+  ]
+}

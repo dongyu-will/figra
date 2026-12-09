@@ -1,0 +1,35 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/figra-scene",
+    "crates/figra-expr",
+    "crates/figra-core",
+    "crates/figra-dsl",
+    "crates/figra-wasm",
+    "crates/figra-cli",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+rust-version = "1.88"
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+
+[profile.release]
+lto = true
+opt-level = "s"
+codegen-units = 1
+strip = "symbols"
+
+[profile.wasm-release]
+inherits = "release"
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true

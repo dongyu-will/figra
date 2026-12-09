@@ -1,0 +1,63 @@
+{
+  "schema_version": 1,
+  "viewport": {
+    "width": 560,
+    "height": 420,
+    "x_range": [-0.8, 2.5],
+    "y_range": [-1.65, 1.65],
+    "aspect_lock": true
+  },
+  "axes": {
+    "grid": true,
+    "arrows": true,
+    "x_label": "x",
+    "y_label": "y",
+    "origin_label": "O"
+  },
+  "nodes": [
+    {
+      "id": "cardioid",
+      "kind": "polar_plot",
+      "r_expr": "1 + cos(theta)",
+      "domain": [0, "2 * pi"],
+      "style": { "color": "primary_curve", "width": 2.3 },
+      "label": { "latex": "r = 1 + \\cos\\theta", "param": "5 * pi / 4" }
+    },
+    {
+      "id": "O",
+      "kind": "point",
+      "visible": false,
+      "def": { "type": "free", "x": 0, "y": 0 }
+    },
+    {
+      "id": "Xref",
+      "kind": "point",
+      "visible": false,
+      "def": { "type": "free", "x": 1, "y": 0 }
+    },
+    {
+      "id": "P",
+      "kind": "point",
+      "def": { "type": "on_curve", "curve": "cardioid", "param": "pi / 3" },
+      "style": { "color": "accent", "stroke_color": "canvas_bg", "radius_px": 4.2 },
+      "label": { "latex": "P(r, \\theta)", "placement": { "auto": { "prefer": "ne", "offset_px": 9 } } }
+    },
+    {
+      "id": "ray",
+      "kind": "segment",
+      "a": "O",
+      "b": "P",
+      "style": { "color": "accent", "width": 1.6, "dash": "dashed" }
+    },
+    {
+      "id": "ang",
+      "kind": "angle_mark",
+      "a": "Xref",
+      "vertex": "O",
+      "b": "P",
+      "mark": { "arc": { "radius_px": 28 } },
+      "style": { "color": "accent", "width": 1.5 },
+      "label": { "latex": "\\theta" }
+    }
+  ]
+}

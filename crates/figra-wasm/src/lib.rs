@@ -1,0 +1,609 @@
+use figra_core::{
+    CompiledScene, LabelMeasurer, LabelMetrics, LabelRequest, MapLabelMeasurer, SceneSession,
+};
+#[cfg(feature = "audit")]
+use figra_core::{DisplayList, QualityReport};
+#[cfg(feature = "audit")]
+use figra_dsl::DslCompileReport;
+use figra_scene::{NodeId, Scene, ScreenPoint, ThemeMode, Viewport, WorldPoint};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
+
+#[derive(Debug, Deserialize)]
+pub struct MeasuredLabelInput {
+    pub latex: String,
+    pub font_size: f64,
+    pub width: f64,
+    pub ascent: f64,
+    pub descent: f64,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct RenderSceneReq {
+    pub scene: Scene,
+    #[serde(default)]
+    pub viewport: Option<Viewport>,
+    #[serde(default)]
+    pub theme: Option<ThemeMode>,
+    #[serde(default)]
+    pub metrics: Option<Vec<MeasuredLabelInput>>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SetParamReq {
+    pub id: String,
+    pub value: f64,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SetFreePointReq {
+    pub id: String,
+    pub x: f64,
+    pub y: f64,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SetCamera3dReq {
+    pub yaw_deg: f64,
+    pub pitch_deg: f64,
+    pub zoom: f64,
+}
+
+#[cfg(feature = "audit")]
+#[derive(Debug, Deserialize)]
+pub struct AuditDslReq {
+    pub dsl: String,
+    #[serde(default)]
+    pub theme: Option<ThemeMode>,
+    #[serde(default)]
+    pub metrics: Option<Vec<MeasuredLabelInput>>,
+}
+
+#[cfg(feature = "audit")]
+#[derive(Debug, Serialize)]
+pub struct AuditDslResult {
+    pub compile: DslCompileReport,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub display_list: Option<DisplayList>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub quality: Option<QualityReport>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub runtime_error: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct SessionCreated {
+    pub handle: u32,
+    pub labels: Vec<LabelRequest>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(untagged)]
+enum Envelope<T> {
+    Ok { ok: T },
+    Err { error: String },
+}
+
+struct SessionEntry {
+    session: SceneSession,
+    measurer: MapLabelMeasurer,
+}
+
+#[derive(Default)]
+struct SessionStore {
+    next_handle: u32,
+    entries: HashMap<u32, SessionEntry>,
+}
+
+impl SessionStore {
+    fn insert(&mut self, entry: SessionEntry) -> u32 {
+        self.next_handle = self.next_handle.wrapping_add(1).max(1);
+        while self.entries.contains_key(&self.next_handle) {
+            self.next_handle = self.next_handle.wrapping_add(1).max(1);
+        }
+        let handle = self.next_handle;
+        self.entries.insert(handle, entry);
+        handle
+    }
+}
+
+static SESSIONS: OnceLock<Mutex<SessionStore>> = OnceLock::new();
+
+fn session_store() -> &'static Mutex<SessionStore> {
+    SESSIONS.get_or_init(|| Mutex::new(SessionStore::default()))
+}
+
+fn serialize_ok<T: Serialize>(ok: T) -> String {
+    serde_json::to_string(&Envelope::Ok { ok }).unwrap_or_else(|e| serialize_err(e.to_string()))
+}
+
+fn serialize_err(msg: String) -> String {
+    serde_json::to_string(&Envelope::<()>::Err { error: msg })
+        .unwrap_or_else(|_| r#"{"error":"serialization failure"}"#.to_owned())
+}
+
+fn merge_metrics(measurer: &mut MapLabelMeasurer, items: Vec<MeasuredLabelInput>) {
+    for m in items {
+        measurer.insert(
+            m.latex,
+            m.font_size,
+            LabelMetrics {
+                width: m.width,
+                ascent: m.ascent,
+                descent: m.descent,
+            },
+        );
+    }
+}
+
+pub fn session_create_json(req_json: &str) -> String {
+    let req: RenderSceneReq = match serde_json::from_str(req_json) {
+        Ok(r) => r,
+        Err(e) => return serialize_err(format!("invalid request JSON: {e}")),
+    };
+    let compiled = match CompiledScene::compile(req.scene) {
+        Ok(c) => c,
+        Err(e) => return serialize_err(e.to_string()),
+    };
+
+    let mut session = SceneSession::new(compiled);
+    if let Some(vp) = req.viewport {
+        session.set_viewport(vp);
+    }
+    if let Some(theme) = req.theme {
+        session.set_theme(theme);
+    }
+
+    let labels = match session.extract_labels() {
+        Ok(l) => l,
+        Err(e) => return serialize_err(e.to_string()),
+    };
+
+    let mut measurer = MapLabelMeasurer::new();
+    if let Some(items) = req.metrics {
+        merge_metrics(&mut measurer, items);
+    }
+
+    let mut store = session_store().lock().unwrap();
+    let handle = store.insert(SessionEntry { session, measurer });
+    serialize_ok(SessionCreated { handle, labels })
+}
+
+pub fn session_set_metrics_json(handle: u32, req_json: &str) -> String {
+    let items: Vec<MeasuredLabelInput> = match serde_json::from_str(req_json) {
+        Ok(r) => r,
+        Err(e) => return serialize_err(format!("invalid metrics JSON: {e}")),
+    };
+    let mut store = session_store().lock().unwrap();
+    let Some(entry) = store.entries.get_mut(&handle) else {
+        return serialize_err(format!("invalid session handle {handle}"));
+    };
+    merge_metrics(&mut entry.measurer, items);
+    serialize_ok(true)
+}
+
+pub fn session_set_viewport_json(handle: u32, req_json: &str) -> String {
+    let vp: Viewport = match serde_json::from_str(req_json) {
+        Ok(r) => r,
+        Err(e) => return serialize_err(format!("invalid viewport JSON: {e}")),
+    };
+    let mut store = session_store().lock().unwrap();
+    let Some(entry) = store.entries.get_mut(&handle) else {
+        return serialize_err(format!("invalid session handle {handle}"));
+    };
+    entry.session.set_viewport(vp);
+    match entry.session.extract_labels() {
+        Ok(labels) => serialize_ok(labels),
+        Err(e) => serialize_err(e.to_string()),
+    }
+}
+
+pub fn session_set_theme(handle: u32, theme_code: u32) -> u32 {
+    let theme = if theme_code == 1 {
+        ThemeMode::Dark
+    } else {
+        ThemeMode::Light
+    };
+    let mut store = session_store().lock().unwrap();
+    let Some(entry) = store.entries.get_mut(&handle) else {
+        return 0;
+    };
+    entry.session.set_theme(theme);
+    1
+}
+
+pub fn session_set_param_json(handle: u32, req_json: &str) -> String {
+    let req: SetParamReq = match serde_json::from_str(req_json) {
+        Ok(r) => r,
+        Err(e) => return serialize_err(format!("invalid param JSON: {e}")),
+    };
+    let mut store = session_store().lock().unwrap();
+    let Some(entry) = store.entries.get_mut(&handle) else {
+        return serialize_err(format!("invalid session handle {handle}"));
+    };
+    match entry.session.set_param(&NodeId(req.id), req.value) {
+        Ok(()) => serialize_ok(true),
+        Err(e) => serialize_err(e.to_string()),
+    }
+}
+
+pub fn session_set_free_point_json(handle: u32, req_json: &str) -> String {
+    let req: SetFreePointReq = match serde_json::from_str(req_json) {
+        Ok(r) => r,
+        Err(e) => return serialize_err(format!("invalid point JSON: {e}")),
+    };
+    let mut store = session_store().lock().unwrap();
+    let Some(entry) = store.entries.get_mut(&handle) else {
+        return serialize_err(format!("invalid session handle {handle}"));
+    };
+    match entry
+        .session
+        .set_point_drag(&NodeId(req.id), WorldPoint::new(req.x, req.y))
+    {
+        Ok(()) => serialize_ok(true),
+        Err(e) => serialize_err(e.to_string()),
+    }
+}
+
+pub fn session_set_camera3d_json(handle: u32, req_json: &str) -> String {
+    let req: SetCamera3dReq = match serde_json::from_str(req_json) {
+        Ok(r) => r,
+        Err(e) => return serialize_err(format!("invalid camera3d JSON: {e}")),
+    };
+    let mut store = session_store().lock().unwrap();
+    let Some(entry) = store.entries.get_mut(&handle) else {
+        return serialize_err(format!("invalid session handle {handle}"));
+    };
+    match entry
+        .session
+        .set_camera3d(req.yaw_deg, req.pitch_deg, req.zoom)
+    {
+        Ok(()) => serialize_ok(true),
+        Err(e) => serialize_err(e.to_string()),
+    }
+}
+
+pub fn session_render_json(handle: u32) -> String {
+    let mut store = session_store().lock().unwrap();
+    let Some(entry) = store.entries.get_mut(&handle) else {
+        return serialize_err(format!("invalid session handle {handle}"));
+    };
+    let measurer: &dyn LabelMeasurer = &entry.measurer;
+    match entry.session.render(measurer) {
+        Ok(dl) => serialize_ok(dl),
+        Err(e) => serialize_err(e.to_string()),
+    }
+}
+
+pub fn session_hit_test_json(handle: u32, x: f64, y: f64, radius_px: f64) -> String {
+    let store = session_store().lock().unwrap();
+    let Some(entry) = store.entries.get(&handle) else {
+        return serialize_err(format!("invalid session handle {handle}"));
+    };
+    serialize_ok(entry.session.hit_test(ScreenPoint::new(x, y), radius_px))
+}
+
+pub fn session_destroy(handle: u32) {
+    let mut store = session_store().lock().unwrap();
+    store.entries.remove(&handle);
+}
+
+#[cfg(feature = "dsl")]
+pub fn compile_dsl_json(dsl_source: &str) -> String {
+    match figra_dsl::compile_dsl(dsl_source) {
+        Ok(scene) => serialize_ok(scene),
+        Err(err) => serialize_err(err.formatted()),
+    }
+}
+
+#[cfg(feature = "audit")]
+pub fn audit_dsl_json(req_json: &str) -> String {
+    let req: AuditDslReq = match serde_json::from_str(req_json) {
+        Ok(r) => r,
+        Err(e) => return serialize_err(format!("invalid request JSON: {e}")),
+    };
+    let compile = figra_dsl::compile_dsl_with_diagnostics(&req.dsl);
+    let mut display_list: Option<DisplayList> = None;
+    let mut quality = None;
+    let mut runtime_error = None;
+
+    if let Some(scene) = compile.scene.clone() {
+        match CompiledScene::compile(scene) {
+            Ok(compiled) => {
+                let mut session = SceneSession::new(compiled);
+                if let Some(theme) = req.theme {
+                    session.set_theme(theme);
+                }
+                let mut map_measurer = MapLabelMeasurer::new();
+                if let Some(items) = req.metrics {
+                    merge_metrics(&mut map_measurer, items);
+                }
+                let measurer: &dyn LabelMeasurer = &map_measurer;
+                match session.render_with_quality(measurer) {
+                    Ok(res) => {
+                        display_list = Some(res.display_list);
+                        quality = Some(res.quality);
+                    }
+                    Err(e) => runtime_error = Some(e.to_string()),
+                }
+            }
+            Err(e) => runtime_error = Some(e.to_string()),
+        }
+    }
+
+    serialize_ok(AuditDslResult {
+        compile,
+        display_list,
+        quality,
+        runtime_error,
+    })
+}
+
+fn pack_string(s: String) -> u64 {
+    let boxed: Box<[u8]> = s.into_bytes().into_boxed_slice();
+    let len = boxed.len() as u32;
+    let ptr = Box::into_raw(boxed) as *mut u8 as u32;
+    ((ptr as u64) << 32) | (len as u64)
+}
+
+/// # Safety
+/// Caller must ensure `[ptr, ptr + len)` is a valid readable slice when `len > 0`.
+unsafe fn read_utf8_arg<'a>(ptr: *const u8, len: usize) -> Result<&'a str, String> {
+    if ptr.is_null() || len == 0 {
+        return Ok("");
+    }
+    // SAFETY: Caller guarantees `[ptr, ptr + len)` is valid for reads.
+    let bytes = unsafe { std::slice::from_raw_parts(ptr, len) };
+    std::str::from_utf8(bytes).map_err(|e| format!("invalid UTF-8: {e}"))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn alloc(len: usize) -> *mut u8 {
+    let boxed = vec![0u8; len].into_boxed_slice();
+    Box::into_raw(boxed) as *mut u8
+}
+
+/// # Safety
+/// `ptr` must have been returned by `alloc(len)` and not yet freed.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dealloc(ptr: *mut u8, len: usize) {
+    if ptr.is_null() || len == 0 {
+        return;
+    }
+    // SAFETY: Caller passes the exact `(ptr, len)` allocated via `alloc`.
+    unsafe {
+        let slice_ptr = std::ptr::slice_from_raw_parts_mut(ptr, len);
+        drop(Box::from_raw(slice_ptr));
+    }
+}
+
+/// # Safety
+/// `packed` must be a non-freed `(ptr << 32) | len` handle returned by a `figra_*` call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn figra_free_result(packed: u64) {
+    let ptr = (packed >> 32) as usize as *mut u8;
+    let len = (packed & 0xFFFF_FFFF) as usize;
+    if ptr.is_null() || len == 0 {
+        return;
+    }
+    // SAFETY: `pack_string` converted a `Box<[u8]>` of exact length `len` via `Box::into_raw`.
+    unsafe {
+        let slice_ptr = std::ptr::slice_from_raw_parts_mut(ptr, len);
+        drop(Box::from_raw(slice_ptr));
+    }
+}
+
+macro_rules! wasm_str_export {
+    ($(#[$meta:meta])* $export_name:ident => $handler:ident) => {
+        $(#[$meta])*
+        /// # Safety
+        /// `ptr` must point to `len` valid UTF-8 bytes.
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn $export_name(ptr: *const u8, len: usize) -> u64 {
+            // SAFETY: Forwarded from caller contract.
+            match unsafe { read_utf8_arg(ptr, len) } {
+                Ok(arg) => pack_string($handler(arg)),
+                Err(e) => pack_string(serialize_err(e)),
+            }
+        }
+    };
+}
+
+macro_rules! wasm_handle_str_export {
+    ($export_name:ident => $handler:ident) => {
+        /// # Safety
+        /// `ptr` must point to `len` valid UTF-8 bytes.
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn $export_name(handle: u32, ptr: *const u8, len: usize) -> u64 {
+            // SAFETY: Forwarded from caller contract.
+            match unsafe { read_utf8_arg(ptr, len) } {
+                Ok(arg) => pack_string($handler(handle, arg)),
+                Err(e) => pack_string(serialize_err(e)),
+            }
+        }
+    };
+}
+
+wasm_str_export!(figra_session_create => session_create_json);
+wasm_handle_str_export!(figra_session_set_metrics => session_set_metrics_json);
+wasm_handle_str_export!(figra_session_set_viewport => session_set_viewport_json);
+wasm_handle_str_export!(figra_session_set_param => session_set_param_json);
+wasm_handle_str_export!(figra_session_set_free_point => session_set_free_point_json);
+wasm_handle_str_export!(figra_session_set_camera3d => session_set_camera3d_json);
+
+wasm_str_export!(
+    #[cfg(feature = "dsl")]
+    figra_compile_dsl => compile_dsl_json
+);
+wasm_str_export!(
+    #[cfg(feature = "audit")]
+    figra_audit_dsl => audit_dsl_json
+);
+
+#[unsafe(no_mangle)]
+pub extern "C" fn figra_session_set_theme(handle: u32, theme_code: u32) -> u32 {
+    session_set_theme(handle, theme_code)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn figra_session_render(handle: u32) -> u64 {
+    pack_string(session_render_json(handle))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn figra_session_hit_test(handle: u32, x: f64, y: f64, radius_px: f64) -> u64 {
+    pack_string(session_hit_test_json(handle, x, y, radius_px))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn figra_session_destroy(handle: u32) {
+    session_destroy(handle);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wasm_session_endpoints_work_on_golden_fixtures() {
+        let fixtures = [
+            "01_extrema_tangent.json",
+            "02_integral_area.json",
+            "03_asymptote_break.json",
+            "04_polar_cardioid.json",
+            "05_triangle_circumcircle.json",
+            "06_normal_distribution.json",
+        ];
+        for name in fixtures {
+            let path = format!(
+                "{}/../../fixtures/golden/{name}",
+                env!("CARGO_MANIFEST_DIR")
+            );
+            let scene_json = std::fs::read_to_string(&path).unwrap();
+
+            let req = format!(
+                r#"{{"scene":{scene_json},"theme":"dark","metrics":[{{"latex":"x","font_size":14,"width":10,"ascent":10,"descent":3}}]}}"#
+            );
+            let created_raw = session_create_json(&req);
+            let created: serde_json::Value = serde_json::from_str(&created_raw).unwrap();
+            let handle = created["ok"]["handle"]
+                .as_u64()
+                .unwrap_or_else(|| panic!("session_create failed for {name}: {created_raw}"))
+                as u32;
+
+            let res_render = session_render_json(handle);
+            assert!(
+                res_render.contains(r#""ok":"#),
+                "session_render failed for {name}: {res_render}"
+            );
+            session_destroy(handle);
+        }
+    }
+
+    #[test]
+    fn stateful_session_lifecycle_works() {
+        let path = format!(
+            "{}/../../fixtures/golden/06_normal_distribution.json",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let scene_json = std::fs::read_to_string(&path).unwrap();
+
+        let created_raw = session_create_json(&format!(r#"{{"scene":{scene_json}}}"#));
+        let created: serde_json::Value = serde_json::from_str(&created_raw).unwrap();
+        let handle = created["ok"]["handle"].as_u64().unwrap() as u32;
+        assert!(created["ok"]["labels"].as_array().unwrap().len() >= 5);
+
+        let metrics_res = session_set_metrics_json(
+            handle,
+            r#"[{"latex":"\\mu","font_size":11.5,"width":12,"ascent":8,"descent":3}]"#,
+        );
+        assert!(metrics_res.contains(r#""ok":true"#));
+
+        assert_eq!(session_set_theme(handle, 1), 1);
+        let dl1_raw = session_render_json(handle);
+        let dl1: serde_json::Value = serde_json::from_str(&dl1_raw).unwrap();
+        assert_eq!(dl1["ok"]["theme"], "dark");
+
+        let vp_raw = session_set_viewport_json(
+            handle,
+            r#"{"width":360,"height":220,"x_range":[-3.6,3.6],"y_range":[-0.07,0.48]}"#,
+        );
+        assert!(vp_raw.contains(r#""ok":"#));
+
+        let param_raw = session_set_param_json(handle, r#"{"id":"mu","value":0.5}"#);
+        assert!(param_raw.contains(r#""ok":true"#));
+
+        let dl2_raw = session_render_json(handle);
+        let dl2: serde_json::Value = serde_json::from_str(&dl2_raw).unwrap();
+        assert_eq!(dl2["ok"]["width"], 360.0);
+
+        let hit_raw = session_hit_test_json(handle, 180.0, 110.0, 40.0);
+        assert!(hit_raw.contains(r#""ok":"#));
+
+        session_destroy(handle);
+        assert_eq!(session_set_theme(handle, 0), 0);
+        let dead_render = session_render_json(handle);
+        assert!(dead_render.contains(r#""error":"#));
+    }
+
+    #[cfg(feature = "dsl")]
+    #[test]
+    fn wasm_compile_dsl_and_camera3d_endpoints_work() {
+        let dsl = r#"
+            size 520 360
+            range x -2..2 y -2..2 aspect=lock
+            axes off
+            camera yaw=-55 pitch=24 zoom=1.0
+            solid cube = box((0,0,0), (1,1,1))
+        "#;
+        let compiled_raw = compile_dsl_json(dsl);
+        let compiled: serde_json::Value = serde_json::from_str(&compiled_raw).unwrap();
+        assert!(compiled.get("ok").is_some(), "dsl failed: {compiled_raw}");
+
+        let scene_json = serde_json::to_string(&compiled["ok"]).unwrap();
+        let created_raw = session_create_json(&format!(r#"{{"scene":{scene_json}}}"#));
+        let created: serde_json::Value = serde_json::from_str(&created_raw).unwrap();
+        let handle = created["ok"]["handle"].as_u64().unwrap() as u32;
+
+        let cam_res =
+            session_set_camera3d_json(handle, r#"{"yaw_deg":20,"pitch_deg":30,"zoom":1.2}"#);
+        assert!(cam_res.contains(r#""ok":true"#));
+        let dl_raw = session_render_json(handle);
+        assert!(dl_raw.contains(r#""ok":"#));
+        session_destroy(handle);
+
+        let bad_dsl = compile_dsl_json("segment s = A -- B");
+        assert!(bad_dsl.contains(r#""error":"#));
+    }
+
+    #[cfg(feature = "audit")]
+    #[test]
+    fn wasm_audit_dsl_endpoint_works() {
+        let diag_raw = audit_dsl_json(
+            &serde_json::json!({
+                "dsl": "point A = (0,0), color=primry_curve\nsegmnt s = A -- B"
+            })
+            .to_string(),
+        );
+        let diag: serde_json::Value = serde_json::from_str(&diag_raw).unwrap();
+        assert_eq!(diag["ok"]["compile"]["ok"], false);
+        assert!(diag["ok"]["compile"]["errors"].as_array().unwrap().len() >= 2);
+
+        let good_dsl = r#"
+            size 540 360
+            range auto
+            f(x) = x^2 on -2..2, color=primary_curve
+            point P = (1, 1), label="P(1,1)"
+        "#;
+        let audit_dsl_raw = audit_dsl_json(&serde_json::json!({ "dsl": good_dsl }).to_string());
+        let audit_dsl: serde_json::Value = serde_json::from_str(&audit_dsl_raw).unwrap();
+        assert_eq!(audit_dsl["ok"]["compile"]["ok"], true);
+        assert_eq!(audit_dsl["ok"]["quality"]["status"], "pass");
+        assert!(
+            audit_dsl["ok"]["display_list"]["items"]
+                .as_array()
+                .is_some()
+        );
+    }
+}

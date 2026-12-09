@@ -1,0 +1,283 @@
+use super::*;
+
+impl SceneSession {
+    pub(super) fn emit_axes(
+        &self,
+        axes: &AxesConfig,
+        tf: &ViewportTransform,
+        params: &HashMap<String, f64>,
+        measurer: &dyn LabelMeasurer,
+        items: &mut Vec<DisplayItem>,
+        obstacles: &mut ObstacleField,
+        pending_labels: &mut Vec<PendingLabel>,
+    ) -> Result<(), CoreError> {
+        let [x_min, x_max] = tf.world_x_range;
+        let [y_min, y_max] = tf.world_y_range;
+        let is_number_line = axes.mode == AxesMode::NumberLine;
+        let skip_x_zero =
+            axes.origin_label.is_some() || (!is_number_line && (x_min..=x_max).contains(&0.0));
+        let skip_y_zero = axes.origin_label.is_some() || (y_min..=y_max).contains(&0.0);
+
+        let x_ticks = self.resolve_ticks_with_world(
+            &axes.x_ticks,
+            [x_min, x_max],
+            tf.plot_rect.width,
+            skip_x_zero,
+            params,
+        )?;
+        let y_ticks = if is_number_line {
+            Vec::new()
+        } else {
+            self.resolve_ticks_with_world(
+                &axes.y_ticks,
+                [y_min, y_max],
+                tf.plot_rect.height,
+                skip_y_zero,
+                params,
+            )?
+        };
+
+        if axes.grid && !is_number_line {
+            let grid_stroke = StrokePaint {
+                color: ColorSpec::Role(ColorRole::Grid),
+                width: 1.0,
+                dash: DashPattern::Solid,
+                opacity: 0.7,
+            };
+            let mut cmds = Vec::new();
+            for (vx, _) in &x_ticks {
+                let p0 = tf.world_to_screen(WorldPoint::new(*vx, y_min));
+                let p1 = tf.world_to_screen(WorldPoint::new(*vx, y_max));
+                cmds.push(PathCommand::MoveTo { x: p0.x, y: p0.y });
+                cmds.push(PathCommand::LineTo { x: p1.x, y: p1.y });
+            }
+            for (vy, _) in &y_ticks {
+                let p0 = tf.world_to_screen(WorldPoint::new(x_min, *vy));
+                let p1 = tf.world_to_screen(WorldPoint::new(x_max, *vy));
+                cmds.push(PathCommand::MoveTo { x: p0.x, y: p0.y });
+                cmds.push(PathCommand::LineTo { x: p1.x, y: p1.y });
+            }
+            if !cmds.is_empty() {
+                items.push(DisplayItem::Path {
+                    source: None,
+                    commands: cmds,
+                    stroke: grid_stroke,
+                    clipped: true,
+                });
+            }
+        }
+
+        if !axes.show_axes {
+            return Ok(());
+        }
+
+        let axis_y = 0.0_f64.clamp(y_min, y_max);
+        let axis_x = 0.0_f64.clamp(x_min, x_max);
+        let axis_stroke = StrokePaint {
+            color: ColorSpec::Role(ColorRole::Axis),
+            width: 1.4,
+            dash: DashPattern::Solid,
+            opacity: 1.0,
+        };
+
+        // X and Y axis lines + ticks
+        let x0 = tf.world_to_screen(WorldPoint::new(x_min, axis_y));
+        let x1 = tf.world_to_screen(WorldPoint::new(x_max, axis_y));
+        let y0 = tf.world_to_screen(WorldPoint::new(axis_x, y_min));
+        let y1 = tf.world_to_screen(WorldPoint::new(axis_x, y_max));
+
+        obstacles.add_polyline(&[x0, x1]);
+        if !is_number_line {
+            obstacles.add_polyline(&[y0, y1]);
+        }
+
+        let mut axis_cmds = vec![
+            PathCommand::MoveTo { x: x0.x, y: x0.y },
+            PathCommand::LineTo { x: x1.x, y: x1.y },
+        ];
+        if !is_number_line {
+            axis_cmds.push(PathCommand::MoveTo { x: y0.x, y: y0.y });
+            axis_cmds.push(PathCommand::LineTo { x: y1.x, y: y1.y });
+        }
+
+        let tick_fs = (axes.font_size - 1.5).max(9.0);
+        for (vx, label) in &x_ticks {
+            let p = tf.world_to_screen(WorldPoint::new(*vx, axis_y));
+            axis_cmds.push(PathCommand::MoveTo {
+                x: p.x,
+                y: p.y - 3.0,
+            });
+            axis_cmds.push(PathCommand::LineTo {
+                x: p.x,
+                y: p.y + 3.0,
+            });
+            if let Ok(metrics) = measurer.measure(label, tick_fs) {
+                pending_labels.push(PendingLabel {
+                    source: None,
+                    anchor: p,
+                    latex: label.clone(),
+                    font_size: tick_fs,
+                    color: ColorSpec::Role(ColorRole::Axis),
+                    placement: LabelPlacement::Auto {
+                        prefer: Some(Direction8::S),
+                        offset_px: 5.0,
+                    },
+                    centered_preferred: false,
+                    priority: LabelPriority::AxisTick,
+                    metrics,
+                });
+            }
+        }
+        for (vy, label) in &y_ticks {
+            let p = tf.world_to_screen(WorldPoint::new(axis_x, *vy));
+            axis_cmds.push(PathCommand::MoveTo {
+                x: p.x - 3.0,
+                y: p.y,
+            });
+            axis_cmds.push(PathCommand::LineTo {
+                x: p.x + 3.0,
+                y: p.y,
+            });
+            if let Ok(metrics) = measurer.measure(label, tick_fs) {
+                pending_labels.push(PendingLabel {
+                    source: None,
+                    anchor: p,
+                    latex: label.clone(),
+                    font_size: tick_fs,
+                    color: ColorSpec::Role(ColorRole::Axis),
+                    placement: LabelPlacement::Auto {
+                        prefer: Some(Direction8::W),
+                        offset_px: 5.0,
+                    },
+                    centered_preferred: false,
+                    priority: LabelPriority::AxisTick,
+                    metrics,
+                });
+            }
+        }
+
+        items.push(DisplayItem::Path {
+            source: None,
+            commands: axis_cmds,
+            stroke: axis_stroke,
+            clipped: false,
+        });
+
+        if axes.arrows {
+            items.push(DisplayItem::ArrowHead {
+                source: None,
+                tip: x1,
+                dir: [1.0, 0.0],
+                size_px: 7.5,
+                color: ColorSpec::Role(ColorRole::Axis),
+            });
+            if !is_number_line {
+                items.push(DisplayItem::ArrowHead {
+                    source: None,
+                    tip: y1,
+                    dir: [0.0, -1.0],
+                    size_px: 7.5,
+                    color: ColorSpec::Role(ColorRole::Axis),
+                });
+            }
+        }
+
+        if let Some(xl) = &axes.x_label
+            && let Ok(metrics) = measurer.measure(xl, axes.font_size + 1.0)
+        {
+            pending_labels.push(PendingLabel {
+                source: None,
+                anchor: x1,
+                latex: xl.clone(),
+                font_size: axes.font_size + 1.0,
+                color: ColorSpec::Role(ColorRole::Axis),
+                placement: LabelPlacement::Auto {
+                    prefer: Some(Direction8::S),
+                    offset_px: 6.0,
+                },
+                centered_preferred: false,
+                priority: LabelPriority::AxisTick,
+                metrics,
+            });
+        }
+
+        if !is_number_line
+            && let Some(yl) = &axes.y_label
+            && let Ok(metrics) = measurer.measure(yl, axes.font_size + 1.0)
+        {
+            pending_labels.push(PendingLabel {
+                source: None,
+                anchor: y1,
+                latex: yl.clone(),
+                font_size: axes.font_size + 1.0,
+                color: ColorSpec::Role(ColorRole::Axis),
+                placement: LabelPlacement::Auto {
+                    prefer: Some(Direction8::W),
+                    offset_px: 6.0,
+                },
+                centered_preferred: false,
+                priority: LabelPriority::AxisTick,
+                metrics,
+            });
+        }
+
+        if let Some(ol) = &axes.origin_label
+            && (x_min..=x_max).contains(&0.0)
+            && (y_min..=y_max).contains(&0.0)
+            && let Ok(metrics) = measurer.measure(ol, axes.font_size)
+        {
+            let origin_s = tf.world_to_screen(WorldPoint::new(0.0, 0.0));
+            pending_labels.push(PendingLabel {
+                source: None,
+                anchor: origin_s,
+                latex: ol.clone(),
+                font_size: axes.font_size,
+                color: ColorSpec::Role(ColorRole::Axis),
+                placement: LabelPlacement::Auto {
+                    prefer: Some(Direction8::Sw),
+                    offset_px: 5.0,
+                },
+                centered_preferred: false,
+                priority: LabelPriority::AxisTick,
+                metrics,
+            });
+        }
+
+        Ok(())
+    }
+
+    pub(super) fn resolve_ticks_with_world(
+        &self,
+        spec: &TickSpec,
+        range: [f64; 2],
+        px_span: f64,
+        skip_zero: bool,
+        params: &HashMap<String, f64>,
+    ) -> Result<Vec<(f64, String)>, CoreError> {
+        match spec {
+            TickSpec::None => Ok(Vec::new()),
+            TickSpec::Explicit(marks) => {
+                let mut out = Vec::with_capacity(marks.len());
+                for m in marks {
+                    let v = self.eval_expr_or_num("__axes__", &m.value, params)?;
+                    if v >= range[0] - 1e-9 && v <= range[1] + 1e-9 {
+                        let lbl = m.label.clone().unwrap_or_else(|| format_clean_number(v));
+                        out.push((v, lbl));
+                    }
+                }
+                Ok(out)
+            }
+            TickSpec::Step(step) => Ok(generate_step_ticks(range, *step, skip_zero)
+                .into_iter()
+                .map(|v| (v, format_clean_number(v)))
+                .collect()),
+            TickSpec::Auto => {
+                let step = compute_nice_step(range, px_span);
+                Ok(generate_step_ticks(range, step, skip_zero)
+                    .into_iter()
+                    .map(|v| (v, format_clean_number(v)))
+                    .collect())
+            }
+        }
+    }
+}

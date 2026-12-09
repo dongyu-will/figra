@@ -1,0 +1,106 @@
+{
+  "schema_version": 1,
+  "viewport": {
+    "width": 600,
+    "height": 390,
+    "x_range": [-0.25, 2.05],
+    "y_range": [-0.18, 1.32],
+    "aspect_lock": false
+  },
+  "axes": {
+    "grid": true,
+    "arrows": true,
+    "x_label": "x",
+    "y_label": "y",
+    "origin_label": "O",
+    "x_ticks": {
+      "explicit": [
+        { "value": "pi / 6", "label": "\\frac{\\pi}{6}" },
+        { "value": "pi / 2", "label": "\\frac{\\pi}{2}" }
+      ]
+    },
+    "y_ticks": {
+      "explicit": [
+        { "value": 0.5, "label": "\\frac{1}{2}" },
+        { "value": 1, "label": "1" }
+      ]
+    }
+  },
+  "nodes": [
+    {
+      "id": "f_sin",
+      "kind": "function_plot",
+      "expr": "sin(x)",
+      "domain": [0, 1.95],
+      "style": { "color": "primary_curve", "width": 2.3 },
+      "label": { "latex": "y = \\sin x", "param": 0.28, "placement": { "auto": { "prefer": "se", "offset_px": 8 } } }
+    },
+    {
+      "id": "y_one",
+      "kind": "asymptote",
+      "orientation": { "horizontal": 1 },
+      "style": { "color": "secondary_curve", "width": 1.6, "dash": "dashed" },
+      "label": { "latex": "y = 1", "placement": { "auto": { "prefer": "n", "offset_px": 7 } } }
+    },
+    {
+      "id": "x_left",
+      "kind": "asymptote",
+      "orientation": { "vertical": "pi / 6" },
+      "style": { "color": "auxiliary", "width": 1.4, "dash": "dashed" },
+      "label": { "latex": "x = \\frac{\\pi}{6}", "placement": { "auto": { "prefer": "w", "offset_px": 8 } } }
+    },
+    {
+      "id": "area",
+      "kind": "area_between",
+      "upper": { "const": 1 },
+      "lower": { "curve": "f_sin" },
+      "x_range": ["pi / 6", "pi / 2"],
+      "style": { "color": "shaded_fill", "opacity": 0.24 }
+    },
+    {
+      "id": "A",
+      "kind": "point",
+      "def": { "type": "free", "x": "pi / 6", "y": 0.5 },
+      "label": { "latex": "(\\frac{\\pi}{6},\\frac{1}{2})", "placement": { "auto": { "prefer": "se", "offset_px": 8 } } }
+    },
+    {
+      "id": "B",
+      "kind": "point",
+      "def": { "type": "free", "x": "pi / 2", "y": 1 },
+      "label": { "latex": "(\\frac{\\pi}{2}, 1)", "placement": { "auto": { "prefer": "ne", "offset_px": 8 } } }
+    },
+    {
+      "id": "C",
+      "kind": "point",
+      "def": { "type": "free", "x": "pi / 6", "y": 1 }
+    },
+    {
+      "id": "sweep_a",
+      "kind": "point",
+      "visible": false,
+      "def": { "type": "free", "x": "pi / 6", "y": 0.78 }
+    },
+    {
+      "id": "sweep_b",
+      "kind": "point",
+      "visible": false,
+      "def": { "type": "free", "x": "asin(0.78)", "y": 0.78 }
+    },
+    {
+      "id": "sweep",
+      "kind": "segment",
+      "a": "sweep_a",
+      "b": "sweep_b",
+      "arrow_end": true,
+      "style": { "color": "accent", "width": 2.0 },
+      "label": { "latex": "x = \\arcsin y", "placement": { "auto": { "prefer": "s", "offset_px": 9 } } }
+    },
+    {
+      "id": "lbl_d",
+      "kind": "label",
+      "anchor": { "region_centroid": "area" },
+      "latex": "D",
+      "font_size": 14
+    }
+  ]
+}

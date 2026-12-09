@@ -1,0 +1,558 @@
+use super::COLOR_ROLES;
+use super::tokens::{
+    parse_bool, parse_expr_or_num, parse_f64, split_range_op, split_top_level, strip_call, unquote,
+};
+use crate::error::{DslError, suggest_closest};
+use figra_scene::{
+    BraceSide, ColorRole, ColorSpec, DashPattern, Direction8, ExprOrNum, FillPattern, FillStyle,
+    LabelPlacement, LineSpan, LineSpanKeyword, NodeLabel, Plane3d, PointMarker, ScanDirection,
+    StrokeStyle, is_valid_hex_color,
+};
+
+pub(super) const ATTR_KEYS: &[&str] = &[
+    "color",
+    "width",
+    "dash",
+    "opacity",
+    "fill",
+    "fill_opacity",
+    "pattern",
+    "bg_opacity",
+    "label",
+    "pos",
+    "interactive",
+    "marker",
+    "hidden_dash",
+    "hidden_color",
+    "occludes",
+    "z",
+    "normal",
+    "span",
+    "grid",
+    "normalize",
+    "scale",
+    "arrow",
+    "side",
+    "amp",
+    "offset",
+    "level",
+    "res",
+    "length",
+    "show_endpoints",
+    "border",
+    "border_width",
+    "border_dash",
+    "param",
+    "font_size",
+    "wireframe",
+    "caps",
+    "dir",
+    "at",
+    "plane",
+    "coord",
+    "drops",
+    "drop_dash",
+    "drop_color",
+    "show_jumps",
+    "dot_radius",
+    "angle",
+];
+
+#[derive(Default)]
+pub(super) struct ParsedAttrs {
+    pub(super) color: Option<ColorSpec>,
+    pub(super) width: Option<f64>,
+    pub(super) dash: Option<DashPattern>,
+    pub(super) opacity: Option<f64>,
+    pub(super) fill_color: Option<ColorSpec>,
+    pub(super) fill_opacity: Option<f64>,
+    pub(super) fill_pattern: Option<FillPattern>,
+    pub(super) bg_opacity: Option<f64>,
+    pub(super) label: Option<String>,
+    pub(super) label_pos: Option<LabelPlacement>,
+    pub(super) label_param: Option<ExprOrNum>,
+    pub(super) font_size: Option<f64>,
+    pub(super) interactive: bool,
+    pub(super) marker: Option<PointMarker>,
+    pub(super) hidden_dash: Option<DashPattern>,
+    pub(super) hidden_color: Option<ColorSpec>,
+    pub(super) occludes: Option<bool>,
+    pub(super) z_index: i32,
+    pub(super) normal: bool,
+    pub(super) span: Option<LineSpan>,
+    pub(super) grid: Option<(usize, usize)>,
+    pub(super) normalize: Option<bool>,
+    pub(super) scale: Option<f64>,
+    pub(super) arrow: Option<f64>,
+    pub(super) side: Option<BraceSide>,
+    pub(super) amp: Option<f64>,
+    pub(super) offset: Option<f64>,
+    pub(super) level: Option<f64>,
+    pub(super) res: Option<usize>,
+    pub(super) length: Option<f64>,
+    pub(super) show_endpoints: Option<bool>,
+    pub(super) border: Option<ColorSpec>,
+    pub(super) border_width: Option<f64>,
+    pub(super) border_dash: Option<DashPattern>,
+    pub(super) wireframe: Option<bool>,
+    pub(super) caps: Option<bool>,
+    pub(super) dir: Option<ScanDirection>,
+    pub(super) at: Option<ExprOrNum>,
+    pub(super) plane: Option<Plane3d>,
+    pub(super) coord: Option<ExprOrNum>,
+    pub(super) drops: Option<usize>,
+    pub(super) drop_dash: Option<DashPattern>,
+    pub(super) drop_color: Option<ColorSpec>,
+    pub(super) show_jumps: Option<bool>,
+    pub(super) dot_radius: Option<f64>,
+    pub(super) angle: Option<[ExprOrNum; 2]>,
+}
+
+impl ParsedAttrs {
+    pub(super) fn into_stroke(&self, default_color: ColorRole) -> StrokeStyle {
+        StrokeStyle {
+            color: self.color.clone().unwrap_or(ColorSpec::Role(default_color)),
+            width: self.width.unwrap_or(2.0),
+            dash: self.dash.clone().unwrap_or(DashPattern::Solid),
+            opacity: self.opacity.unwrap_or(1.0),
+        }
+    }
+
+    pub(super) fn into_fill(&self, default_color: ColorRole, default_opacity: f64) -> FillStyle {
+        FillStyle {
+            color: self
+                .fill_color
+                .clone()
+                .or_else(|| self.color.clone())
+                .unwrap_or(ColorSpec::Role(default_color)),
+            opacity: self.fill_opacity.unwrap_or(default_opacity),
+            pattern: self.fill_pattern.clone().unwrap_or(FillPattern::Solid),
+            background_opacity: self.bg_opacity.unwrap_or(0.0),
+        }
+    }
+
+    pub(super) fn optional_fill(&self) -> Option<FillStyle> {
+        if self.fill_color.is_some() || self.fill_opacity.is_some() || self.fill_pattern.is_some() {
+            Some(self.into_fill(ColorRole::ShadedFill, 0.25))
+        } else {
+            None
+        }
+    }
+
+    pub(super) fn into_hidden_stroke(&self) -> Option<StrokeStyle> {
+        if self.hidden_dash.is_none() && self.hidden_color.is_none() {
+            return None;
+        }
+        Some(StrokeStyle {
+            color: self
+                .hidden_color
+                .clone()
+                .unwrap_or(ColorSpec::Role(ColorRole::Auxiliary)),
+            width: self.width.map(|w| (w * 0.85).max(1.0)).unwrap_or(1.4),
+            dash: self.hidden_dash.clone().unwrap_or(DashPattern::Dashed),
+            opacity: 0.65,
+        })
+    }
+
+    pub(super) fn into_node_label(&self) -> Option<NodeLabel> {
+        self.label.as_ref().map(|latex| NodeLabel {
+            latex: latex.clone(),
+            font_size: self.font_size,
+            color: None,
+            placement: self.label_pos.clone().unwrap_or_default(),
+            param: self.label_param.clone(),
+        })
+    }
+}
+
+pub(super) fn is_attr_segment(seg: &str) -> bool {
+    let Some((k, _)) = seg.split_once('=') else {
+        return false;
+    };
+    let key = k.trim();
+    ATTR_KEYS.contains(&key)
+}
+
+pub(super) fn split_body_and_attrs(
+    s: &str,
+    line: usize,
+) -> Result<(String, ParsedAttrs), DslError> {
+    let parts = split_top_level(s, ',');
+    let split_idx = if parts.len() <= 1 {
+        parts.len()
+    } else {
+        parts[1..]
+            .iter()
+            .position(|p| is_attr_segment(p))
+            .map(|i| i + 1)
+            .unwrap_or(parts.len())
+    };
+    let body = parts[..split_idx].join(", ");
+    let attrs = parse_attrs(&parts[split_idx..], line)?;
+    Ok((body, attrs))
+}
+
+pub(super) fn parse_attrs(segs: &[&str], line: usize) -> Result<ParsedAttrs, DslError> {
+    let mut out = ParsedAttrs::default();
+    for seg in segs {
+        let seg = seg.trim();
+        if seg.is_empty() {
+            continue;
+        }
+        let Some((raw_k, raw_v)) = seg.split_once('=') else {
+            return Err(DslError::new(
+                line,
+                1,
+                format!("invalid attribute `{seg}` (expected `key=value`)"),
+            ));
+        };
+        let key = raw_k.trim();
+        let val = raw_v.trim();
+        match key {
+            "color" => out.color = Some(parse_color(val, line)?),
+            "width" => out.width = Some(parse_f64(val, line, "width")?),
+            "dash" => out.dash = Some(parse_dash(val, line)?),
+            "opacity" => out.opacity = Some(parse_f64(val, line, "opacity")?),
+            "fill" => out.fill_color = Some(parse_color(val, line)?),
+            "fill_opacity" => out.fill_opacity = Some(parse_f64(val, line, "fill_opacity")?),
+            "pattern" => out.fill_pattern = Some(parse_pattern(val, line)?),
+            "bg_opacity" => out.bg_opacity = Some(parse_f64(val, line, "bg_opacity")?),
+            "label" => out.label = Some(unquote(val)),
+            "pos" => out.label_pos = Some(parse_label_pos(val, line)?),
+            "param" => out.label_param = Some(parse_expr_or_num(val)),
+            "font_size" => out.font_size = Some(parse_f64(val, line, "font_size")?),
+            "interactive" => out.interactive = parse_bool(val, line, "interactive")?,
+            "marker" => out.marker = Some(parse_marker(val, line)?),
+            "hidden_dash" => out.hidden_dash = Some(parse_dash(val, line)?),
+            "hidden_color" => out.hidden_color = Some(parse_color(val, line)?),
+            "occludes" => out.occludes = Some(parse_bool(val, line, "occludes")?),
+            "z" => {
+                out.z_index = val.parse::<i32>().map_err(|_| {
+                    DslError::new(line, 1, format!("invalid integer z-index `{val}`"))
+                })?;
+            }
+            "normal" => out.normal = parse_bool(val, line, "normal")?,
+            "span" => out.span = Some(parse_line_span(val, line)?),
+            "grid" => {
+                let (gx, gy) = val.split_once('x').ok_or_else(|| {
+                    DslError::new(line, 1, format!("expected `grid=WxH`, got `{val}`"))
+                })?;
+                let nx = gx
+                    .trim()
+                    .parse::<usize>()
+                    .map_err(|_| DslError::new(line, 1, format!("invalid grid width `{gx}`")))?;
+                let ny = gy
+                    .trim()
+                    .parse::<usize>()
+                    .map_err(|_| DslError::new(line, 1, format!("invalid grid height `{gy}`")))?;
+                out.grid = Some((nx, ny));
+            }
+            "normalize" => out.normalize = Some(parse_bool(val, line, "normalize")?),
+            "scale" => out.scale = Some(parse_f64(val, line, "scale")?),
+            "arrow" => out.arrow = Some(parse_f64(val, line, "arrow")?),
+            "side" => {
+                out.side = Some(match val {
+                    "left" => BraceSide::Left,
+                    "right" => BraceSide::Right,
+                    _ => {
+                        return Err(DslError::new(
+                            line,
+                            1,
+                            format!("invalid brace side `{val}` (expected `left` or `right`)"),
+                        ));
+                    }
+                });
+            }
+            "amp" => out.amp = Some(parse_f64(val, line, "amp")?),
+            "offset" => out.offset = Some(parse_f64(val, line, "offset")?),
+            "level" => out.level = Some(parse_f64(val, line, "level")?),
+            "res" => {
+                out.res = Some(
+                    val.parse::<usize>()
+                        .map_err(|_| DslError::new(line, 1, format!("invalid res `{val}`")))?,
+                );
+            }
+            "length" => out.length = Some(parse_f64(val, line, "length")?),
+            "show_endpoints" => out.show_endpoints = Some(parse_bool(val, line, "show_endpoints")?),
+            "border" => out.border = Some(parse_color(val, line)?),
+            "border_width" => out.border_width = Some(parse_f64(val, line, "border_width")?),
+            "border_dash" => out.border_dash = Some(parse_dash(val, line)?),
+            "wireframe" => out.wireframe = Some(parse_bool(val, line, "wireframe")?),
+            "caps" => out.caps = Some(parse_bool(val, line, "caps")?),
+            "dir" => {
+                out.dir = Some(match val.trim() {
+                    "vertical" | "y" => ScanDirection::Vertical,
+                    "horizontal" | "x" => ScanDirection::Horizontal,
+                    "polar" | "r" => ScanDirection::Polar,
+                    _ => {
+                        return Err(DslError::new(
+                            line,
+                            1,
+                            format!(
+                                "invalid dir `{val}` (expected vertical, horizontal, or polar)"
+                            ),
+                        ));
+                    }
+                });
+            }
+            "at" => out.at = Some(parse_expr_or_num(val)),
+            "plane" => {
+                out.plane = Some(match val.trim() {
+                    "xy" | "xOy" => Plane3d::Xy,
+                    "xz" | "xOz" => Plane3d::Xz,
+                    "yz" | "yOz" => Plane3d::Yz,
+                    _ => {
+                        return Err(DslError::new(
+                            line,
+                            1,
+                            format!("invalid plane `{val}` (expected xy, xz, or yz)"),
+                        ));
+                    }
+                });
+            }
+            "coord" => out.coord = Some(parse_expr_or_num(val)),
+            "drops" => {
+                out.drops = Some(
+                    val.parse::<usize>()
+                        .map_err(|_| DslError::new(line, 1, format!("invalid drops `{val}`")))?,
+                );
+            }
+            "drop_dash" => out.drop_dash = Some(parse_dash(val, line)?),
+            "drop_color" => out.drop_color = Some(parse_color(val, line)?),
+            "show_jumps" => out.show_jumps = Some(parse_bool(val, line, "show_jumps")?),
+            "dot_radius" => out.dot_radius = Some(parse_f64(val, line, "dot_radius")?),
+            "angle" => {
+                let (a, b) = split_range_op(val).ok_or_else(|| {
+                    DslError::new(
+                        line,
+                        1,
+                        format!("expected `lo..hi` for `angle`, got `{val}`"),
+                    )
+                })?;
+                out.angle = Some([parse_expr_or_num(a), parse_expr_or_num(b)]);
+            }
+            _ => {
+                return Err(DslError::new(line, 1, format!("unknown attribute `{key}`"))
+                    .with_code("E_UNKNOWN_OPTION")
+                    .with_suggestions(suggest_closest(key, ATTR_KEYS, 2)));
+            }
+        }
+    }
+    Ok(out)
+}
+
+pub(super) fn parse_color(s: &str, line: usize) -> Result<ColorSpec, DslError> {
+    let t = unquote(s);
+    let role = match t.as_str() {
+        "canvas_bg" => Some(ColorRole::CanvasBg),
+        "axis" => Some(ColorRole::Axis),
+        "grid" => Some(ColorRole::Grid),
+        "primary_curve" | "primary" => Some(ColorRole::PrimaryCurve),
+        "secondary_curve" | "secondary" => Some(ColorRole::SecondaryCurve),
+        "tertiary_curve" | "tertiary" => Some(ColorRole::TertiaryCurve),
+        "accent" => Some(ColorRole::Accent),
+        "auxiliary" => Some(ColorRole::Auxiliary),
+        "shaded_fill" | "shaded" => Some(ColorRole::ShadedFill),
+        "point_fill" => Some(ColorRole::PointFill),
+        "point_stroke" => Some(ColorRole::PointStroke),
+        "label_text" => Some(ColorRole::LabelText),
+        _ => None,
+    };
+    if let Some(r) = role {
+        Ok(ColorSpec::Role(r))
+    } else if is_valid_hex_color(&t) {
+        Ok(ColorSpec::Hex(t))
+    } else {
+        Err(DslError::new(line, 1, format!("invalid color `{t}`"))
+            .with_code("E_INVALID_COLOR")
+            .with_hint("use a semantic role (e.g. primary_curve, accent) or #RRGGBB")
+            .with_suggestions(suggest_closest(&t, COLOR_ROLES, 3)))
+    }
+}
+
+pub(super) fn parse_dash(s: &str, line: usize) -> Result<DashPattern, DslError> {
+    match s.trim() {
+        "solid" => Ok(DashPattern::Solid),
+        "dashed" => Ok(DashPattern::Dashed),
+        "dotted" => Ok(DashPattern::Dotted),
+        _ => Err(DslError::new(
+            line,
+            1,
+            format!("invalid dash `{s}` (expected solid, dashed, or dotted)"),
+        )),
+    }
+}
+
+pub(super) fn parse_marker(s: &str, line: usize) -> Result<PointMarker, DslError> {
+    match s.trim() {
+        "solid" => Ok(PointMarker::Solid),
+        "hollow" => Ok(PointMarker::Hollow),
+        "none" => Ok(PointMarker::None),
+        _ => Err(DslError::new(
+            line,
+            1,
+            format!("invalid marker `{s}` (expected solid, hollow, or none)"),
+        )),
+    }
+}
+
+pub(super) fn parse_pattern(s: &str, line: usize) -> Result<FillPattern, DslError> {
+    let t = s.trim();
+    if t == "solid" {
+        return Ok(FillPattern::Solid);
+    }
+    if t == "hatch" {
+        return Ok(FillPattern::Hatch {
+            angle_deg: 45.0,
+            spacing_px: 7.0,
+            stroke_width: 1.2,
+        });
+    }
+    if t == "crosshatch" {
+        return Ok(FillPattern::Crosshatch {
+            angle_deg: 45.0,
+            spacing_px: 7.0,
+            stroke_width: 1.2,
+        });
+    }
+    if t == "dots" {
+        return Ok(FillPattern::Dots {
+            spacing_px: 7.0,
+            radius_px: 1.2,
+        });
+    }
+    if let Some(inner) = strip_call(t, "hatch") {
+        let args = split_top_level(inner, ',');
+        let angle_deg = args
+            .first()
+            .filter(|a| !a.is_empty())
+            .map(|a| parse_f64(a, line, "angle"))
+            .transpose()?
+            .unwrap_or(45.0);
+        let spacing_px = args
+            .get(1)
+            .filter(|a| !a.is_empty())
+            .map(|a| parse_f64(a, line, "spacing"))
+            .transpose()?
+            .unwrap_or(7.0);
+        let stroke_width = args
+            .get(2)
+            .filter(|a| !a.is_empty())
+            .map(|a| parse_f64(a, line, "stroke_width"))
+            .transpose()?
+            .unwrap_or(1.2);
+        return Ok(FillPattern::Hatch {
+            angle_deg,
+            spacing_px,
+            stroke_width,
+        });
+    }
+    if let Some(inner) = strip_call(t, "crosshatch") {
+        let args = split_top_level(inner, ',');
+        let angle_deg = args
+            .first()
+            .filter(|a| !a.is_empty())
+            .map(|a| parse_f64(a, line, "angle"))
+            .transpose()?
+            .unwrap_or(45.0);
+        let spacing_px = args
+            .get(1)
+            .filter(|a| !a.is_empty())
+            .map(|a| parse_f64(a, line, "spacing"))
+            .transpose()?
+            .unwrap_or(7.0);
+        let stroke_width = args
+            .get(2)
+            .filter(|a| !a.is_empty())
+            .map(|a| parse_f64(a, line, "stroke_width"))
+            .transpose()?
+            .unwrap_or(1.2);
+        return Ok(FillPattern::Crosshatch {
+            angle_deg,
+            spacing_px,
+            stroke_width,
+        });
+    }
+    if let Some(inner) = strip_call(t, "dots") {
+        let args = split_top_level(inner, ',');
+        let spacing_px = args
+            .first()
+            .filter(|a| !a.is_empty())
+            .map(|a| parse_f64(a, line, "spacing"))
+            .transpose()?
+            .unwrap_or(7.0);
+        let radius_px = args
+            .get(1)
+            .filter(|a| !a.is_empty())
+            .map(|a| parse_f64(a, line, "radius"))
+            .transpose()?
+            .unwrap_or(1.2);
+        return Ok(FillPattern::Dots {
+            spacing_px,
+            radius_px,
+        });
+    }
+    Err(
+        DslError::new(line, 1, format!("invalid fill pattern `{t}`"))
+            .with_hint("expected solid, hatch, crosshatch, or dots"),
+    )
+}
+
+pub(super) fn parse_label_pos(s: &str, line: usize) -> Result<LabelPlacement, DslError> {
+    let t = s.trim();
+    if let Some(inner) = strip_call(t, "fixed") {
+        let args = split_top_level(inner, ',');
+        if args.len() != 2 {
+            return Err(DslError::new(line, 1, "fixed(dx, dy) requires 2 numbers"));
+        }
+        return Ok(LabelPlacement::Fixed {
+            dx_px: parse_f64(args[0], line, "dx")?,
+            dy_px: parse_f64(args[1], line, "dy")?,
+        });
+    }
+    let dir = match t {
+        "n" => Direction8::N,
+        "ne" => Direction8::Ne,
+        "e" => Direction8::E,
+        "se" => Direction8::Se,
+        "s" => Direction8::S,
+        "sw" => Direction8::Sw,
+        "w" => Direction8::W,
+        "nw" => Direction8::Nw,
+        _ => {
+            return Err(DslError::new(line, 1, format!("invalid label pos `{t}`"))
+                .with_hint("expected n, ne, e, se, s, sw, w, nw, or fixed(dx,dy)"));
+        }
+    };
+    Ok(LabelPlacement::Auto {
+        prefer: Some(dir),
+        offset_px: 8.0,
+    })
+}
+
+pub(super) fn parse_line_span(s: &str, line: usize) -> Result<LineSpan, DslError> {
+    let t = s.trim();
+    if t == "infinite" {
+        return Ok(LineSpan::Keyword(LineSpanKeyword::Infinite));
+    }
+    if let Some(inner) = strip_call(t, "local") {
+        let args = split_top_level(inner, ',');
+        if args.len() != 2 {
+            return Err(DslError::new(
+                line,
+                1,
+                "local(dx_neg, dx_pos) requires 2 numbers",
+            ));
+        }
+        return Ok(LineSpan::Local {
+            dx_neg: parse_f64(args[0], line, "dx_neg")?,
+            dx_pos: parse_f64(args[1], line, "dx_pos")?,
+        });
+    }
+    if let Some(inner) = strip_call(t, "radius") {
+        return Ok(LineSpan::Radius {
+            radius: parse_f64(inner, line, "radius")?,
+        });
+    }
+    Err(DslError::new(line, 1, format!("invalid span `{t}`")))
+}

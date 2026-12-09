@@ -1,0 +1,23 @@
+{
+  "name": "figra-web",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build:wasm": "cargo build --profile wasm-release --target wasm32-unknown-unknown -p figra-wasm && mkdir -p public && cp ../target/wasm32-unknown-unknown/wasm-release/figra_wasm.wasm public/figra_wasm.wasm && (command -v wasm-opt >/dev/null 2>&1 && wasm-opt -Oz --enable-bulk-memory --enable-nontrapping-float-to-int --enable-sign-ext --enable-mutable-globals public/figra_wasm.wasm -o public/figra_wasm.wasm || true)",
+    "build:wasm:slim": "cargo build --profile wasm-release --target wasm32-unknown-unknown -p figra-wasm --no-default-features --features dsl && mkdir -p public && cp ../target/wasm32-unknown-unknown/wasm-release/figra_wasm.wasm public/figra_wasm_slim.wasm && (command -v wasm-opt >/dev/null 2>&1 && wasm-opt -Oz --enable-bulk-memory --enable-nontrapping-float-to-int --enable-sign-ext --enable-mutable-globals public/figra_wasm_slim.wasm -o public/figra_wasm_slim.wasm || true)",
+    "dev": "vite",
+    "typecheck": "tsc --noEmit",
+    "audit:unused": "knip",
+    "build": "pnpm build:wasm && vite build",
+    "check": "pnpm typecheck && pnpm audit:unused && pnpm build"
+  },
+  "dependencies": {
+    "katex": "^0.16.21"
+  },
+  "devDependencies": {
+    "knip": "^6.53.0",
+    "typescript": "^5.7.3",
+    "vite": "^6.0.11"
+  }
+}

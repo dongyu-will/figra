@@ -1,0 +1,50 @@
+{
+  "schema_version": 1,
+  "viewport": {
+    "width": 540,
+    "height": 220,
+    "x_range": [-4.5, 5.5],
+    "y_range": [-0.7, 2.3]
+  },
+  "axes": {
+    "mode": "number_line",
+    "grid": false,
+    "arrows": true,
+    "x_label": "x",
+    "origin_label": "0"
+  },
+  "nodes": [
+    {
+      "id": "iv1",
+      "kind": "interval",
+      "range": ["-inf", -1.5],
+      "left_closed": false,
+      "right_closed": false,
+      "level": 0.65,
+      "style": { "color": "primary_curve", "width": 2.2 },
+      "fill": { "color": "primary_curve", "opacity": 0.14 },
+      "label": { "latex": "(-\\infty, -1.5)" }
+    },
+    {
+      "id": "iv2",
+      "kind": "interval",
+      "range": [0.5, 3.5],
+      "left_closed": true,
+      "right_closed": false,
+      "level": 0.85,
+      "style": { "color": "secondary_curve", "width": 2.2 },
+      "fill": { "color": "secondary_curve", "opacity": 0.14 },
+      "label": { "latex": "[0.5, 3.5)" }
+    },
+    {
+      "id": "iv3",
+      "kind": "interval",
+      "range": [2.0, "inf"],
+      "left_closed": true,
+      "right_closed": false,
+      "level": 1.35,
+      "style": { "color": "accent", "width": 2.2 },
+      "label": { "latex": "[2, +\\infty)" }
+    }
+  ]
+}

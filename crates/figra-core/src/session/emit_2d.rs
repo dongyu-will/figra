@@ -1,0 +1,1513 @@
+use super::*;
+
+impl SceneSession {
+    pub(super) fn emit_node_fills(
+        &self,
+        node: &SceneNode,
+        tf: &ViewportTransform,
+        items: &mut Vec<DisplayItem>,
+    ) {
+        let Some(eval) = self.geo_cache.get(&node.id) else {
+            return;
+        };
+        match (&node.kind, eval) {
+            (
+                NodeKind::AreaBetween { style, .. } | NodeKind::PolarArea { style, .. },
+                EvaluatedNode::Area { polygon_world, .. },
+            ) => {
+                if polygon_world.len() >= 3 {
+                    let pts: Vec<ScreenPoint> = polygon_world
+                        .iter()
+                        .map(|p| tf.world_to_screen(*p))
+                        .collect();
+                    items.push(DisplayItem::Fill {
+                        source: Some(node.id.clone()),
+                        commands: polyline_to_closed_path(&pts),
+                        fill: FillPaint::from(style),
+                        clipped: true,
+                    });
+                }
+            }
+            (NodeKind::Band { fill, .. }, EvaluatedNode::Band { horizontal, lo, hi }) => {
+                let (p0, p1) = if *horizontal {
+                    (
+                        tf.world_to_screen(WorldPoint::new(tf.world_x_range[0], *hi)),
+                        tf.world_to_screen(WorldPoint::new(tf.world_x_range[1], *lo)),
+                    )
+                } else {
+                    (
+                        tf.world_to_screen(WorldPoint::new(*lo, tf.world_y_range[1])),
+                        tf.world_to_screen(WorldPoint::new(*hi, tf.world_y_range[0])),
+                    )
+                };
+                let rect_pts = [
+                    ScreenPoint::new(p0.x, p0.y),
+                    ScreenPoint::new(p1.x, p0.y),
+                    ScreenPoint::new(p1.x, p1.y),
+                    ScreenPoint::new(p0.x, p1.y),
+                ];
+                items.push(DisplayItem::Fill {
+                    source: Some(node.id.clone()),
+                    commands: polyline_to_closed_path(&rect_pts),
+                    fill: FillPaint::from(fill),
+                    clipped: true,
+                });
+            }
+            (
+                NodeKind::Polygon {
+                    fill: Some(style), ..
+                },
+                EvaluatedNode::Polygon(pts_w),
+            ) => {
+                let pts: Vec<ScreenPoint> = pts_w.iter().map(|p| tf.world_to_screen(*p)).collect();
+                items.push(DisplayItem::Fill {
+                    source: Some(node.id.clone()),
+                    commands: polyline_to_closed_path(&pts),
+                    fill: FillPaint::from(style),
+                    clipped: false,
+                });
+            }
+            (
+                NodeKind::Circle {
+                    fill: Some(style), ..
+                },
+                EvaluatedNode::Circle(c),
+            ) => {
+                let pts = sample_circle_screen(c, tf);
+                items.push(DisplayItem::Fill {
+                    source: Some(node.id.clone()),
+                    commands: polyline_to_closed_path(&pts),
+                    fill: FillPaint::from(style),
+                    clipped: false,
+                });
+            }
+            (
+                NodeKind::InequalityRegion { style, .. },
+                EvaluatedNode::InequalityRegion { polygons, .. },
+            ) => {
+                let mut all_cmds = Vec::new();
+                for poly in polygons {
+                    if poly.len() >= 3 {
+                        let pts: Vec<ScreenPoint> =
+                            poly.iter().map(|p| tf.world_to_screen(*p)).collect();
+                        all_cmds.extend(polyline_to_closed_path(&pts));
+                    }
+                }
+                if !all_cmds.is_empty() {
+                    items.push(DisplayItem::Fill {
+                        source: Some(node.id.clone()),
+                        commands: all_cmds,
+                        fill: FillPaint::from(style),
+                        clipped: true,
+                    });
+                }
+            }
+            (
+                NodeKind::Interval {
+                    fill: Some(style), ..
+                },
+                EvaluatedNode::Interval { lo, hi, level, .. },
+            ) => {
+                let axis_y = 0.0_f64.clamp(tf.world_y_range[0], tf.world_y_range[1]);
+                let x0 = lo.unwrap_or(tf.world_x_range[0]);
+                let x1 = hi.unwrap_or(tf.world_x_range[1]);
+                let p_bl = tf.world_to_screen(WorldPoint::new(x0, axis_y));
+                let p_tr = tf.world_to_screen(WorldPoint::new(x1, axis_y + level));
+                let rect_pts = [
+                    ScreenPoint::new(p_bl.x, p_tr.y),
+                    ScreenPoint::new(p_tr.x, p_tr.y),
+                    ScreenPoint::new(p_tr.x, p_bl.y),
+                    ScreenPoint::new(p_bl.x, p_bl.y),
+                ];
+                items.push(DisplayItem::Fill {
+                    source: Some(node.id.clone()),
+                    commands: polyline_to_closed_path(&rect_pts),
+                    fill: FillPaint::from(style),
+                    clipped: true,
+                });
+            }
+            _ => {}
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn emit_node_strokes(
+        &self,
+        node: &SceneNode,
+        tf: &ViewportTransform,
+        params: &HashMap<String, f64>,
+        measurer: &dyn LabelMeasurer,
+        items: &mut Vec<DisplayItem>,
+        obstacles: &mut ObstacleField,
+        pending_labels: &mut Vec<PendingLabel>,
+        hit_index: &mut HitIndex,
+    ) -> Result<(), CoreError> {
+        let Some(eval) = self.geo_cache.get(&node.id).cloned() else {
+            return Ok(());
+        };
+        let sampler_cfg = SamplerConfig {
+            x_range: tf.world_x_range,
+            y_visible: tf.world_y_range,
+            scale_x: tf.scale_x,
+            scale_y: tf.scale_y,
+            ..Default::default()
+        };
+
+        match (&node.kind, eval) {
+            (
+                NodeKind::FunctionPlot { style, .. },
+                EvaluatedNode::Function { expr, var, domain },
+            ) => {
+                let [x0, x1] = domain.unwrap_or(tf.world_x_range);
+                let cfg = SamplerConfig {
+                    x_range: [x0.max(tf.world_x_range[0]), x1.min(tf.world_x_range[1])],
+                    ..sampler_cfg
+                };
+                let branches = sample_function(&|x| expr.eval_with_var(params, &var, x), &cfg);
+                self.emit_sampled_branches(
+                    node,
+                    &branches,
+                    style,
+                    true,
+                    tf,
+                    Some(&|p| WorldPoint::new(p, expr.eval_with_var(params, &var, p))),
+                    measurer,
+                    items,
+                    obstacles,
+                    pending_labels,
+                    hit_index,
+                )?;
+            }
+            (
+                NodeKind::ParametricPlot { style, .. },
+                EvaluatedNode::Parametric {
+                    x_expr,
+                    y_expr,
+                    var,
+                    domain,
+                },
+            ) => {
+                let branches = sample_parametric(
+                    &|t| {
+                        (
+                            x_expr.eval_with_var(params, &var, t),
+                            y_expr.eval_with_var(params, &var, t),
+                        )
+                    },
+                    domain,
+                    &sampler_cfg,
+                );
+                self.emit_sampled_branches(
+                    node,
+                    &branches,
+                    style,
+                    true,
+                    tf,
+                    Some(&|t| {
+                        WorldPoint::new(
+                            x_expr.eval_with_var(params, &var, t),
+                            y_expr.eval_with_var(params, &var, t),
+                        )
+                    }),
+                    measurer,
+                    items,
+                    obstacles,
+                    pending_labels,
+                    hit_index,
+                )?;
+            }
+            (
+                NodeKind::PolarPlot { style, .. },
+                EvaluatedNode::Polar {
+                    r_expr,
+                    var,
+                    domain,
+                },
+            ) => {
+                let branches = sample_polar(
+                    &|th| r_expr.eval_with_var(params, &var, th),
+                    domain,
+                    &sampler_cfg,
+                );
+                self.emit_sampled_branches(
+                    node,
+                    &branches,
+                    style,
+                    true,
+                    tf,
+                    Some(&|th| {
+                        let r = r_expr.eval_with_var(params, &var, th);
+                        WorldPoint::new(r * th.cos(), r * th.sin())
+                    }),
+                    measurer,
+                    items,
+                    obstacles,
+                    pending_labels,
+                    hit_index,
+                )?;
+            }
+            (NodeKind::ImplicitPlot { style, .. }, EvaluatedNode::Implicit(expr)) => {
+                let branches = sample_implicit(
+                    &|x, y| expr.eval_with_xy(params, x, y),
+                    tf.world_x_range,
+                    tf.world_y_range,
+                    96,
+                    72,
+                );
+                self.emit_sampled_branches(
+                    node,
+                    &branches,
+                    style,
+                    true,
+                    tf,
+                    None,
+                    measurer,
+                    items,
+                    obstacles,
+                    pending_labels,
+                    hit_index,
+                )?;
+            }
+            (
+                NodeKind::Band {
+                    border: Some(style),
+                    ..
+                },
+                EvaluatedNode::Band { horizontal, lo, hi },
+            ) => {
+                for bound in [lo, hi] {
+                    let (pa, pb) = if horizontal {
+                        (
+                            WorldPoint::new(tf.world_x_range[0], bound),
+                            WorldPoint::new(tf.world_x_range[1], bound),
+                        )
+                    } else {
+                        (
+                            WorldPoint::new(bound, tf.world_y_range[0]),
+                            WorldPoint::new(bound, tf.world_y_range[1]),
+                        )
+                    };
+                    let sa = tf.world_to_screen(pa);
+                    let sb = tf.world_to_screen(pb);
+                    items.push(DisplayItem::Path {
+                        source: Some(node.id.clone()),
+                        commands: vec![
+                            PathCommand::MoveTo { x: sa.x, y: sa.y },
+                            PathCommand::LineTo { x: sb.x, y: sb.y },
+                        ],
+                        stroke: StrokePaint::from(style),
+                        clipped: true,
+                    });
+                }
+            }
+            (
+                NodeKind::TangentLine { style, .. }
+                | NodeKind::Asymptote { style, .. }
+                | NodeKind::Line { style, .. }
+                | NodeKind::Segment { style, .. },
+                eval_line,
+            ) => {
+                let clipped = matches!(
+                    node.kind,
+                    NodeKind::TangentLine { .. }
+                        | NodeKind::Asymptote { .. }
+                        | NodeKind::Line { .. }
+                );
+                let seg = match eval_line {
+                    EvaluatedNode::Segment(a, b) => Some([a, b]),
+                    EvaluatedNode::Asymptote(line) => clip_line_to_rect(
+                        line,
+                        tf.world_x_range[0],
+                        tf.world_x_range[1],
+                        tf.world_y_range[0],
+                        tf.world_y_range[1],
+                    ),
+                    EvaluatedNode::Line { line, ray_origin } => match ray_origin {
+                        Some(orig) => clip_ray_to_rect(
+                            orig,
+                            line.dir,
+                            tf.world_x_range[0],
+                            tf.world_x_range[1],
+                            tf.world_y_range[0],
+                            tf.world_y_range[1],
+                        ),
+                        None => clip_line_to_rect(
+                            line,
+                            tf.world_x_range[0],
+                            tf.world_x_range[1],
+                            tf.world_y_range[0],
+                            tf.world_y_range[1],
+                        ),
+                    },
+                    _ => None,
+                };
+                if let Some([pa, pb]) = seg {
+                    let sa = tf.world_to_screen(pa);
+                    let sb = tf.world_to_screen(pb);
+                    obstacles.add_polyline(&[sa, sb]);
+                    hit_index.polylines.push((
+                        node.id.clone(),
+                        HitKind::Segment,
+                        vec![(sa, pa), (sb, pb)],
+                    ));
+                    items.push(DisplayItem::Path {
+                        source: Some(node.id.clone()),
+                        commands: vec![
+                            PathCommand::MoveTo { x: sa.x, y: sa.y },
+                            PathCommand::LineTo { x: sb.x, y: sb.y },
+                        ],
+                        stroke: StrokePaint::from(style),
+                        clipped,
+                    });
+                    if let NodeKind::Segment {
+                        arrow_start,
+                        arrow_end,
+                        arrow_size_px,
+                        ..
+                    } = &node.kind
+                    {
+                        let dx = sb.x - sa.x;
+                        let dy = sb.y - sa.y;
+                        let len = dx.hypot(dy);
+                        if len > 1e-4 {
+                            let dir = [dx / len, dy / len];
+                            if *arrow_end {
+                                items.push(DisplayItem::ArrowHead {
+                                    source: Some(node.id.clone()),
+                                    tip: sb,
+                                    dir,
+                                    size_px: *arrow_size_px,
+                                    color: style.color.clone(),
+                                });
+                            }
+                            if *arrow_start {
+                                items.push(DisplayItem::ArrowHead {
+                                    source: Some(node.id.clone()),
+                                    tip: sa,
+                                    dir: [-dir[0], -dir[1]],
+                                    size_px: *arrow_size_px,
+                                    color: style.color.clone(),
+                                });
+                            }
+                        }
+                    }
+                    if let Some(lbl) = &node.label {
+                        let t = match node.kind {
+                            NodeKind::Asymptote { .. } => 0.84,
+                            _ => 0.5,
+                        };
+                        let anchor =
+                            ScreenPoint::new(sa.x + t * (sb.x - sa.x), sa.y + t * (sb.y - sa.y));
+                        self.queue_node_label(
+                            &node.id,
+                            lbl,
+                            anchor,
+                            LabelPriority::CurveOrRegion,
+                            false,
+                            measurer,
+                            pending_labels,
+                        )?;
+                    }
+                }
+            }
+            (
+                NodeKind::Polygon {
+                    stroke: Some(style),
+                    ..
+                },
+                EvaluatedNode::Polygon(pts_w),
+            ) => {
+                let pts: Vec<ScreenPoint> = pts_w.iter().map(|p| tf.world_to_screen(*p)).collect();
+                obstacles.add_polyline(&pts);
+                if let (Some(first), Some(last)) = (pts.first(), pts.last()) {
+                    obstacles.add_polyline(&[*last, *first]);
+                }
+                items.push(DisplayItem::Path {
+                    source: Some(node.id.clone()),
+                    commands: polyline_to_closed_path(&pts),
+                    stroke: StrokePaint::from(style),
+                    clipped: false,
+                });
+            }
+            (NodeKind::Circle { style, .. }, EvaluatedNode::Circle(c)) => {
+                let pts = sample_circle_screen(&c, tf);
+                obstacles.add_polyline(&pts);
+                items.push(DisplayItem::Path {
+                    source: Some(node.id.clone()),
+                    commands: polyline_to_closed_path(&pts),
+                    stroke: StrokePaint::from(style),
+                    clipped: false,
+                });
+                if let Some(lbl) = &node.label {
+                    let p_w = WorldPoint::new(
+                        c.center.x + c.radius * std::f64::consts::FRAC_PI_4.cos(),
+                        c.center.y + c.radius * std::f64::consts::FRAC_PI_4.sin(),
+                    );
+                    self.queue_node_label(
+                        &node.id,
+                        lbl,
+                        tf.world_to_screen(p_w),
+                        LabelPriority::CurveOrRegion,
+                        false,
+                        measurer,
+                        pending_labels,
+                    )?;
+                }
+            }
+            (
+                NodeKind::Arc { style, .. },
+                EvaluatedNode::Arc {
+                    center,
+                    radius,
+                    start_angle,
+                    end_angle,
+                },
+            ) => {
+                let steps = 48usize;
+                let mut pts = Vec::with_capacity(steps + 1);
+                for i in 0..=steps {
+                    let t = i as f64 / steps as f64;
+                    let ang = start_angle + t * (end_angle - start_angle);
+                    pts.push(tf.world_to_screen(WorldPoint::new(
+                        center.x + radius * ang.cos(),
+                        center.y + radius * ang.sin(),
+                    )));
+                }
+                obstacles.add_polyline(&pts);
+                items.push(DisplayItem::Path {
+                    source: Some(node.id.clone()),
+                    commands: polyline_to_open_path(&pts),
+                    stroke: StrokePaint::from(style),
+                    clipped: false,
+                });
+            }
+            (
+                NodeKind::AngleMark {
+                    a,
+                    vertex,
+                    b,
+                    mark,
+                    style,
+                    fill,
+                },
+                _,
+            ) => {
+                let sa = tf.world_to_screen(self.require_point(node.id.as_str(), a)?);
+                let sv = tf.world_to_screen(self.require_point(node.id.as_str(), vertex)?);
+                let sb = tf.world_to_screen(self.require_point(node.id.as_str(), b)?);
+                match mark {
+                    AngleMarkKind::RightAngle { size_px } => {
+                        if let Some(pts) = right_angle_square_screen(sa, sv, sb, *size_px) {
+                            if let Some(f) = fill {
+                                let sector = vec![sv, pts[0], pts[1], pts[2]];
+                                items.push(DisplayItem::Fill {
+                                    source: Some(node.id.clone()),
+                                    commands: polyline_to_closed_path(&sector),
+                                    fill: FillPaint::from(f),
+                                    clipped: false,
+                                });
+                            }
+                            obstacles.add_polyline(&pts);
+                            items.push(DisplayItem::Path {
+                                source: Some(node.id.clone()),
+                                commands: polyline_to_open_path(&pts),
+                                stroke: StrokePaint::from(style),
+                                clipped: false,
+                            });
+                        }
+                    }
+                    AngleMarkKind::Arc { radius_px, count } => {
+                        for k in 0..(*count).max(1) {
+                            let r = radius_px + k as f64 * 4.5;
+                            if let Some((pts, bisector)) = angle_arc_screen(sa, sv, sb, r) {
+                                if k == 0
+                                    && let Some(f) = fill
+                                {
+                                    let mut sector = vec![sv];
+                                    sector.extend_from_slice(&pts);
+                                    items.push(DisplayItem::Fill {
+                                        source: Some(node.id.clone()),
+                                        commands: polyline_to_closed_path(&sector),
+                                        fill: FillPaint::from(f),
+                                        clipped: false,
+                                    });
+                                }
+                                obstacles.add_polyline(&pts);
+                                items.push(DisplayItem::Path {
+                                    source: Some(node.id.clone()),
+                                    commands: polyline_to_open_path(&pts),
+                                    stroke: StrokePaint::from(style),
+                                    clipped: false,
+                                });
+                                if k == 0
+                                    && let Some(lbl) = &node.label
+                                {
+                                    let anchor = ScreenPoint::new(
+                                        sv.x + bisector[0] * (radius_px + 13.0),
+                                        sv.y + bisector[1] * (radius_px + 13.0),
+                                    );
+                                    self.queue_node_label(
+                                        &node.id,
+                                        lbl,
+                                        anchor,
+                                        LabelPriority::Angle,
+                                        true,
+                                        measurer,
+                                        pending_labels,
+                                    )?;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            (
+                NodeKind::Brace {
+                    side,
+                    amplitude_px,
+                    offset_px,
+                    style,
+                    ..
+                },
+                EvaluatedNode::Brace { a, b },
+            ) => {
+                let sa = tf.world_to_screen(a);
+                let sb = tf.world_to_screen(b);
+                let dx = sb.x - sa.x;
+                let dy = sb.y - sa.y;
+                let len = dx.hypot(dy);
+                if len >= 2.0 {
+                    let ux = dx / len;
+                    let uy = dy / len;
+                    let (nx, ny) = match side {
+                        BraceSide::Left => (uy, -ux),
+                        BraceSide::Right => (-uy, ux),
+                    };
+                    let off = *offset_px;
+                    let amp = *amplitude_px;
+                    let h = amp * 0.55;
+                    let shoulder_span = len * 0.12;
+
+                    let pt = |t_len: f64, n_off: f64| -> ScreenPoint {
+                        ScreenPoint::new(
+                            sa.x + ux * t_len + nx * n_off,
+                            sa.y + uy * t_len + ny * n_off,
+                        )
+                    };
+
+                    let p0 = pt(0.0, off);
+                    let p1 = pt(len * 0.25, off + amp * 0.5);
+                    let p2 = pt(len * 0.5, off + amp);
+                    let p3 = pt(len * 0.75, off + amp * 0.5);
+                    let p4 = pt(len, off);
+
+                    let commands = vec![
+                        PathCommand::MoveTo { x: p0.x, y: p0.y },
+                        PathCommand::CubicTo {
+                            c1x: p0.x + nx * h,
+                            c1y: p0.y + ny * h,
+                            c2x: p1.x - ux * shoulder_span,
+                            c2y: p1.y - uy * shoulder_span,
+                            x: p1.x,
+                            y: p1.y,
+                        },
+                        PathCommand::CubicTo {
+                            c1x: p1.x + ux * shoulder_span,
+                            c1y: p1.y + uy * shoulder_span,
+                            c2x: p2.x - nx * h,
+                            c2y: p2.y - ny * h,
+                            x: p2.x,
+                            y: p2.y,
+                        },
+                        PathCommand::CubicTo {
+                            c1x: p2.x - nx * h,
+                            c1y: p2.y - ny * h,
+                            c2x: p3.x - ux * shoulder_span,
+                            c2y: p3.y - uy * shoulder_span,
+                            x: p3.x,
+                            y: p3.y,
+                        },
+                        PathCommand::CubicTo {
+                            c1x: p3.x + ux * shoulder_span,
+                            c1y: p3.y + uy * shoulder_span,
+                            c2x: p4.x + nx * h,
+                            c2y: p4.y + ny * h,
+                            x: p4.x,
+                            y: p4.y,
+                        },
+                    ];
+                    obstacles.add_polyline(&[p0, p1, p2, p3, p4]);
+                    items.push(DisplayItem::Path {
+                        source: Some(node.id.clone()),
+                        commands,
+                        stroke: StrokePaint::from(style),
+                        clipped: false,
+                    });
+                    if let Some(lbl) = &node.label {
+                        let prefer = direction_from_vec(nx, ny);
+                        let mut lbl_adj = lbl.clone();
+                        if let LabelPlacement::Auto {
+                            prefer: None,
+                            offset_px: loff,
+                        } = lbl_adj.placement
+                        {
+                            lbl_adj.placement = LabelPlacement::Auto {
+                                prefer: Some(prefer),
+                                offset_px: loff,
+                            };
+                        }
+                        self.queue_node_label(
+                            &node.id,
+                            &lbl_adj,
+                            p2,
+                            LabelPriority::CurveOrRegion,
+                            false,
+                            measurer,
+                            pending_labels,
+                        )?;
+                    }
+                }
+            }
+            (
+                NodeKind::PiecewisePlot {
+                    show_endpoints,
+                    style,
+                    ..
+                },
+                EvaluatedNode::Piecewise { var, branches },
+            ) => {
+                let mut longest_screen: Option<Vec<ScreenPoint>> = None;
+                for (idx, br) in branches.iter().enumerate() {
+                    let x0 = br.domain[0].max(tf.world_x_range[0]);
+                    let x1 = br.domain[1].min(tf.world_x_range[1]);
+                    if x1 > x0 + 1e-12 {
+                        let cfg = SamplerConfig {
+                            x_range: [x0, x1],
+                            ..sampler_cfg
+                        };
+                        let sampled =
+                            sample_function(&|x| br.expr.eval_with_var(params, &var, x), &cfg);
+                        for sub in sampled {
+                            if sub.len() < 2 {
+                                continue;
+                            }
+                            let pts_s: Vec<ScreenPoint> = sub
+                                .iter()
+                                .map(|p| tf.world_to_screen(WorldPoint::new(p.x, p.y)))
+                                .collect();
+                            let hit_pts: Vec<(ScreenPoint, WorldPoint)> = sub
+                                .iter()
+                                .zip(pts_s.iter())
+                                .map(|(w, s)| (*s, WorldPoint::new(w.x, w.y)))
+                                .collect();
+                            obstacles.add_polyline(&pts_s);
+                            hit_index
+                                .polylines
+                                .push((node.id.clone(), HitKind::Curve, hit_pts));
+                            items.push(DisplayItem::Path {
+                                source: Some(node.id.clone()),
+                                commands: polyline_to_open_path(&pts_s),
+                                stroke: StrokePaint::from(style),
+                                clipped: true,
+                            });
+                            if longest_screen
+                                .as_ref()
+                                .is_none_or(|best| pts_s.len() > best.len())
+                            {
+                                longest_screen = Some(pts_s);
+                            }
+                        }
+                    }
+
+                    if *show_endpoints {
+                        let d0 = br.domain[0];
+                        let d1 = br.domain[1];
+                        let y0 = br.expr.eval_with_var(params, &var, d0);
+                        let y1 = br.expr.eval_with_var(params, &var, d1);
+
+                        if d0 >= tf.world_x_range[0] - 1e-9
+                            && d0 <= tf.world_x_range[1] + 1e-9
+                            && y0.is_finite()
+                            && y0 >= tf.world_y_range[0] - 1e-9
+                            && y0 <= tf.world_y_range[1] + 1e-9
+                        {
+                            let suppress_left = idx > 0 && {
+                                let prev = &branches[idx - 1];
+                                let prev_y1 = prev.expr.eval_with_var(params, &var, prev.domain[1]);
+                                (prev.domain[1] - d0).abs() < 1e-6
+                                    && prev_y1.is_finite()
+                                    && (prev_y1 - y0).abs() < 1e-4
+                            };
+                            if !suppress_left {
+                                emit_piecewise_dot(
+                                    &node.id,
+                                    tf.world_to_screen(WorldPoint::new(d0, y0)),
+                                    br.left_closed,
+                                    style,
+                                    items,
+                                    obstacles,
+                                );
+                            }
+                        }
+
+                        if d1 >= tf.world_x_range[0] - 1e-9
+                            && d1 <= tf.world_x_range[1] + 1e-9
+                            && y1.is_finite()
+                            && y1 >= tf.world_y_range[0] - 1e-9
+                            && y1 <= tf.world_y_range[1] + 1e-9
+                        {
+                            let (skip_right, force_hollow) = if idx + 1 < branches.len() {
+                                let next = &branches[idx + 1];
+                                let next_y0 = next.expr.eval_with_var(params, &var, next.domain[0]);
+                                if (d1 - next.domain[0]).abs() < 1e-6
+                                    && next_y0.is_finite()
+                                    && (y1 - next_y0).abs() < 1e-4
+                                {
+                                    (
+                                        br.right_closed || next.left_closed,
+                                        !br.right_closed && !next.left_closed,
+                                    )
+                                } else {
+                                    (false, false)
+                                }
+                            } else {
+                                (false, false)
+                            };
+                            if !skip_right {
+                                emit_piecewise_dot(
+                                    &node.id,
+                                    tf.world_to_screen(WorldPoint::new(d1, y1)),
+                                    if force_hollow { false } else { br.right_closed },
+                                    style,
+                                    items,
+                                    obstacles,
+                                );
+                            }
+                        }
+                    }
+                }
+
+                if let Some(lbl) = &node.label
+                    && let Some(pts) = longest_screen
+                {
+                    let anchor = pick_visible_anchor(&pts, tf);
+                    self.queue_node_label(
+                        &node.id,
+                        lbl,
+                        anchor,
+                        LabelPriority::CurveOrRegion,
+                        false,
+                        measurer,
+                        pending_labels,
+                    )?;
+                }
+            }
+            (
+                NodeKind::Interval { style, .. },
+                EvaluatedNode::Interval {
+                    lo,
+                    hi,
+                    left_closed,
+                    right_closed,
+                    level,
+                },
+            ) => {
+                let axis_y = 0.0_f64.clamp(tf.world_y_range[0], tf.world_y_range[1]);
+                let x0 = lo.unwrap_or(tf.world_x_range[0]).max(tf.world_x_range[0]);
+                let x1 = hi.unwrap_or(tf.world_x_range[1]).min(tf.world_x_range[1]);
+                let p_bl = tf.world_to_screen(WorldPoint::new(x0, axis_y));
+                let p_br = tf.world_to_screen(WorldPoint::new(x1, axis_y));
+                let p_tl = tf.world_to_screen(WorldPoint::new(x0, axis_y + level));
+                let p_tr = tf.world_to_screen(WorldPoint::new(x1, axis_y + level));
+
+                let mut cmds = Vec::new();
+                if lo.is_some() {
+                    cmds.push(PathCommand::MoveTo {
+                        x: p_bl.x,
+                        y: p_bl.y,
+                    });
+                    cmds.push(PathCommand::LineTo {
+                        x: p_tl.x,
+                        y: p_tl.y,
+                    });
+                } else {
+                    cmds.push(PathCommand::MoveTo {
+                        x: p_tl.x,
+                        y: p_tl.y,
+                    });
+                    items.push(DisplayItem::ArrowHead {
+                        source: Some(node.id.clone()),
+                        tip: p_tl,
+                        dir: [-1.0, 0.0],
+                        size_px: 6.5,
+                        color: style.color.clone(),
+                    });
+                }
+                cmds.push(PathCommand::LineTo {
+                    x: p_tr.x,
+                    y: p_tr.y,
+                });
+                if hi.is_some() {
+                    cmds.push(PathCommand::LineTo {
+                        x: p_br.x,
+                        y: p_br.y,
+                    });
+                } else {
+                    items.push(DisplayItem::ArrowHead {
+                        source: Some(node.id.clone()),
+                        tip: p_tr,
+                        dir: [1.0, 0.0],
+                        size_px: 6.5,
+                        color: style.color.clone(),
+                    });
+                }
+
+                obstacles.add_polyline(&[p_tl, p_tr]);
+                items.push(DisplayItem::Path {
+                    source: Some(node.id.clone()),
+                    commands: cmds,
+                    stroke: StrokePaint::from(style),
+                    clipped: true,
+                });
+
+                if lo.is_some() {
+                    emit_piecewise_dot(&node.id, p_bl, left_closed, style, items, obstacles);
+                }
+                if hi.is_some() {
+                    emit_piecewise_dot(&node.id, p_br, right_closed, style, items, obstacles);
+                }
+
+                if let Some(lbl) = &node.label {
+                    let mid = ScreenPoint::new(0.5 * (p_tl.x + p_tr.x), p_tl.y);
+                    self.queue_node_label(
+                        &node.id,
+                        lbl,
+                        mid,
+                        LabelPriority::CurveOrRegion,
+                        false,
+                        measurer,
+                        pending_labels,
+                    )?;
+                }
+            }
+            (
+                NodeKind::InequalityRegion { border, .. },
+                EvaluatedNode::InequalityRegion { polygons, centroid },
+            ) => {
+                if let Some(b_style) = border {
+                    for poly in &polygons {
+                        if poly.len() >= 3 {
+                            let pts: Vec<ScreenPoint> =
+                                poly.iter().map(|p| tf.world_to_screen(*p)).collect();
+                            obstacles.add_polyline(&pts);
+                            items.push(DisplayItem::Path {
+                                source: Some(node.id.clone()),
+                                commands: polyline_to_closed_path(&pts),
+                                stroke: StrokePaint::from(b_style),
+                                clipped: true,
+                            });
+                        }
+                    }
+                }
+                if let Some(lbl) = &node.label
+                    && !polygons.is_empty()
+                {
+                    let sp = tf.world_to_screen(centroid);
+                    self.queue_node_label(
+                        &node.id,
+                        lbl,
+                        sp,
+                        LabelPriority::CurveOrRegion,
+                        true,
+                        measurer,
+                        pending_labels,
+                    )?;
+                }
+            }
+            (
+                NodeKind::SlopeField { style, .. },
+                EvaluatedNode::SlopeField {
+                    dy_dx_expr,
+                    grid_x,
+                    grid_y,
+                    length_factor,
+                },
+            ) => {
+                let [x0, x1] = tf.world_x_range;
+                let [y0, y1] = tf.world_y_range;
+                let cell_w_w = (x1 - x0) / grid_x as f64;
+                let cell_h_w = (y1 - y0) / grid_y as f64;
+                let cell_px = (cell_w_w * tf.scale_x).min(cell_h_w * tf.scale_y);
+                let half = 0.5 * cell_px * length_factor;
+                let mut cmds = Vec::new();
+                for j in 0..grid_y {
+                    let y = y0 + (j as f64 + 0.5) * cell_h_w;
+                    for i in 0..grid_x {
+                        let x = x0 + (i as f64 + 0.5) * cell_w_w;
+                        let m = dy_dx_expr.eval_with_xy(params, x, y);
+                        if !m.is_finite() {
+                            continue;
+                        }
+                        let sx = tf.scale_x;
+                        let sy = -m * tf.scale_y;
+                        let l = sx.hypot(sy);
+                        if l < 1e-9 {
+                            continue;
+                        }
+                        let ux = sx / l;
+                        let uy = sy / l;
+                        let c = tf.world_to_screen(WorldPoint::new(x, y));
+                        cmds.push(PathCommand::MoveTo {
+                            x: c.x - ux * half,
+                            y: c.y - uy * half,
+                        });
+                        cmds.push(PathCommand::LineTo {
+                            x: c.x + ux * half,
+                            y: c.y + uy * half,
+                        });
+                    }
+                }
+                if !cmds.is_empty() {
+                    items.push(DisplayItem::Path {
+                        source: Some(node.id.clone()),
+                        commands: cmds,
+                        stroke: StrokePaint::from(style),
+                        clipped: true,
+                    });
+                }
+            }
+            (
+                NodeKind::ScanArrow {
+                    arrow_size_px,
+                    show_endpoints,
+                    style,
+                    ..
+                },
+                EvaluatedNode::ScanArrow { segments },
+            ) => {
+                for (wa, wb) in &segments {
+                    let sa = tf.world_to_screen(*wa);
+                    let sb = tf.world_to_screen(*wb);
+                    obstacles.add_polyline(&[sa, sb]);
+                    items.push(DisplayItem::Path {
+                        source: Some(node.id.clone()),
+                        commands: vec![
+                            PathCommand::MoveTo { x: sa.x, y: sa.y },
+                            PathCommand::LineTo { x: sb.x, y: sb.y },
+                        ],
+                        stroke: StrokePaint::from(style),
+                        clipped: true,
+                    });
+                    let dx = sb.x - sa.x;
+                    let dy = sb.y - sa.y;
+                    let len = dx.hypot(dy);
+                    if len > 1e-4 {
+                        items.push(DisplayItem::ArrowHead {
+                            source: Some(node.id.clone()),
+                            tip: sb,
+                            dir: [dx / len, dy / len],
+                            size_px: *arrow_size_px,
+                            color: style.color.clone(),
+                        });
+                    }
+                    if *show_endpoints {
+                        for sp in [sa, sb] {
+                            items.push(DisplayItem::PointMarker {
+                                source: Some(node.id.clone()),
+                                center: sp,
+                                radius_px: 2.6,
+                                shape: PointMarker::Solid,
+                                fill: style.color.clone(),
+                                stroke: None,
+                            });
+                        }
+                    }
+                }
+                if let Some(lbl) = &node.label
+                    && let Some(&(wa, wb)) = segments.first()
+                {
+                    let mid = tf
+                        .world_to_screen(WorldPoint::new(0.5 * (wa.x + wb.x), 0.5 * (wa.y + wb.y)));
+                    self.queue_node_label(
+                        &node.id,
+                        lbl,
+                        mid,
+                        LabelPriority::CurveOrRegion,
+                        false,
+                        measurer,
+                        pending_labels,
+                    )?;
+                }
+            }
+            (
+                NodeKind::AreaBetween {
+                    stroke: Some(s), ..
+                }
+                | NodeKind::PolarArea {
+                    stroke: Some(s), ..
+                },
+                EvaluatedNode::Area {
+                    polygon_world,
+                    centroid,
+                },
+            ) => {
+                if polygon_world.len() >= 3 {
+                    let pts: Vec<ScreenPoint> = polygon_world
+                        .iter()
+                        .map(|p| tf.world_to_screen(*p))
+                        .collect();
+                    obstacles.add_polyline(&pts);
+                    items.push(DisplayItem::Path {
+                        source: Some(node.id.clone()),
+                        commands: polyline_to_closed_path(&pts),
+                        stroke: StrokePaint::from(s),
+                        clipped: true,
+                    });
+                }
+                if let Some(lbl) = &node.label {
+                    let sp = tf.world_to_screen(centroid);
+                    self.queue_node_label(
+                        &node.id,
+                        lbl,
+                        sp,
+                        LabelPriority::CurveOrRegion,
+                        true,
+                        measurer,
+                        pending_labels,
+                    )?;
+                }
+            }
+            (
+                NodeKind::StemPlot {
+                    dot_radius_px,
+                    style,
+                    ..
+                },
+                EvaluatedNode::StemPlot { points },
+            ) => {
+                let mut cmds = Vec::new();
+                let mut max_y_pt: Option<ScreenPoint> = None;
+                let mut max_y_val = f64::NEG_INFINITY;
+                for wp in &points {
+                    let s0 = tf.world_to_screen(WorldPoint::new(wp.x, 0.0));
+                    let s1 = tf.world_to_screen(*wp);
+                    obstacles.add_polyline(&[s0, s1]);
+                    obstacles.add_point(s1, *dot_radius_px);
+                    cmds.push(PathCommand::MoveTo { x: s0.x, y: s0.y });
+                    cmds.push(PathCommand::LineTo { x: s1.x, y: s1.y });
+                    items.push(DisplayItem::PointMarker {
+                        source: Some(node.id.clone()),
+                        center: s1,
+                        radius_px: *dot_radius_px,
+                        shape: PointMarker::Solid,
+                        fill: style.color.clone(),
+                        stroke: None,
+                    });
+                    if wp.y > max_y_val {
+                        max_y_val = wp.y;
+                        max_y_pt = Some(s1);
+                    }
+                }
+                if !cmds.is_empty() {
+                    items.push(DisplayItem::Path {
+                        source: Some(node.id.clone()),
+                        commands: cmds,
+                        stroke: StrokePaint::from(style),
+                        clipped: true,
+                    });
+                }
+                if let Some(lbl) = &node.label
+                    && let Some(anchor) = max_y_pt
+                {
+                    self.queue_node_label(
+                        &node.id,
+                        lbl,
+                        anchor,
+                        LabelPriority::CurveOrRegion,
+                        false,
+                        measurer,
+                        pending_labels,
+                    )?;
+                }
+            }
+            (
+                NodeKind::StepPlot {
+                    show_jumps, style, ..
+                },
+                EvaluatedNode::StepPlot { points, domain },
+            ) => {
+                if domain[1] > domain[0] + 1e-9 && !points.is_empty() {
+                    let mut cmds = Vec::new();
+                    let mut jump_cmds = Vec::new();
+                    let mut prev_y = 0.0_f64;
+                    let mut prev_x = domain[0];
+                    let mut in_domain_anchor: Option<WorldPoint> = None;
+
+                    for wp in &points {
+                        if wp.x < domain[0] - 1e-9 {
+                            prev_y = wp.y;
+                            continue;
+                        }
+                        if wp.x > domain[1] + 1e-9 {
+                            break;
+                        }
+                        if wp.x > prev_x + 1e-9 {
+                            let s0 = tf.world_to_screen(WorldPoint::new(prev_x, prev_y));
+                            let s1 = tf.world_to_screen(WorldPoint::new(wp.x, prev_y));
+                            obstacles.add_polyline(&[s0, s1]);
+                            cmds.push(PathCommand::MoveTo { x: s0.x, y: s0.y });
+                            cmds.push(PathCommand::LineTo { x: s1.x, y: s1.y });
+                        }
+                        if (wp.y - prev_y).abs() > 1e-9 {
+                            let s_open = tf.world_to_screen(WorldPoint::new(wp.x, prev_y));
+                            let s_closed = tf.world_to_screen(*wp);
+                            if *show_jumps {
+                                jump_cmds.push(PathCommand::MoveTo {
+                                    x: s_open.x,
+                                    y: s_open.y,
+                                });
+                                jump_cmds.push(PathCommand::LineTo {
+                                    x: s_closed.x,
+                                    y: s_closed.y,
+                                });
+                            }
+                            items.push(DisplayItem::PointMarker {
+                                source: Some(node.id.clone()),
+                                center: s_open,
+                                radius_px: 3.0,
+                                shape: PointMarker::Hollow,
+                                fill: ColorSpec::Role(ColorRole::CanvasBg),
+                                stroke: Some(StrokePaint::from(style)),
+                            });
+                            items.push(DisplayItem::PointMarker {
+                                source: Some(node.id.clone()),
+                                center: s_closed,
+                                radius_px: 3.2,
+                                shape: PointMarker::Solid,
+                                fill: style.color.clone(),
+                                stroke: None,
+                            });
+                        }
+                        if in_domain_anchor.is_none() {
+                            in_domain_anchor = Some(*wp);
+                        }
+                        prev_x = wp.x;
+                        prev_y = wp.y;
+                    }
+                    if domain[1] > prev_x + 1e-9 {
+                        let s0 = tf.world_to_screen(WorldPoint::new(prev_x, prev_y));
+                        let s1 = tf.world_to_screen(WorldPoint::new(domain[1], prev_y));
+                        obstacles.add_polyline(&[s0, s1]);
+                        cmds.push(PathCommand::MoveTo { x: s0.x, y: s0.y });
+                        cmds.push(PathCommand::LineTo { x: s1.x, y: s1.y });
+                    }
+                    if !jump_cmds.is_empty() {
+                        items.push(DisplayItem::Path {
+                            source: Some(node.id.clone()),
+                            commands: jump_cmds,
+                            stroke: StrokePaint {
+                                color: style.color.clone(),
+                                width: (style.width * 0.7).max(1.0),
+                                dash: DashPattern::Dotted,
+                                opacity: 0.55,
+                            },
+                            clipped: true,
+                        });
+                    }
+                    if !cmds.is_empty() {
+                        items.push(DisplayItem::Path {
+                            source: Some(node.id.clone()),
+                            commands: cmds,
+                            stroke: StrokePaint::from(style),
+                            clipped: true,
+                        });
+                    }
+                    if let Some(lbl) = &node.label {
+                        let mid_wp = in_domain_anchor.unwrap_or_else(|| {
+                            WorldPoint::new(0.5 * (domain[0] + domain[1]), prev_y)
+                        });
+                        let sp = tf.world_to_screen(mid_wp);
+                        self.queue_node_label(
+                            &node.id,
+                            lbl,
+                            sp,
+                            LabelPriority::CurveOrRegion,
+                            false,
+                            measurer,
+                            pending_labels,
+                        )?;
+                    }
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn emit_sampled_branches(
+        &self,
+        node: &SceneNode,
+        branches: &[Vec<SamplePoint>],
+        style: &StrokeStyle,
+        clipped: bool,
+        tf: &ViewportTransform,
+        eval_at_param: Option<&dyn Fn(f64) -> WorldPoint>,
+        measurer: &dyn LabelMeasurer,
+        items: &mut Vec<DisplayItem>,
+        obstacles: &mut ObstacleField,
+        pending_labels: &mut Vec<PendingLabel>,
+        hit_index: &mut HitIndex,
+    ) -> Result<(), CoreError> {
+        let mut longest_screen: Option<Vec<ScreenPoint>> = None;
+        for branch in branches {
+            if branch.len() < 2 {
+                continue;
+            }
+            let pts_s: Vec<ScreenPoint> = branch
+                .iter()
+                .map(|p| tf.world_to_screen(WorldPoint::new(p.x, p.y)))
+                .collect();
+            let hit_pts: Vec<(ScreenPoint, WorldPoint)> = branch
+                .iter()
+                .zip(pts_s.iter())
+                .map(|(w, s)| (*s, WorldPoint::new(w.x, w.y)))
+                .collect();
+            obstacles.add_polyline(&pts_s);
+            hit_index
+                .polylines
+                .push((node.id.clone(), HitKind::Curve, hit_pts));
+            items.push(DisplayItem::Path {
+                source: Some(node.id.clone()),
+                commands: polyline_to_open_path(&pts_s),
+                stroke: StrokePaint::from(style),
+                clipped,
+            });
+            if longest_screen
+                .as_ref()
+                .is_none_or(|best| pts_s.len() > best.len())
+            {
+                longest_screen = Some(pts_s);
+            }
+        }
+
+        if let Some(lbl) = &node.label {
+            let anchor = if let Some(p_expr) = &lbl.param
+                && let Some(eval_fn) = eval_at_param
+            {
+                let params = self.collect_param_map();
+                let t = self.eval_expr_or_num(node.id.as_str(), p_expr, &params)?;
+                tf.world_to_screen(eval_fn(t))
+            } else if let Some(pts) = longest_screen {
+                pick_visible_anchor(&pts, tf)
+            } else {
+                return Ok(());
+            };
+            self.queue_node_label(
+                &node.id,
+                lbl,
+                anchor,
+                LabelPriority::CurveOrRegion,
+                false,
+                measurer,
+                pending_labels,
+            )?;
+        }
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn emit_node_points_and_labels(
+        &self,
+        node: &SceneNode,
+        tf: &ViewportTransform,
+        measurer: &dyn LabelMeasurer,
+        items: &mut Vec<DisplayItem>,
+        obstacles: &mut ObstacleField,
+        pending_labels: &mut Vec<PendingLabel>,
+        hit_index: &mut HitIndex,
+    ) -> Result<(), CoreError> {
+        let Some(eval) = self.geo_cache.get(&node.id).cloned() else {
+            return Ok(());
+        };
+        match (&node.kind, eval) {
+            (NodeKind::Point { marker, style, .. }, EvaluatedNode::Point(wp)) => {
+                let sp = tf.world_to_screen(wp);
+                if *marker != PointMarker::None {
+                    obstacles.add_point(sp, style.radius_px);
+                    hit_index.points.push((
+                        node.id.clone(),
+                        sp,
+                        wp,
+                        style.radius_px,
+                        node.interactive,
+                    ));
+                    items.push(DisplayItem::PointMarker {
+                        source: Some(node.id.clone()),
+                        center: sp,
+                        radius_px: style.radius_px,
+                        shape: *marker,
+                        fill: style.color.clone(),
+                        stroke: style.stroke_color.as_ref().map(|c| StrokePaint {
+                            color: c.clone(),
+                            width: 1.5,
+                            dash: DashPattern::Solid,
+                            opacity: 1.0,
+                        }),
+                    });
+                }
+                if let Some(lbl) = &node.label {
+                    self.queue_node_label(
+                        &node.id,
+                        lbl,
+                        sp,
+                        LabelPriority::Point,
+                        false,
+                        measurer,
+                        pending_labels,
+                    )?;
+                }
+            }
+            (
+                NodeKind::Label {
+                    anchor: anchor_spec,
+                    latex,
+                    font_size,
+                    color,
+                    placement,
+                },
+                EvaluatedNode::Label(wp),
+            ) => {
+                let fs = font_size.unwrap_or(14.0);
+                let metrics = measurer.measure(latex, fs).map_err(|e| CoreError::Eval {
+                    node: node.id.0.clone(),
+                    reason: e.to_string(),
+                })?;
+                let sp = tf.world_to_screen(wp);
+                let centered = matches!(
+                    anchor_spec,
+                    LabelAnchor::RegionCentroid(_) | LabelAnchor::World { .. }
+                );
+                pending_labels.push(PendingLabel {
+                    source: Some(node.id.clone()),
+                    anchor: sp,
+                    latex: latex.clone(),
+                    font_size: fs,
+                    color: color
+                        .clone()
+                        .unwrap_or(ColorSpec::Role(ColorRole::LabelText)),
+                    placement: placement.clone(),
+                    centered_preferred: centered,
+                    priority: LabelPriority::CurveOrRegion,
+                    metrics,
+                });
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn pick_visible_anchor(pts: &[ScreenPoint], tf: &ViewportTransform) -> ScreenPoint {
+    let r = tf.plot_rect;
+    let inside: Vec<ScreenPoint> = pts
+        .iter()
+        .copied()
+        .filter(|p| {
+            p.x >= r.x + 12.0
+                && p.x <= r.right() - 12.0
+                && p.y >= r.y + 12.0
+                && p.y <= r.bottom() - 12.0
+        })
+        .collect();
+    if !inside.is_empty() {
+        inside[(inside.len() * 7) / 10]
+    } else {
+        pts[pts.len() / 2]
+    }
+}
+
+pub(super) fn sample_circle_screen(c: &CircleGeom, tf: &ViewportTransform) -> Vec<ScreenPoint> {
+    let steps = 96usize;
+    let mut pts = Vec::with_capacity(steps);
+    for i in 0..steps {
+        let ang = (i as f64 / steps as f64) * std::f64::consts::TAU;
+        pts.push(tf.world_to_screen(WorldPoint::new(
+            c.center.x + c.radius * ang.cos(),
+            c.center.y + c.radius * ang.sin(),
+        )));
+    }
+    pts
+}
+
+pub(super) fn polyline_to_open_path(pts: &[ScreenPoint]) -> Vec<PathCommand> {
+    let mut cmds = Vec::with_capacity(pts.len());
+    if let Some((first, rest)) = pts.split_first() {
+        cmds.push(PathCommand::MoveTo {
+            x: first.x,
+            y: first.y,
+        });
+        for p in rest {
+            cmds.push(PathCommand::LineTo { x: p.x, y: p.y });
+        }
+    }
+    cmds
+}
+
+pub(super) fn polyline_to_closed_path(pts: &[ScreenPoint]) -> Vec<PathCommand> {
+    let mut cmds = polyline_to_open_path(pts);
+    if !cmds.is_empty() {
+        cmds.push(PathCommand::Close);
+    }
+    cmds
+}
+
+pub(super) fn emit_piecewise_dot(
+    id: &NodeId,
+    center: ScreenPoint,
+    closed: bool,
+    style: &StrokeStyle,
+    items: &mut Vec<DisplayItem>,
+    obstacles: &mut ObstacleField,
+) {
+    let radius_px = (style.width * 1.65).clamp(3.2, 4.5);
+    obstacles.add_point(center, radius_px);
+    items.push(DisplayItem::PointMarker {
+        source: Some(id.clone()),
+        center,
+        radius_px,
+        shape: if closed {
+            PointMarker::Solid
+        } else {
+            PointMarker::Hollow
+        },
+        fill: style.color.clone(),
+        stroke: Some(StrokePaint {
+            color: style.color.clone(),
+            width: 1.8,
+            dash: DashPattern::Solid,
+            opacity: style.opacity,
+        }),
+    });
+}
+
+pub(super) fn direction_from_vec(dx: f64, dy: f64) -> Direction8 {
+    let ang = dy.atan2(dx).to_degrees();
+    if (-22.5..22.5).contains(&ang) {
+        Direction8::E
+    } else if (22.5..67.5).contains(&ang) {
+        Direction8::Se
+    } else if (67.5..112.5).contains(&ang) {
+        Direction8::S
+    } else if (112.5..157.5).contains(&ang) {
+        Direction8::Sw
+    } else if !(-157.5..157.5).contains(&ang) {
+        Direction8::W
+    } else if (-157.5..-112.5).contains(&ang) {
+        Direction8::Nw
+    } else if (-112.5..-67.5).contains(&ang) {
+        Direction8::N
+    } else {
+        Direction8::Ne
+    }
+}
