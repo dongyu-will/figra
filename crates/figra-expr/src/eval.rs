@@ -1,6 +1,7 @@
-use crate::ast::{BinaryOp, BuiltinFunc, Expr, UnaryOp};
+use crate::ast::Expr;
+use crate::dual::{Dual2, Jet2};
+use crate::rpn::RpnProgram;
 use std::collections::HashMap;
-use std::f64::consts::{E, PI};
 
 #[derive(Debug, Clone, Default)]
 pub struct EvalEnv<'a> {
@@ -41,131 +42,228 @@ impl<'a> EvalEnv<'a> {
     }
 }
 
-pub fn eval_expr(expr: &Expr, env: &EvalEnv<'_>) -> f64 {
-    eval_inner(expr, env, None)
+const INLINE_SLOT_CAP: usize = 16;
+
+fn build_slots_from_map(program: &RpnProgram, vars: &HashMap<String, f64>) -> Vec<f64> {
+    program
+        .var_names
+        .iter()
+        .map(|name| vars.get(name).copied().unwrap_or(f64::NAN))
+        .collect()
 }
 
-pub fn eval_with_map(expr: &Expr, base_vars: &HashMap<String, f64>) -> f64 {
-    let env = EvalEnvBorrowed {
-        vars: base_vars,
-        override_a: None,
-        override_b: None,
-    };
-    eval_inner_borrowed(expr, &env)
-}
-
-pub fn eval_with_var(expr: &Expr, base_vars: &HashMap<String, f64>, var: &str, value: f64) -> f64 {
-    let env = EvalEnvBorrowed {
-        vars: base_vars,
-        override_a: Some((var, value)),
-        override_b: None,
-    };
-    eval_inner_borrowed(expr, &env)
-}
-
-pub fn eval_with_xy(expr: &Expr, base_vars: &HashMap<String, f64>, x: f64, y: f64) -> f64 {
-    let env = EvalEnvBorrowed {
-        vars: base_vars,
-        override_a: Some(("x", x)),
-        override_b: Some(("y", y)),
-    };
-    eval_inner_borrowed(expr, &env)
-}
-
-struct EvalEnvBorrowed<'a> {
-    vars: &'a HashMap<String, f64>,
-    override_a: Option<(&'a str, f64)>,
-    override_b: Option<(&'a str, f64)>,
-}
-
-impl<'a> EvalEnvBorrowed<'a> {
-    #[inline]
-    fn lookup(&self, name: &str) -> f64 {
-        if let Some((ov_name, ov_val)) = self.override_a
-            && ov_name == name
-        {
-            return ov_val;
+pub(crate) fn eval_program_env(program: &RpnProgram, env: &EvalEnv<'_>) -> f64 {
+    let n = program.var_names.len();
+    if n <= INLINE_SLOT_CAP {
+        let mut slots = [0.0_f64; INLINE_SLOT_CAP];
+        for (i, name) in program.var_names.iter().enumerate() {
+            slots[i] = env.lookup(name);
         }
-        if let Some((ov_name, ov_val)) = self.override_b
-            && ov_name == name
-        {
-            return ov_val;
-        }
-        self.vars.get(name).copied().unwrap_or(f64::NAN)
+        program.eval(&slots[..n])
+    } else {
+        let slots: Vec<f64> = program
+            .var_names
+            .iter()
+            .map(|name| env.lookup(name))
+            .collect();
+        program.eval(&slots)
     }
 }
 
-fn eval_inner(expr: &Expr, env: &EvalEnv<'_>, extra: Option<(&str, f64)>) -> f64 {
-    let _ = extra;
-    let borrowed = EvalEnvBorrowed {
-        vars: &env.vars,
-        override_a: env.override_var,
-        override_b: None,
-    };
-    eval_inner_borrowed(expr, &borrowed)
+pub(crate) fn eval_program_map(program: &RpnProgram, vars: &HashMap<String, f64>) -> f64 {
+    let n = program.var_names.len();
+    if n <= INLINE_SLOT_CAP {
+        let mut slots = [0.0_f64; INLINE_SLOT_CAP];
+        for (i, name) in program.var_names.iter().enumerate() {
+            slots[i] = vars.get(name).copied().unwrap_or(f64::NAN);
+        }
+        program.eval(&slots[..n])
+    } else {
+        let slots = build_slots_from_map(program, vars);
+        program.eval(&slots)
+    }
 }
 
-fn eval_inner_borrowed(expr: &Expr, env: &EvalEnvBorrowed<'_>) -> f64 {
-    match expr {
-        Expr::Number(n) => *n,
-        Expr::ConstPi => PI,
-        Expr::ConstE => E,
-        Expr::Var(name) => env.lookup(name),
-        Expr::Unary(UnaryOp::Neg, inner) => -eval_inner_borrowed(inner, env),
-        Expr::Binary(op, lhs, rhs) => {
-            let a = eval_inner_borrowed(lhs, env);
-            let b = eval_inner_borrowed(rhs, env);
-            match op {
-                BinaryOp::Add => a + b,
-                BinaryOp::Sub => a - b,
-                BinaryOp::Mul => a * b,
-                BinaryOp::Div => a / b,
-                BinaryOp::Pow => a.powf(b),
-            }
+pub fn eval_expr(expr: &Expr, env: &EvalEnv<'_>) -> f64 {
+    let program = RpnProgram::compile(expr);
+    eval_program_env(&program, env)
+}
+
+pub fn eval_with_map(expr: &Expr, base_vars: &HashMap<String, f64>) -> f64 {
+    let program = RpnProgram::compile(expr);
+    eval_program_map(&program, base_vars)
+}
+
+pub fn eval_with_var(expr: &Expr, base_vars: &HashMap<String, f64>, var: &str, value: f64) -> f64 {
+    let program = RpnProgram::compile(expr);
+    BoundExpr1::new(&program, base_vars, var).eval(value)
+}
+
+pub fn eval_with_xy(expr: &Expr, base_vars: &HashMap<String, f64>, x: f64, y: f64) -> f64 {
+    let program = RpnProgram::compile(expr);
+    BoundExpr2::new(&program, base_vars, "x", "y").eval(x, y)
+}
+
+/// Pre-bound 1-variable expression evaluator with zero per-call map lookups.
+#[derive(Debug, Clone)]
+pub struct BoundExpr1<'a> {
+    program: &'a RpnProgram,
+    slots: Vec<f64>,
+    var_slot: Option<usize>,
+}
+
+impl<'a> BoundExpr1<'a> {
+    pub(crate) fn new(
+        program: &'a RpnProgram,
+        base_vars: &HashMap<String, f64>,
+        var: &str,
+    ) -> Self {
+        Self {
+            program,
+            slots: build_slots_from_map(program, base_vars),
+            var_slot: program.var_slot(var),
         }
-        Expr::Call(func, args) => {
-            let a = eval_inner_borrowed(&args[0], env);
-            match func {
-                BuiltinFunc::Sin => a.sin(),
-                BuiltinFunc::Cos => a.cos(),
-                BuiltinFunc::Tan => a.tan(),
-                BuiltinFunc::Cot => 1.0 / a.tan(),
-                BuiltinFunc::Sec => 1.0 / a.cos(),
-                BuiltinFunc::Csc => 1.0 / a.sin(),
-                BuiltinFunc::Asin => a.asin(),
-                BuiltinFunc::Acos => a.acos(),
-                BuiltinFunc::Atan => a.atan(),
-                BuiltinFunc::Atan2 => {
-                    let b = eval_inner_borrowed(&args[1], env);
-                    a.atan2(b)
+    }
+
+    #[inline]
+    pub fn eval(&self, x: f64) -> f64 {
+        let Some(idx) = self.var_slot else {
+            return self.program.eval(&self.slots);
+        };
+        let n = self.slots.len();
+        if n <= INLINE_SLOT_CAP {
+            let mut buf = [0.0_f64; INLINE_SLOT_CAP];
+            buf[..n].copy_from_slice(&self.slots);
+            buf[idx] = x;
+            self.program.eval(&buf[..n])
+        } else {
+            let mut buf = self.slots.clone();
+            buf[idx] = x;
+            self.program.eval(&buf)
+        }
+    }
+
+    /// Evaluates `(f(x), f'(x), f''(x))` in a single RPN pass.
+    #[inline]
+    pub fn eval_jet(&self, x: f64) -> Jet2 {
+        let n = self.slots.len();
+        if n <= INLINE_SLOT_CAP {
+            let mut buf = [Dual2::constant(0.0); INLINE_SLOT_CAP];
+            for (dst, &src) in buf[..n].iter_mut().zip(self.slots.iter()) {
+                *dst = Dual2::constant(src);
+            }
+            if let Some(idx) = self.var_slot {
+                buf[idx] = Dual2::variable(x);
+            }
+            self.program.eval(&buf[..n]).into_jet()
+        } else {
+            let mut buf: Vec<Dual2> = self.slots.iter().map(|&v| Dual2::constant(v)).collect();
+            if let Some(idx) = self.var_slot {
+                buf[idx] = Dual2::variable(x);
+            }
+            self.program.eval(&buf).into_jet()
+        }
+    }
+}
+
+/// Pre-bound 2-variable expression evaluator with zero per-call map lookups.
+#[derive(Debug, Clone)]
+pub struct BoundExpr2<'a> {
+    program: &'a RpnProgram,
+    slots: Vec<f64>,
+    slot_a: Option<usize>,
+    slot_b: Option<usize>,
+}
+
+impl<'a> BoundExpr2<'a> {
+    pub(crate) fn new(
+        program: &'a RpnProgram,
+        base_vars: &HashMap<String, f64>,
+        var_a: &str,
+        var_b: &str,
+    ) -> Self {
+        Self {
+            program,
+            slots: build_slots_from_map(program, base_vars),
+            slot_a: program.var_slot(var_a),
+            slot_b: program.var_slot(var_b),
+        }
+    }
+
+    #[inline]
+    pub fn eval(&self, a: f64, b: f64) -> f64 {
+        if self.slot_a.is_none() && self.slot_b.is_none() {
+            return self.program.eval(&self.slots);
+        }
+        let n = self.slots.len();
+        if n <= INLINE_SLOT_CAP {
+            let mut buf = [0.0_f64; INLINE_SLOT_CAP];
+            buf[..n].copy_from_slice(&self.slots);
+            if let Some(ia) = self.slot_a {
+                buf[ia] = a;
+            }
+            if let Some(ib) = self.slot_b {
+                buf[ib] = b;
+            }
+            self.program.eval(&buf[..n])
+        } else {
+            let mut buf = self.slots.clone();
+            if let Some(ia) = self.slot_a {
+                buf[ia] = a;
+            }
+            if let Some(ib) = self.slot_b {
+                buf[ib] = b;
+            }
+            self.program.eval(&buf)
+        }
+    }
+
+    /// Evaluates `(f(a, b), ∂f/∂a, ∂f/∂b)`.
+    pub fn eval_grad(&self, a: f64, b: f64) -> (f64, f64, f64) {
+        let eval_dir = |var_a_diff: bool| -> Dual2 {
+            let n = self.slots.len();
+            if n <= INLINE_SLOT_CAP {
+                let mut buf = [Dual2::constant(0.0); INLINE_SLOT_CAP];
+                for (dst, &src) in buf[..n].iter_mut().zip(self.slots.iter()) {
+                    *dst = Dual2::constant(src);
                 }
-                BuiltinFunc::Sinh => a.sinh(),
-                BuiltinFunc::Cosh => a.cosh(),
-                BuiltinFunc::Tanh => a.tanh(),
-                BuiltinFunc::Ln => a.ln(),
-                BuiltinFunc::Log | BuiltinFunc::Log10 => a.log10(),
-                BuiltinFunc::Log2 => a.log2(),
-                BuiltinFunc::Exp => a.exp(),
-                BuiltinFunc::Sqrt => a.sqrt(),
-                BuiltinFunc::Cbrt => a.cbrt(),
-                BuiltinFunc::Abs => a.abs(),
-                BuiltinFunc::Floor => a.floor(),
-                BuiltinFunc::Ceil => a.ceil(),
-                BuiltinFunc::Sign => {
-                    if a.is_nan() {
-                        f64::NAN
-                    } else if a > 0.0 {
-                        1.0
-                    } else if a < 0.0 {
-                        -1.0
+                if let Some(ia) = self.slot_a {
+                    buf[ia] = if var_a_diff {
+                        Dual2::variable(a)
                     } else {
-                        0.0
-                    }
+                        Dual2::constant(a)
+                    };
                 }
-                BuiltinFunc::Min => a.min(eval_inner_borrowed(&args[1], env)),
-                BuiltinFunc::Max => a.max(eval_inner_borrowed(&args[1], env)),
-                BuiltinFunc::Pow => a.powf(eval_inner_borrowed(&args[1], env)),
+                if let Some(ib) = self.slot_b {
+                    buf[ib] = if !var_a_diff {
+                        Dual2::variable(b)
+                    } else {
+                        Dual2::constant(b)
+                    };
+                }
+                self.program.eval(&buf[..n])
+            } else {
+                let mut buf: Vec<Dual2> = self.slots.iter().map(|&v| Dual2::constant(v)).collect();
+                if let Some(ia) = self.slot_a {
+                    buf[ia] = if var_a_diff {
+                        Dual2::variable(a)
+                    } else {
+                        Dual2::constant(a)
+                    };
+                }
+                if let Some(ib) = self.slot_b {
+                    buf[ib] = if !var_a_diff {
+                        Dual2::variable(b)
+                    } else {
+                        Dual2::constant(b)
+                    };
+                }
+                self.program.eval(&buf)
             }
-        }
+        };
+
+        let ja = eval_dir(true);
+        let jb = eval_dir(false);
+        (ja.value, ja.d1, jb.d1)
     }
 }

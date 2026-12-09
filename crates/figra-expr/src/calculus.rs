@@ -1,3 +1,4 @@
+use crate::dual::Jet2;
 use crate::lexer::ExprError;
 
 /// 5-point stencil first derivative with adaptive step scaling.
@@ -144,33 +145,62 @@ pub fn find_roots(f: &dyn Fn(f64) -> f64, a: f64, b: f64, samples: usize) -> Vec
     roots
 }
 
-fn refine_tangential_min(f: &dyn Fn(f64) -> f64, lo: f64, hi: f64) -> Option<f64> {
+/// Golden-section 1D minimization on `[a, b]`.
+pub fn minimize_1d(f: &dyn Fn(f64) -> f64, mut a: f64, mut b: f64, tol: f64) -> f64 {
+    if a > b {
+        std::mem::swap(&mut a, &mut b);
+    }
     const PHI: f64 = 0.618_033_988_749_894_9;
-    let mut a = lo;
-    let mut b = hi;
-    let mut x1 = b - PHI * (b - a);
-    let mut x2 = a + PHI * (b - a);
-    let mut f1 = f(x1).abs();
-    let mut f2 = f(x2).abs();
-    for _ in 0..48 {
-        if !f1.is_finite() || !f2.is_finite() {
-            return None;
+    let eps = tol.max(1e-13);
+    let mut c = b - PHI * (b - a);
+    let mut d = a + PHI * (b - a);
+    let mut fc = f(c);
+    let mut fd = f(d);
+
+    for _ in 0..64 {
+        if (b - a).abs() <= eps {
+            break;
         }
-        if f1 < f2 {
-            b = x2;
-            x2 = x1;
-            f2 = f1;
-            x1 = b - PHI * (b - a);
-            f1 = f(x1).abs();
+        let pick_left = match (fc.is_finite(), fd.is_finite()) {
+            (true, true) => fc < fd,
+            (true, false) => true,
+            (false, true) => false,
+            (false, false) => break,
+        };
+        if pick_left {
+            b = d;
+            d = c;
+            fd = fc;
+            c = b - PHI * (b - a);
+            fc = f(c);
         } else {
-            a = x1;
-            x1 = x2;
-            f1 = f2;
-            x2 = a + PHI * (b - a);
-            f2 = f(x2).abs();
+            a = c;
+            c = d;
+            fc = fd;
+            d = a + PHI * (b - a);
+            fd = f(d);
         }
     }
-    Some(0.5 * (a + b))
+    0.5 * (a + b)
+}
+
+fn refine_tangential_min(f: &dyn Fn(f64) -> f64, lo: f64, hi: f64) -> Option<f64> {
+    let valid = std::cell::Cell::new(true);
+    let r = minimize_1d(
+        &|x| {
+            let y = f(x).abs();
+            if y.is_finite() {
+                y
+            } else {
+                valid.set(false);
+                f64::INFINITY
+            }
+        },
+        lo,
+        hi,
+        1e-12,
+    );
+    valid.get().then_some(r)
 }
 
 fn push_unique_root(roots: &mut Vec<f64>, val: f64, tol: f64) {
@@ -244,7 +274,7 @@ fn refine_root_brent(f: &dyn Fn(f64) -> f64, a0: f64, fa0: f64, b0: f64, fb0: f6
     Some(b)
 }
 
-/// Finds a local extremum (or stationary point) of `f` on `[a, b]`.
+/// Finds a local extremum (or stationary point) of `f` on `[a, b]` using finite differences.
 pub fn find_extremum(
     f: &dyn Fn(f64) -> f64,
     a: f64,
@@ -283,7 +313,7 @@ pub fn find_extremum(
 
     if let Some(x) = best_x {
         let span = (hi - lo) * 0.02;
-        return Some(golden_section(
+        return Some(optimize_1d(
             f,
             (x - span).max(lo),
             (x + span).min(hi),
@@ -291,8 +321,79 @@ pub fn find_extremum(
         ));
     }
 
+    fallback_scan_extremum(f, lo, hi, maximize)
+}
+
+/// Finds a local extremum (or stationary point) of `f` on `[a, b]` using exact `Jet2` derivatives.
+pub fn find_extremum_jet(
+    f: &dyn Fn(f64) -> Jet2,
+    a: f64,
+    b: f64,
+    maximize: bool,
+    stationary_only: bool,
+) -> Option<f64> {
+    let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
+    if !lo.is_finite() || !hi.is_finite() || lo >= hi {
+        return None;
+    }
+
+    let df = |x: f64| {
+        let j = f(x);
+        if j.value.is_finite() { j.d1 } else { f64::NAN }
+    };
+    let roots = find_roots(&df, lo, hi, 64);
+    if stationary_only {
+        return roots.into_iter().find(|&r| f(r).value.is_finite());
+    }
+
+    let mut best_x = None;
+    let mut best_y = if maximize {
+        f64::NEG_INFINITY
+    } else {
+        f64::INFINITY
+    };
+    let eps = ((hi - lo) * 1e-5).max(1e-7);
+
+    for r in roots {
+        let jet = f(r);
+        if !jet.value.is_finite() || !jet.d2.is_finite() {
+            continue;
+        }
+        let matches_kind = if jet.d2.abs() <= 1e-9 {
+            let yl = f((r - eps).max(lo)).value;
+            let yr = f((r + eps).min(hi)).value;
+            if maximize {
+                yl.is_finite() && yr.is_finite() && jet.value >= yl && jet.value >= yr
+            } else {
+                yl.is_finite() && yr.is_finite() && jet.value <= yl && jet.value <= yr
+            }
+        } else if maximize {
+            jet.d2 < 0.0
+        } else {
+            jet.d2 > 0.0
+        };
+        if matches_kind && ((maximize && jet.value > best_y) || (!maximize && jet.value < best_y)) {
+            best_y = jet.value;
+            best_x = Some(r);
+        }
+    }
+
+    if let Some(x) = best_x {
+        return Some(x);
+    }
+
+    let fv = |x: f64| f(x).value;
+    fallback_scan_extremum(&fv, lo, hi, maximize)
+}
+
+fn fallback_scan_extremum(f: &dyn Fn(f64) -> f64, lo: f64, hi: f64, maximize: bool) -> Option<f64> {
     let steps = 128;
     let dx = (hi - lo) / steps as f64;
+    let mut best_y = if maximize {
+        f64::NEG_INFINITY
+    } else {
+        f64::INFINITY
+    };
     let mut idx_best = 0usize;
     for i in 0..=steps {
         let x = lo + i as f64 * dx;
@@ -307,34 +408,13 @@ pub fn find_extremum(
     }
     let sub_lo = lo + idx_best.saturating_sub(1) as f64 * dx;
     let sub_hi = (lo + (idx_best + 1) as f64 * dx).min(hi);
-    Some(golden_section(f, sub_lo, sub_hi, maximize))
+    Some(optimize_1d(f, sub_lo, sub_hi, maximize))
 }
 
-fn golden_section(f: &dyn Fn(f64) -> f64, mut a: f64, mut b: f64, maximize: bool) -> f64 {
-    let phi = 0.5 * (5.0_f64.sqrt() - 1.0);
-    let mut c = b - phi * (b - a);
-    let mut d = a + phi * (b - a);
-    let mut fc = f(c);
-    let mut fd = f(d);
-
-    for _ in 0..64 {
-        if (b - a).abs() < 1e-11 {
-            break;
-        }
-        let pick_left = if maximize { fc > fd } else { fc < fd };
-        if pick_left {
-            b = d;
-            d = c;
-            fd = fc;
-            c = b - phi * (b - a);
-            fc = f(c);
-        } else {
-            a = c;
-            c = d;
-            fc = fd;
-            d = a + phi * (b - a);
-            fd = f(d);
-        }
+fn optimize_1d(f: &dyn Fn(f64) -> f64, a: f64, b: f64, maximize: bool) -> f64 {
+    if maximize {
+        minimize_1d(&|x| -f(x), a, b, 1e-11)
+    } else {
+        minimize_1d(f, a, b, 1e-11)
     }
-    0.5 * (a + b)
 }

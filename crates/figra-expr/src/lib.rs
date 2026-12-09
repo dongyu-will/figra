@@ -2,17 +2,25 @@
 
 pub mod ast;
 pub mod calculus;
+pub mod dual;
 pub mod eval;
 pub mod implicit;
 pub mod lexer;
 pub mod normalize;
 pub mod parser;
 pub mod region;
+mod rpn;
 pub mod sampler;
 
 pub use ast::{BinaryOp, BuiltinFunc, Expr, UnaryOp};
-pub use calculus::{derivative_1, derivative_2, find_extremum, find_roots, integrate_simpson};
-pub use eval::{EvalEnv, eval_expr, eval_with_map, eval_with_var, eval_with_xy};
+pub use calculus::{
+    derivative_1, derivative_2, find_extremum, find_extremum_jet, find_roots, integrate_simpson,
+    minimize_1d,
+};
+pub use dual::Jet2;
+pub use eval::{
+    BoundExpr1, BoundExpr2, EvalEnv, eval_expr, eval_with_map, eval_with_var, eval_with_xy,
+};
 pub use implicit::sample_implicit;
 pub use lexer::ExprError;
 pub use normalize::normalize_expr;
@@ -21,34 +29,59 @@ pub use region::{
 };
 pub use sampler::{SamplePoint, SamplerConfig, sample_function, sample_parametric, sample_polar};
 
+use eval::{eval_program_env, eval_program_map};
+use rpn::RpnProgram;
 use std::collections::{HashMap, HashSet};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct CompiledExpr {
     ast: Expr,
+    rpn: RpnProgram,
 }
 
 impl CompiledExpr {
     pub fn parse(src: &str) -> Result<Self, ExprError> {
-        Ok(Self {
-            ast: parser::parse_expr(src)?,
-        })
+        let ast = parser::parse_expr(src)?;
+        let rpn = RpnProgram::compile(&ast);
+        Ok(Self { ast, rpn })
+    }
+
+    pub fn bind_1<'a>(&'a self, base_vars: &HashMap<String, f64>, var: &str) -> BoundExpr1<'a> {
+        BoundExpr1::new(&self.rpn, base_vars, var)
+    }
+
+    pub fn bind_2<'a>(
+        &'a self,
+        base_vars: &HashMap<String, f64>,
+        var_a: &str,
+        var_b: &str,
+    ) -> BoundExpr2<'a> {
+        BoundExpr2::new(&self.rpn, base_vars, var_a, var_b)
     }
 
     pub fn eval(&self, env: &EvalEnv<'_>) -> f64 {
-        eval_expr(&self.ast, env)
+        eval_program_env(&self.rpn, env)
     }
 
     pub fn eval_with_map(&self, vars: &HashMap<String, f64>) -> f64 {
-        eval_with_map(&self.ast, vars)
+        eval_program_map(&self.rpn, vars)
     }
 
     pub fn eval_with_var(&self, base_vars: &HashMap<String, f64>, var: &str, value: f64) -> f64 {
-        eval_with_var(&self.ast, base_vars, var, value)
+        self.bind_1(base_vars, var).eval(value)
     }
 
     pub fn eval_with_xy(&self, base_vars: &HashMap<String, f64>, x: f64, y: f64) -> f64 {
-        eval_with_xy(&self.ast, base_vars, x, y)
+        self.bind_2(base_vars, "x", "y").eval(x, y)
+    }
+
+    pub fn eval_jet_with_var(
+        &self,
+        base_vars: &HashMap<String, f64>,
+        var: &str,
+        value: f64,
+    ) -> Jet2 {
+        self.bind_1(base_vars, var).eval_jet(value)
     }
 
     pub fn variables(&self) -> HashSet<String> {
@@ -295,5 +328,205 @@ mod tests {
 
         let e_deg = CompiledExpr::parse(r"\sin(30^{\circ}) + \cos(60°)").unwrap();
         assert!((e_deg.eval(&EvalEnv::new()) - 1.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn dual2_all_builtins_and_arithmetic_match_finite_diff() {
+        let empty = HashMap::new();
+        let cases: &[(&str, f64)] = &[
+            ("sin(x^2)*exp(-x)", 0.7),
+            ("cos(2x + 0.3)", 0.4),
+            ("tan(0.4x)", 0.6),
+            ("cot(x)", 0.9),
+            ("sec(x)", 0.5),
+            ("csc(x)", 1.1),
+            ("asin(0.5x)", 0.6),
+            ("acos(0.4x)", -0.5),
+            ("atan(x^2)", 0.8),
+            ("atan2(sin(x), cos(x) + 0.4)", 0.5),
+            ("sinh(0.5x)", 0.7),
+            ("cosh(0.5x)", 0.7),
+            ("tanh(x)", 0.4),
+            ("ln(x + 2)", 0.6),
+            ("log(x + 3)", 0.8),
+            ("log10(x + 3)", 0.8),
+            ("log2(x + 3)", 0.8),
+            ("sqrt(x + 1)", 1.2),
+            ("cbrt(x - 2)", -1.5),
+            ("abs(x - 0.2)", 1.1),
+            ("abs(x - 0.2)", -0.9),
+            ("floor(x) + ceil(x)", 1.35),
+            ("sgn(x) + min(x^2, x) + max(x^3, 0.5x)", 0.8),
+            ("pow(x + 1.5, 0.5x + 1)", 0.6),
+            ("(x + 1.5)^(x^2)", 0.7),
+            ("2^(3x)", 0.4),
+            ("(x^3 - 2x + 1) / (x^2 + 1)", 0.75),
+        ];
+
+        for &(src, x0) in cases {
+            let expr = CompiledExpr::parse(src).unwrap();
+            let bound = expr.bind_1(&empty, "x");
+            let jet = bound.eval_jet(x0);
+            let f = |t: f64| bound.eval(t);
+            let fd1 = derivative_1(&f, x0);
+            let fd2 = derivative_2(&f, x0);
+            assert!(
+                (jet.value - f(x0)).abs() < 1e-12,
+                "value mismatch for `{src}` at {x0}"
+            );
+            assert!(
+                (jet.d1 - fd1).abs() < 1e-6,
+                "d1 mismatch for `{src}` at {x0}: jet={}, fd={}",
+                jet.d1,
+                fd1
+            );
+            assert!(
+                (jet.d2 - fd2).abs() < 1e-4,
+                "d2 mismatch for `{src}` at {x0}: jet={}, fd={}",
+                jet.d2,
+                fd2
+            );
+        }
+    }
+
+    #[test]
+    fn dual2_singularities_and_rpn_bound_variants() {
+        let vars = HashMap::from([("k".to_owned(), 3.0), ("m".to_owned(), 1.5)]);
+
+        // x^2 and x^3 at x=0 must avoid 0 * (-inf) = NaN
+        let sq = CompiledExpr::parse("x^2 + 4x").unwrap();
+        let j_sq = sq.eval_jet_with_var(&vars, "x", 0.0);
+        assert_eq!(
+            j_sq,
+            Jet2 {
+                value: 0.0,
+                d1: 4.0,
+                d2: 2.0
+            }
+        );
+
+        let cube = CompiledExpr::parse("x^3").unwrap();
+        let j_cube = cube.eval_jet_with_var(&vars, "x", 0.0);
+        assert_eq!(
+            j_cube,
+            Jet2 {
+                value: 0.0,
+                d1: 0.0,
+                d2: 0.0
+            }
+        );
+
+        // sqrt(x) at x=0 signals vertical tangent (+inf)
+        let sqr = CompiledExpr::parse("sqrt(x)").unwrap();
+        let j_sqr = sqr.eval_jet_with_var(&vars, "x", 0.0);
+        assert_eq!(j_sqr.value, 0.0);
+        assert!(j_sqr.d1.is_infinite() && j_sqr.d1.is_sign_positive());
+
+        // abs(x) at x=0 is non-differentiable -> NaN
+        let abs_e = CompiledExpr::parse("|x|").unwrap();
+        let j_abs = abs_e.eval_jet_with_var(&vars, "x", 0.0);
+        assert_eq!(j_abs.value, 0.0);
+        assert!(j_abs.d1.is_nan());
+
+        // Constant expression bound to missing variable
+        let c_expr = CompiledExpr::parse("2k + 1").unwrap();
+        let c_bound = c_expr.bind_1(&vars, "x");
+        assert!((c_bound.eval(5.0) - 7.0).abs() < 1e-12);
+        assert_eq!(c_bound.eval_jet(5.0), Jet2::constant(7.0));
+
+        // 2-var binding + gradient
+        let f2 = CompiledExpr::parse("k*x^2 + m*y").unwrap();
+        let b2 = f2.bind_2(&vars, "x", "y");
+        let (v, gx, gy) = b2.eval_grad(2.0, 4.0);
+        assert!((v - 18.0).abs() < 1e-12);
+        assert!((gx - 12.0).abs() < 1e-12);
+        assert!((gy - 1.5).abs() < 1e-12);
+
+        // Deep stack (> 32) hits heap fallback cleanly
+        let mut deep_src = "x".to_owned();
+        for _ in 0..40 {
+            deep_src = format!("1 + ({deep_src})");
+        }
+        let deep = CompiledExpr::parse(&deep_src).unwrap();
+        assert!((deep.bind_1(&vars, "x").eval(2.0) - 42.0).abs() < 1e-12);
+        assert!((deep.bind_1(&vars, "x").eval_jet(2.0).d1 - 1.0).abs() < 1e-12);
+
+        // Dead constant branch preserves AST variables for DAG dependency tracking
+        let dead = CompiledExpr::parse("0*a + x").unwrap();
+        assert!(dead.variables().contains("a"));
+    }
+
+    #[test]
+    fn find_extremum_jet_smooth_and_nonsmooth() {
+        let empty = HashMap::new();
+        let cubic = CompiledExpr::parse("x^3 - 3x").unwrap();
+        let b_cubic = cubic.bind_1(&empty, "x");
+        let xmax = find_extremum_jet(&|x| b_cubic.eval_jet(x), -2.0, 2.0, true, false).unwrap();
+        assert!((xmax - (-1.0)).abs() < 1e-10);
+        let xmin = find_extremum_jet(&|x| b_cubic.eval_jet(x), -2.0, 2.0, false, false).unwrap();
+        assert!((xmin - 1.0).abs() < 1e-10);
+
+        // Non-smooth cusp falls back to scan + minimize_1d
+        let cusp = CompiledExpr::parse("|x - 0.3| + 1").unwrap();
+        let b_cusp = cusp.bind_1(&empty, "x");
+        let x_cusp = find_extremum_jet(&|x| b_cusp.eval_jet(x), -1.0, 2.0, false, false).unwrap();
+        assert!((x_cusp - 0.3).abs() < 1e-6);
+    }
+
+    #[test]
+    fn codex_review_dual2_and_ast_eval_regressions() {
+        let empty = HashMap::new();
+
+        // 1. sqrt(x) on [-1, 1] must not emit a NaN-valued stationary point at x=-1
+        let sqr = CompiledExpr::parse("sqrt(x)").unwrap();
+        let b_sqr = sqr.bind_1(&empty, "x");
+        assert!(find_extremum_jet(&|x| b_sqr.eval_jet(x), -1.0, 1.0, true, true).is_none());
+
+        // 2. min/max with one NaN branch matches scalar evaluation
+        let max_e = CompiledExpr::parse("max(sqrt(x), x)").unwrap();
+        let j_max = max_e.eval_jet_with_var(&empty, "x", -1.0);
+        assert!((j_max.value - (-1.0)).abs() < 1e-12);
+        assert!((j_max.d1 - 1.0).abs() < 1e-12);
+        assert!((j_max.d2 - 0.0).abs() < 1e-12);
+
+        let min_e = CompiledExpr::parse("min(sqrt(x), x)").unwrap();
+        let j_min = min_e.eval_jet_with_var(&empty, "x", -1.0);
+        assert!((j_min.value - (-1.0)).abs() < 1e-12);
+        assert!((j_min.d1 - 1.0).abs() < 1e-12);
+
+        // 3. Smooth min/max join preserves shared d1=0 and finds stationary point at x=0
+        let join_e = CompiledExpr::parse("min(x^2, 2*x^2)").unwrap();
+        let b_join = join_e.bind_1(&empty, "x");
+        let j_join = b_join.eval_jet(0.0);
+        assert_eq!(j_join.value, 0.0);
+        assert_eq!(j_join.d1, 0.0);
+        let st = find_extremum_jet(&|x| b_join.eval_jet(x), -1.0, 1.0, true, true).unwrap();
+        assert!(st.abs() < 1e-10);
+
+        // 4. abs(sqrt(x)) at x=-1 preserves NaN instead of turning into 0
+        let abs_sqr = CompiledExpr::parse("abs(sqrt(x))").unwrap();
+        let j_abs_sqr = abs_sqr.eval_jet_with_var(&empty, "x", -1.0);
+        assert!(j_abs_sqr.value.is_nan() && j_abs_sqr.d1.is_nan());
+
+        // 5. cbrt(x^3) at x=0 marks derivative indeterminate (NaN) so callers fall back
+        let cbrt_cube = CompiledExpr::parse("cbrt(x^3)").unwrap();
+        let j_cc = cbrt_cube.eval_jet_with_var(&empty, "x", 0.0);
+        assert_eq!(j_cc.value, 0.0);
+        assert!(j_cc.d1.is_nan());
+
+        // 6. Public AST-level eval helpers remain accessible and accurate
+        let ast = parser::parse_expr("a*x + y").unwrap();
+        let vars = HashMap::from([
+            ("a".to_owned(), 2.0),
+            ("x".to_owned(), 3.0),
+            ("y".to_owned(), 4.0),
+        ]);
+        let mut env = EvalEnv::from_map(vars.clone());
+        assert!((eval_expr(&ast, &env) - 10.0).abs() < 1e-12);
+        env.set("x", 5.0);
+        assert!((eval_expr(&ast, &env) - 14.0).abs() < 1e-12);
+        assert!((eval_with_map(&ast, &vars) - 10.0).abs() < 1e-12);
+        assert!((eval_with_var(&ast, &vars, "x", 5.0) - 14.0).abs() < 1e-12);
+        assert!((eval_with_xy(&ast, &vars, 1.0, 2.0) - 4.0).abs() < 1e-12);
     }
 }
