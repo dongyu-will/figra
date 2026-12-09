@@ -920,6 +920,7 @@ pub fn emit_3d_axes(
                     axis_hidden_stroke.clone()
                 },
                 clipped: true,
+                label_bound: false,
             });
         }
         let prefer = if dlen > 1e-4 {
@@ -933,6 +934,8 @@ pub fn emit_3d_axes(
                 dir: [ux, uy],
                 size_px: 7.0,
                 color: ColorSpec::Role(ColorRole::Axis),
+                opacity: 1.0,
+                label_bound: false,
             });
             crate::session::emit_2d::direction_from_vec(ux, uy)
         } else {

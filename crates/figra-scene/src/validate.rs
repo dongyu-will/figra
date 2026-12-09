@@ -154,6 +154,28 @@ pub fn validate_scene_all(scene: &Scene) -> Vec<SceneError> {
                 }
                 _ => {}
             }
+        } else if let NodeKind::RightAngle3d { a, vertex, b, .. } = &node.kind {
+            for vid in [a, vertex, b] {
+                if let Some(kind) = node_kinds.get(vid.as_str())
+                    && !matches!(kind, NodeKind::Point3d { .. })
+                {
+                    errors.push(SceneError::InvalidNode {
+                        node: node.id.0.clone(),
+                        reason: format!("right_angle3d vertex `{}` must be a point3d node", vid.0),
+                    });
+                }
+            }
+        } else if let NodeKind::RiemannSum { curve, .. } = &node.kind
+            && let Some(kind) = node_kinds.get(curve.as_str())
+            && !matches!(kind, NodeKind::FunctionPlot { .. })
+        {
+            errors.push(SceneError::InvalidNode {
+                node: node.id.0.clone(),
+                reason: format!(
+                    "riemann_sum curve `{}` must be a function_plot node",
+                    curve.0
+                ),
+            });
         }
     }
 
@@ -574,7 +596,10 @@ fn validate_node_fields(node: &SceneNode) -> Result<(), SceneError> {
             }
         }
         NodeKind::Label {
-            color, font_size, ..
+            color,
+            font_size,
+            callout,
+            ..
         } => {
             if let Some(c) = color {
                 validate_color(c)?;
@@ -586,6 +611,15 @@ fn validate_node_fields(node: &SceneNode) -> Result<(), SceneError> {
                     node: id.clone(),
                     reason: "label font_size must be positive and finite".to_owned(),
                 });
+            }
+            if let Some(cs) = callout {
+                validate_color(&cs.stroke.color)?;
+                if !cs.arrow_size_px.is_finite() || cs.arrow_size_px <= 0.0 {
+                    return Err(SceneError::InvalidNode {
+                        node: id.clone(),
+                        reason: "callout arrow_size_px must be positive and finite".to_owned(),
+                    });
+                }
             }
         }
         NodeKind::Brace {
@@ -670,6 +704,74 @@ fn validate_node_fields(node: &SceneNode) -> Result<(), SceneError> {
                 });
             }
             validate_color(&style.color)?;
+        }
+        NodeKind::RiemannSum {
+            n, style, stroke, ..
+        } => {
+            if !(1..=128).contains(n) {
+                return Err(SceneError::InvalidNode {
+                    node: id.clone(),
+                    reason: "riemann_sum n must be in 1..=128".to_owned(),
+                });
+            }
+            validate_fill(id, style)?;
+            if let Some(s) = stroke {
+                validate_color(&s.color)?;
+            }
+        }
+        NodeKind::VectorField {
+            grid_x,
+            grid_y,
+            scale,
+            arrow_size_px,
+            style,
+            ..
+        } => {
+            if !(1..=32).contains(grid_x) || !(1..=32).contains(grid_y) {
+                return Err(SceneError::InvalidNode {
+                    node: id.clone(),
+                    reason: "vector_field grid_x and grid_y must be in 1..=32".to_owned(),
+                });
+            }
+            if !scale.is_finite() || *scale <= 0.0 {
+                return Err(SceneError::InvalidNode {
+                    node: id.clone(),
+                    reason: "vector_field scale must be positive and finite".to_owned(),
+                });
+            }
+            if !arrow_size_px.is_finite() || *arrow_size_px <= 0.0 {
+                return Err(SceneError::InvalidNode {
+                    node: id.clone(),
+                    reason: "vector_field arrow_size_px must be positive and finite".to_owned(),
+                });
+            }
+            validate_color(&style.color)?;
+        }
+        NodeKind::RightAngle3d {
+            size,
+            style,
+            fill,
+            hidden_style,
+            ..
+        } => {
+            if let Some(sz) = size {
+                validate_finite_expr_or_num(id, sz, "size")?;
+                if let crate::ExprOrNum::Num(v) = sz
+                    && *v <= 0.0
+                {
+                    return Err(SceneError::InvalidNode {
+                        node: id.clone(),
+                        reason: "right_angle3d size must be positive".to_owned(),
+                    });
+                }
+            }
+            validate_color(&style.color)?;
+            if let Some(f) = fill {
+                validate_fill(id, f)?;
+            }
+            if let Some(hs) = hidden_style {
+                validate_color(&hs.color)?;
+            }
         }
         NodeKind::Point3d { def, style, .. } => {
             if let crate::Point3dDef::Centroid { points } = def

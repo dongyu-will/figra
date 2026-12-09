@@ -38,9 +38,9 @@ use figra_scene::{
     Camera3D, CircleDef, ColorRole, ColorSpec, CurveBound, DashPattern, Direction8, ExprOrNum,
     ExtremaMode, InequalityOp, InfBound, IntersectionSelector, IntervalBound, LabelAnchor,
     LabelPlacement, LineDef, LineRef, LineSpan, LineSpanKeyword, NodeId, NodeKind, NodeLabel,
-    Point3dDef, PointDef, PointMarker, PolarBound, RevolveAxis, ScalarRef, ScanDirection,
-    SceneNode, ScreenPoint, Solid3dDef, StrokeStyle, Surface3dDef, TangentAt, TangentAtTagged,
-    ThemeMode, TickSpec, VecEndpoint2d, VecEndpoint3d, Viewport, WorldPoint,
+    Point3dDef, PointDef, PointMarker, PolarBound, RevolveAxis, RiemannMode, ScalarRef,
+    ScanDirection, SceneNode, ScreenPoint, Solid3dDef, StrokeStyle, Surface3dDef, TangentAt,
+    TangentAtTagged, ThemeMode, TickSpec, VecEndpoint2d, VecEndpoint3d, Viewport, WorldPoint,
 };
 use std::collections::{HashMap, HashSet, VecDeque};
 
@@ -103,7 +103,28 @@ pub enum EvaluatedNode {
     },
     Asymptote(InfiniteLine),
     AngleMark,
-    Label(WorldPoint),
+    Label {
+        pos: WorldPoint,
+        callout_target: Option<WorldPoint>,
+    },
+    RiemannSum {
+        quads: Vec<[WorldPoint; 4]>,
+        centroid: WorldPoint,
+    },
+    VectorField {
+        fx_expr: CompiledExpr,
+        fy_expr: CompiledExpr,
+        grid_x: usize,
+        grid_y: usize,
+        normalize: bool,
+        scale: f64,
+    },
+    RightAngle3d {
+        vertex: Vec3,
+        p1: Vec3,
+        corner: Vec3,
+        p2: Vec3,
+    },
     Brace {
         a: WorldPoint,
         b: WorldPoint,
@@ -553,6 +574,76 @@ impl SceneSession {
         });
         let placed = obstacles.place_all(pending_labels);
         for p in placed {
+            if let Some(id) = &p.source
+                && let Some(node) = self.compiled.nodes_by_id.get(id)
+                && let NodeKind::Label {
+                    callout: Some(cs), ..
+                } = &node.kind
+            {
+                let target_sp = match self.geo_cache.get(id) {
+                    Some(EvaluatedNode::Label {
+                        pos,
+                        callout_target,
+                    }) => tf.world_to_screen(callout_target.unwrap_or(*pos)),
+                    _ => p.anchor,
+                };
+                let cx = p.box_rect.x + 0.5 * p.box_rect.width;
+                let cy = p.box_rect.y + 0.5 * p.box_rect.height;
+                let dx = target_sp.x - cx;
+                let dy = target_sp.y - cy;
+                let half_w = 0.5 * p.box_rect.width + 3.5;
+                let half_h = 0.5 * p.box_rect.height + 3.5;
+                let tx = if dx.abs() > 1e-6 {
+                    half_w / dx.abs()
+                } else {
+                    f64::INFINITY
+                };
+                let ty = if dy.abs() > 1e-6 {
+                    half_h / dy.abs()
+                } else {
+                    f64::INFINITY
+                };
+                let t_exit = tx.min(ty).clamp(0.0, 1.0);
+                let start_sp = ScreenPoint::new(cx + dx * t_exit, cy + dy * t_exit);
+                let dist = (target_sp.x - start_sp.x).hypot(target_sp.y - start_sp.y);
+                if dist > 10.0 {
+                    let ux = (target_sp.x - start_sp.x) / dist;
+                    let uy = (target_sp.y - start_sp.y) / dist;
+                    let pull_back = 5.5_f64.min((dist - 4.0).max(0.0));
+                    let tip = ScreenPoint::new(
+                        target_sp.x - ux * pull_back,
+                        target_sp.y - uy * pull_back,
+                    );
+                    let shaft_len = (tip.x - start_sp.x).hypot(tip.y - start_sp.y);
+                    let trim_px = (cs.arrow_size_px * 0.62).min((shaft_len - 1.0).max(0.0));
+                    let shaft_end = ScreenPoint::new(tip.x - ux * trim_px, tip.y - uy * trim_px);
+                    items.push(DisplayItem::Path {
+                        source: Some(id.clone()),
+                        commands: vec![
+                            PathCommand::MoveTo {
+                                x: start_sp.x,
+                                y: start_sp.y,
+                            },
+                            PathCommand::LineTo {
+                                x: shaft_end.x,
+                                y: shaft_end.y,
+                            },
+                        ],
+                        stroke: StrokePaint::from(&cs.stroke),
+                        clipped: false,
+                        label_bound: true,
+                    });
+                    items.push(DisplayItem::ArrowHead {
+                        source: Some(id.clone()),
+                        tip,
+                        dir: [ux, uy],
+                        size_px: cs.arrow_size_px,
+                        color: cs.stroke.color.clone(),
+                        opacity: cs.stroke.opacity,
+                        label_bound: true,
+                    });
+                }
+            }
             if let Some(id) = &p.source {
                 hit_index
                     .labels

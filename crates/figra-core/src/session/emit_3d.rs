@@ -24,6 +24,7 @@ impl SceneSession {
                         | NodeKind::Revolve3d { .. }
                         | NodeKind::Curve3d { .. }
                         | NodeKind::Projection3d { .. }
+                        | NodeKind::RightAngle3d { .. }
                 )
         });
         if self.camera3d.is_none() && !has_3d_nodes {
@@ -185,6 +186,7 @@ impl SceneSession {
                                 commands: cmds,
                                 stroke: q_wire,
                                 clipped: true,
+                                label_bound: false,
                             });
                         }
                         if !batch.is_empty() {
@@ -222,6 +224,7 @@ impl SceneSession {
                                 commands: cmds,
                                 stroke: wire_paint.clone(),
                                 clipped: true,
+                                label_bound: false,
                             });
                         }
                         if !batch.is_empty() {
@@ -263,9 +266,39 @@ impl SceneSession {
                             commands: cmds,
                             stroke: StrokePaint::from(stroke),
                             clipped: true,
+                            label_bound: false,
                         });
                         face_batches.push((depth_sum / vert_count.max(1) as f64 + 1e-3, batch));
                     }
+                }
+                (
+                    NodeKind::RightAngle3d {
+                        fill: Some(fill_s), ..
+                    },
+                    EvaluatedNode::RightAngle3d {
+                        vertex,
+                        p1,
+                        corner,
+                        p2,
+                    },
+                ) => {
+                    let verts = [*vertex, *p1, *corner, *p2];
+                    let mut pts = Vec::with_capacity(4);
+                    let mut depth_sum = 0.0;
+                    for v in verts {
+                        let (sp, d) = cam_tf.project(v);
+                        pts.push(sp);
+                        depth_sum += d;
+                    }
+                    face_batches.push((
+                        depth_sum * 0.25,
+                        vec![DisplayItem::Fill {
+                            source: Some(node.id.clone()),
+                            commands: polyline_to_closed_path(&pts),
+                            fill: FillPaint::from(fill_s),
+                            clipped: true,
+                        }],
+                    ));
                 }
                 _ => {}
             }
@@ -324,6 +357,7 @@ impl SceneSession {
                         hid_paint.clone()
                     },
                     clipped: true,
+                    label_bound: false,
                 });
             }
         };
@@ -461,6 +495,8 @@ impl SceneSession {
                             dir: [dx / len, dy / len],
                             size_px: *arrow_size_px,
                             color: style.color.clone(),
+                            opacity: style.opacity,
+                            label_bound: false,
                         });
                     }
                     if let Some(lbl) = &node.label {
@@ -588,6 +624,8 @@ impl SceneSession {
                                 dir: [dx / len, dy / len],
                                 size_px: *arrow_size_px,
                                 color: style.color.clone(),
+                                opacity: style.opacity,
+                                label_bound: false,
                             });
                         }
                     }
@@ -675,6 +713,7 @@ impl SceneSession {
                             ],
                             stroke: drop_paint.clone(),
                             clipped: true,
+                            label_bound: false,
                         });
                     }
                     for pts3 in polylines {
@@ -687,6 +726,7 @@ impl SceneSession {
                                 commands: polyline_to_open_path(&pts_s),
                                 stroke: StrokePaint::from(stroke),
                                 clipped: true,
+                                label_bound: false,
                             });
                         }
                     }
@@ -730,6 +770,22 @@ impl SceneSession {
                             )?;
                         }
                     }
+                }
+                (
+                    NodeKind::RightAngle3d {
+                        style,
+                        hidden_style,
+                        ..
+                    },
+                    EvaluatedNode::RightAngle3d { p1, corner, p2, .. },
+                ) => {
+                    let vis_p = StrokePaint::from(style);
+                    let hid_p = hidden_style
+                        .as_ref()
+                        .map(StrokePaint::from)
+                        .unwrap_or_else(|| default_hidden_paint(style));
+                    emit_split_edge(&node.id, *p1, *corner, &vis_p, &hid_p, items, obstacles);
+                    emit_split_edge(&node.id, *corner, *p2, &vis_p, &hid_p, items, obstacles);
                 }
                 _ => {}
             }

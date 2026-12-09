@@ -249,6 +249,7 @@ export function displayListToSvg(dl: DisplayList, options?: ExportSvgOptions): s
         break;
       }
       case 'path': {
+        if (item.label_bound && !shouldRenderLabel(item.source, labels)) break;
         const d = commandsToSvgPath(item.commands);
         if (!d) break;
         const color = resolveColor(item.stroke.color, dl.theme);
@@ -276,6 +277,7 @@ export function displayListToSvg(dl: DisplayList, options?: ExportSvgOptions): s
         break;
       }
       case 'arrow_head': {
+        if (item.label_bound && !shouldRenderLabel(item.source, labels)) break;
         const [ux, uy] = item.dir;
         const px = -uy;
         const py = ux;
@@ -291,8 +293,10 @@ export function displayListToSvg(dl: DisplayList, options?: ExportSvgOptions): s
           `${fmtNum(nx)},${fmtNum(ny)}`,
           `${fmtNum(bx - px * halfW)},${fmtNum(by - py * halfW)}`,
         ].join(' ');
+        const op = item.opacity ?? 1;
+        const opAttr = Math.abs(op - 1) > 1e-6 ? ` fill-opacity="${fmtNum(op)}"` : '';
         body.push(
-          `<polygon points="${pts}" fill="${escapeXml(resolveColor(item.color, dl.theme))}" />`,
+          `<polygon points="${pts}" fill="${escapeXml(resolveColor(item.color, dl.theme))}"${opAttr} />`,
         );
         break;
       }

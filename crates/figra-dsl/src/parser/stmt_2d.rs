@@ -8,11 +8,12 @@ use super::tokens::{
 };
 use crate::error::{DslError, suggest_closest};
 use figra_scene::{
-    AngleMarkKind, AsymptoteKind, BandSpan, BraceEndpoint, BraceSide, CircleDef, ColorRole,
-    ColorSpec, CurveBound, DashPattern, ExprOrNum, ExtremaMode, InequalityConstraint, InequalityOp,
-    InfBound, IntersectionSelector, IntervalBound, LabelAnchor, LineDef, LineRef, NodeId, NodeKind,
-    PiecewiseBranch, PointCoordRef, PointDef, PointMarker, PointStyle, PolarBound, ScalarRef,
-    ScanDirection, SceneNode, StrokeStyle, TangentAt, TangentAtTagged, VecEndpoint2d,
+    AngleMarkKind, AsymptoteKind, BandSpan, BraceEndpoint, BraceSide, CalloutStyle, CircleDef,
+    ColorRole, ColorSpec, CurveBound, DashPattern, ExprOrNum, ExtremaMode, InequalityConstraint,
+    InequalityOp, InfBound, IntersectionSelector, IntervalBound, LabelAnchor, LabelPlacement,
+    LineDef, LineRef, NodeId, NodeKind, PiecewiseBranch, PointCoordRef, PointDef, PointMarker,
+    PointStyle, PolarBound, RiemannMode, ScalarRef, ScanDirection, SceneNode, StrokeStyle,
+    TangentAt, TangentAtTagged, VecEndpoint2d,
 };
 use std::collections::HashSet;
 
@@ -670,7 +671,7 @@ pub(super) fn parse_asymptote_stmt(
     ))
 }
 
-fn split_opt_eq<'a>(
+pub(super) fn split_opt_eq<'a>(
     body: &'a str,
     ctx: &mut DesugarCtx,
     declared: &HashSet<String>,
@@ -1032,12 +1033,31 @@ pub(super) fn parse_point_stmt(
     Ok(out)
 }
 
-pub(super) fn parse_tangent_stmt(rest: &str, line: usize) -> Result<SceneNode, DslError> {
+pub(super) fn parse_tangent_stmt(
+    rest: &str,
+    line: usize,
+    force_normal: bool,
+    declared: &HashSet<String>,
+    ctx: &mut DesugarCtx,
+) -> Result<SceneNode, DslError> {
     let (body, attrs) = split_body_and_attrs(rest, line)?;
-    let idx_of = find_top_level_str(&body, " of ")
-        .ok_or_else(|| DslError::new(line, 1, "expected `tangent <id> of <curve> at <pt_or_x>`"))?;
-    let id = body[..idx_of].trim();
-    let after_of = &body[idx_of + 4..];
+    let trimmed = body.trim();
+    let (id, after_of) = if let Some(after) = trimmed.strip_prefix("of ") {
+        if let Some(after_second) = after.trim_start().strip_prefix("of ") {
+            ("of".to_owned(), after_second)
+        } else {
+            (ctx.next_anon(declared, &[]), after)
+        }
+    } else {
+        let idx_of = find_top_level_str(trimmed, " of ").ok_or_else(|| {
+            DslError::new(
+                line,
+                1,
+                "expected `tangent|normal [<id>] of <curve> at <pt_or_x>`",
+            )
+        })?;
+        (trimmed[..idx_of].trim().to_owned(), &trimmed[idx_of + 4..])
+    };
     let idx_at = find_top_level_str(after_of, " at ")
         .ok_or_else(|| DslError::new(line, 1, "expected `at <pt_or_x>` in `tangent`"))?;
     let curve = NodeId(after_of[..idx_at].trim().to_owned());
@@ -1057,10 +1077,10 @@ pub(super) fn parse_tangent_stmt(rest: &str, line: usize) -> Result<SceneNode, D
     };
 
     let style = attrs.to_stroke(ColorRole::Accent);
-    let normal = attrs.normal;
+    let normal = force_normal || attrs.normal;
     let span = attrs.span.clone().unwrap_or_default();
     Ok(make_node(
-        id,
+        &id,
         NodeKind::TangentLine {
             curve,
             at,
@@ -1502,6 +1522,36 @@ pub(super) fn parse_brace_stmt(
     ))
 }
 
+fn parse_label_anchor(anchor_str: &str, line: usize) -> Result<LabelAnchor, DslError> {
+    if let Some(inner) = strip_call(anchor_str, "mid") {
+        let p = split_top_level(inner, ',');
+        if p.len() != 2 {
+            return Err(DslError::new(line, 1, "mid(a, b) requires 2 points"));
+        }
+        Ok(LabelAnchor::Midpoint([
+            NodeId(p[0].trim().to_owned()),
+            NodeId(p[1].trim().to_owned()),
+        ]))
+    } else if let Some(inner) = strip_call(anchor_str, "centroid") {
+        Ok(LabelAnchor::RegionCentroid(NodeId(inner.trim().to_owned())))
+    } else if let Some(inner) = strip_parens(anchor_str) {
+        let p = split_top_level(inner, ',');
+        if p.len() != 2 {
+            return Err(DslError::new(
+                line,
+                1,
+                "world anchor `(x, y)` requires 2 coordinates",
+            ));
+        }
+        Ok(LabelAnchor::World {
+            x: parse_expr_or_num(p[0]),
+            y: parse_expr_or_num(p[1]),
+        })
+    } else {
+        Ok(LabelAnchor::Node(NodeId(anchor_str.trim().to_owned())))
+    }
+}
+
 pub(super) fn parse_label_stmt(
     rest: &str,
     line: usize,
@@ -1531,35 +1581,8 @@ pub(super) fn parse_label_stmt(
             "expected `<anchor> \"<latex>\"` after `at`",
         ));
     }
-    let anchor_str = tokens[0];
+    let anchor = parse_label_anchor(tokens[0], line)?;
     let latex = unquote(&tokens[1..].join(" "));
-    let anchor = if let Some(inner) = strip_call(anchor_str, "mid") {
-        let p = split_top_level(inner, ',');
-        if p.len() != 2 {
-            return Err(DslError::new(line, 1, "mid(a, b) requires 2 points"));
-        }
-        LabelAnchor::Midpoint([
-            NodeId(p[0].trim().to_owned()),
-            NodeId(p[1].trim().to_owned()),
-        ])
-    } else if let Some(inner) = strip_call(anchor_str, "centroid") {
-        LabelAnchor::RegionCentroid(NodeId(inner.trim().to_owned()))
-    } else if let Some(inner) = strip_parens(anchor_str) {
-        let p = split_top_level(inner, ',');
-        if p.len() != 2 {
-            return Err(DslError::new(
-                line,
-                1,
-                "world anchor `(x, y)` requires 2 coordinates",
-            ));
-        }
-        LabelAnchor::World {
-            x: parse_expr_or_num(p[0]),
-            y: parse_expr_or_num(p[1]),
-        }
-    } else {
-        LabelAnchor::Node(NodeId(anchor_str.to_owned()))
-    };
 
     let color = attrs.color.clone();
     let font_size = attrs.font_size;
@@ -1572,6 +1595,199 @@ pub(super) fn parse_label_stmt(
             font_size,
             color,
             placement,
+            callout: None,
+        },
+        attrs,
+    ))
+}
+
+pub(super) fn parse_callout_stmt(
+    rest: &str,
+    line: usize,
+    declared: &HashSet<String>,
+    ctx: &mut DesugarCtx,
+) -> Result<SceneNode, DslError> {
+    let (body, attrs) = split_body_and_attrs(rest, line)?;
+    let trimmed_body = body.trim();
+    let (id, after_at) = if let Some(after) = trimmed_body.strip_prefix("at ") {
+        (ctx.next_anon(declared, &[]), after.trim())
+    } else {
+        let idx_at = find_top_level_str(trimmed_body, " at ").ok_or_else(|| {
+            DslError::new(line, 1, "expected `callout [<id>] at <anchor> \"<latex>\"`")
+        })?;
+        (
+            trimmed_body[..idx_at].trim().to_owned(),
+            trimmed_body[idx_at + 4..].trim(),
+        )
+    };
+    let tokens = split_space_tokens(after_at);
+    if tokens.len() < 2 {
+        return Err(DslError::new(
+            line,
+            1,
+            "expected `<anchor> \"<latex>\"` after `at` in callout",
+        ));
+    }
+    let target_anchor = parse_label_anchor(tokens[0], line)?;
+    let latex = unquote(&tokens[1..].join(" "));
+    let (anchor, target, placement) = if let Some(from_s) = &attrs.from {
+        let from_anchor = parse_label_anchor(from_s, line)?;
+        let pl = attrs.label_pos.clone().unwrap_or(LabelPlacement::Fixed {
+            dx_px: 0.0,
+            dy_px: 0.0,
+        });
+        (from_anchor, Some(target_anchor), pl)
+    } else {
+        let dist = attrs.offset.unwrap_or(28.0);
+        let pl = match &attrs.label_pos {
+            Some(LabelPlacement::Auto { prefer, .. }) => LabelPlacement::Auto {
+                prefer: *prefer,
+                offset_px: dist,
+            },
+            Some(other) => other.clone(),
+            None => LabelPlacement::Auto {
+                prefer: None,
+                offset_px: dist,
+            },
+        };
+        (target_anchor, None, pl)
+    };
+    let leader_stroke = StrokeStyle {
+        color: attrs
+            .drop_color
+            .clone()
+            .or_else(|| attrs.color.clone())
+            .unwrap_or(ColorSpec::Role(ColorRole::Auxiliary)),
+        width: attrs.width.unwrap_or(1.25),
+        dash: attrs.dash.clone().unwrap_or(DashPattern::Solid),
+        opacity: attrs.opacity.unwrap_or(0.9),
+    };
+    let callout = Some(CalloutStyle {
+        target,
+        stroke: leader_stroke,
+        arrow_size_px: attrs.arrow.unwrap_or(6.0),
+    });
+    let color = attrs.color.clone();
+    let font_size = attrs.font_size;
+    Ok(make_node(
+        &id,
+        NodeKind::Label {
+            anchor,
+            latex,
+            font_size,
+            color,
+            placement,
+            callout,
+        },
+        attrs,
+    ))
+}
+
+pub(super) fn parse_riemann_stmt(
+    rest: &str,
+    line: usize,
+    declared: &HashSet<String>,
+    ctx: &mut DesugarCtx,
+) -> Result<SceneNode, DslError> {
+    let (body, attrs) = split_body_and_attrs(rest, line)?;
+    let trimmed = body.trim();
+    let (id, after_of) = if let Some(after) = trimmed.strip_prefix("of ") {
+        if let Some(after_second) = after.trim_start().strip_prefix("of ") {
+            ("of".to_owned(), after_second)
+        } else {
+            (ctx.next_anon(declared, &[]), after)
+        }
+    } else {
+        let idx_of = find_top_level_str(trimmed, " of ").ok_or_else(|| {
+            DslError::new(
+                line,
+                1,
+                "expected `riemann [<id>] of <curve> on <lo>..<hi>`",
+            )
+        })?;
+        (trimmed[..idx_of].trim().to_owned(), &trimmed[idx_of + 4..])
+    };
+    let idx_on = find_top_level_str(after_of, " on ")
+        .ok_or_else(|| DslError::new(line, 1, "expected `on <lo>..<hi>` in `riemann`"))?;
+    let curve = NodeId(after_of[..idx_on].trim().to_owned());
+    let rng = after_of[idx_on + 4..].trim();
+    let (a, b) = split_range_op(rng)
+        .ok_or_else(|| DslError::new(line, 1, format!("invalid range `{rng}` in `riemann`")))?;
+    let n = attrs.n.unwrap_or(8);
+    let mode = attrs.mode.unwrap_or(RiemannMode::Midpoint);
+    let style = attrs.to_fill(ColorRole::ShadedFill, 0.28);
+    let stroke = if attrs.border_width == Some(0.0) {
+        None
+    } else {
+        Some(StrokeStyle {
+            color: attrs
+                .border
+                .clone()
+                .or_else(|| attrs.color.clone())
+                .unwrap_or(ColorSpec::Role(ColorRole::PrimaryCurve)),
+            width: attrs.border_width.unwrap_or(1.1),
+            dash: attrs.border_dash.clone().unwrap_or(DashPattern::Solid),
+            opacity: 0.85,
+        })
+    };
+    Ok(make_node(
+        &id,
+        NodeKind::RiemannSum {
+            curve,
+            x_range: [parse_scalar_ref(a), parse_scalar_ref(b)],
+            n,
+            mode,
+            style,
+            stroke,
+        },
+        attrs,
+    ))
+}
+
+pub(super) fn parse_vector_field_stmt(
+    rest: &str,
+    line: usize,
+    declared: &HashSet<String>,
+    ctx: &mut DesugarCtx,
+) -> Result<SceneNode, DslError> {
+    let (body, attrs) = split_body_and_attrs(rest, line)?;
+    let (id, rhs) = if let Some(idx) = find_top_level_str(&body, ":") {
+        (body[..idx].trim().to_owned(), body[idx + 1..].trim())
+    } else {
+        (ctx.next_anon(declared, &[]), body.trim())
+    };
+    let inner = strip_parens(rhs)
+        .ok_or_else(|| DslError::new(line, 1, "expected `vector_field [<id>:] (<Fx>, <Fy>)`"))?;
+    let parts = split_top_level(inner, ',');
+    if parts.len() != 2 {
+        return Err(DslError::new(
+            line,
+            1,
+            "vector_field requires 2 components `(Fx, Fy)`",
+        ));
+    }
+    let (grid_x, grid_y) = attrs.grid.unwrap_or((11, 11));
+    let normalize = attrs.normalize.unwrap_or(false);
+    let scale = attrs.scale.unwrap_or(0.72);
+    let arrow_size_px = attrs.arrow.unwrap_or(5.5);
+    let mut style = attrs.to_stroke(ColorRole::Auxiliary);
+    if attrs.width.is_none() {
+        style.width = 1.4;
+    }
+    if attrs.opacity.is_none() {
+        style.opacity = 0.85;
+    }
+    Ok(make_node(
+        &id,
+        NodeKind::VectorField {
+            fx_expr: parts[0].trim().to_owned(),
+            fy_expr: parts[1].trim().to_owned(),
+            grid_x,
+            grid_y,
+            normalize,
+            scale,
+            arrow_size_px,
+            style,
         },
         attrs,
     ))

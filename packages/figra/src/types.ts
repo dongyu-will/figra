@@ -86,6 +86,7 @@ export type DisplayItem =
       commands: PathCommand[];
       stroke: StrokePaint;
       clipped: boolean;
+      label_bound?: boolean;
     }
   | {
       kind: 'fill';
@@ -110,6 +111,8 @@ export type DisplayItem =
       dir: [number, number];
       size_px: number;
       color: ColorSpec;
+      opacity?: number;
+      label_bound?: boolean;
     }
   | {
       kind: 'math_label';

@@ -1,6 +1,7 @@
+use super::DesugarCtx;
 use super::attrs::{DropsAttr, split_body_and_attrs};
 use super::make_node;
-use super::stmt_2d::{split_fn_signature, split_on_domain};
+use super::stmt_2d::{split_fn_signature, split_on_domain, split_opt_eq};
 use super::tokens::{
     find_top_level_str, parse_expr_or_num, parse_named_arg, parse_named_range_pair,
     split_top_level, strip_call, strip_parens,
@@ -11,6 +12,7 @@ use figra_scene::{
     PointMarker, PointStyle, RevolveAxis, SceneNode, Solid3dDef, StrokeStyle, Surface3dDef,
     VecEndpoint3d,
 };
+use std::collections::HashSet;
 
 pub(super) fn parse_vec3_expr(s: &str, line: usize) -> Result<[ExprOrNum; 3], DslError> {
     let inner = strip_parens(s)
@@ -751,6 +753,43 @@ pub(super) fn parse_vector3d_stmt(rest: &str, line: usize) -> Result<SceneNode, 
             arrow_end: true,
             arrow_size_px,
             style,
+            hidden_style,
+        },
+        attrs,
+    ))
+}
+
+pub(super) fn parse_right_angle3d_stmt(
+    rest: &str,
+    line: usize,
+    declared: &HashSet<String>,
+    ctx: &mut DesugarCtx,
+) -> Result<SceneNode, DslError> {
+    let (body, attrs) = split_body_and_attrs(rest, line)?;
+    let (id, rhs) = split_opt_eq(&body, ctx, declared);
+    let inner = strip_parens(rhs)
+        .ok_or_else(|| DslError::new(line, 1, "expected `right_angle3d [<id> =] (A, V, B)`"))?;
+    let pts = split_top_level(inner, ',');
+    if pts.len() != 3 {
+        return Err(DslError::new(
+            line,
+            1,
+            "right_angle3d requires 3 point3d IDs `(A, V, B)`",
+        ));
+    }
+    let size = attrs.size.map(ExprOrNum::Num);
+    let style = attrs.to_stroke(ColorRole::Accent);
+    let fill = attrs.optional_fill();
+    let hidden_style = attrs.to_hidden_stroke();
+    Ok(make_node(
+        &id,
+        NodeKind::RightAngle3d {
+            a: NodeId(pts[0].trim().to_owned()),
+            vertex: NodeId(pts[1].trim().to_owned()),
+            b: NodeId(pts[2].trim().to_owned()),
+            size,
+            style,
+            fill,
             hidden_style,
         },
         attrs,

@@ -18,11 +18,11 @@ pub use geom::{Padding, ScreenPoint, ScreenRect, Viewport, WorldPoint};
 pub use id::NodeId;
 pub use label::{Direction8, LabelAnchor, LabelPlacement, NodeLabel};
 pub use node::{
-    AngleMarkKind, AsymptoteKind, BandSpan, BraceEndpoint, BraceSide, CircleDef, CurveBound,
-    ExtremaMode, InequalityConstraint, InequalityOp, InfBound, IntersectionSelector, IntervalBound,
-    LineDef, LineRef, LineSpan, LineSpanKeyword, NodeKind, PiecewiseBranch, Plane3d, Point3dDef,
-    PointDef, PolarBound, RevolveAxis, ScanDirection, SceneNode, Solid3dDef, Surface3dDef,
-    TangentAt, TangentAtTagged, VecEndpoint2d, VecEndpoint3d,
+    AngleMarkKind, AsymptoteKind, BandSpan, BraceEndpoint, BraceSide, CalloutStyle, CircleDef,
+    CurveBound, ExtremaMode, InequalityConstraint, InequalityOp, InfBound, IntersectionSelector,
+    IntervalBound, LineDef, LineRef, LineSpan, LineSpanKeyword, NodeKind, PiecewiseBranch, Plane3d,
+    Point3dDef, PointDef, PolarBound, RevolveAxis, RiemannMode, ScanDirection, SceneNode,
+    Solid3dDef, Surface3dDef, TangentAt, TangentAtTagged, VecEndpoint2d, VecEndpoint3d,
 };
 use serde::{Deserialize, Serialize};
 pub use style::{
@@ -306,7 +306,7 @@ mod tests {
 
         let seg3d = Scene {
             schema_version: 1,
-            viewport: base_vp,
+            viewport: base_vp.clone(),
             theme: ThemeMode::Light,
             axes: None,
             camera3d: None,
@@ -336,6 +336,50 @@ mod tests {
         };
         assert!(matches!(
             seg3d.validate(),
+            Err(SceneError::InvalidNode { .. })
+        ));
+
+        let bad_riemann = Scene {
+            schema_version: 1,
+            viewport: base_vp,
+            theme: ThemeMode::Light,
+            axes: None,
+            camera3d: None,
+            nodes: vec![
+                SceneNode {
+                    id: NodeId::new("P"),
+                    label: None,
+                    visible: true,
+                    interactive: false,
+                    z_index: 0,
+                    kind: NodeKind::Point {
+                        def: PointDef::Free {
+                            x: ExprOrNum::Num(0.0),
+                            y: ExprOrNum::Num(0.0),
+                        },
+                        style: PointStyle::default(),
+                        marker: PointMarker::Solid,
+                    },
+                },
+                SceneNode {
+                    id: NodeId::new("R"),
+                    label: None,
+                    visible: true,
+                    interactive: false,
+                    z_index: 0,
+                    kind: NodeKind::RiemannSum {
+                        curve: NodeId::new("P"),
+                        x_range: [ScalarRef::Num(0.0), ScalarRef::Num(1.0)],
+                        n: 4,
+                        mode: RiemannMode::Midpoint,
+                        style: FillStyle::default(),
+                        stroke: None,
+                    },
+                },
+            ],
+        };
+        assert!(matches!(
+            bad_riemann.validate(),
             Err(SceneError::InvalidNode { .. })
         ));
     }

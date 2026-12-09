@@ -437,28 +437,18 @@ impl SceneSession {
                 })
             }
             NodeKind::AngleMark { .. } => Ok(EvaluatedNode::AngleMark),
-            NodeKind::Label { anchor, .. } => {
-                let wp = match anchor {
-                    LabelAnchor::World { x, y } => WorldPoint::new(
-                        self.eval_expr_or_num(id, x, params)?,
-                        self.eval_expr_or_num(id, y, params)?,
-                    ),
-                    LabelAnchor::Node(target) => self.node_anchor_world(id, target)?,
-                    LabelAnchor::Midpoint([a, b]) => {
-                        midpoint(self.require_point(id, a)?, self.require_point(id, b)?)
-                    }
-                    LabelAnchor::RegionCentroid(area_id) => match self.geo_cache.get(area_id) {
-                        Some(EvaluatedNode::Area { centroid, .. })
-                        | Some(EvaluatedNode::InequalityRegion { centroid, .. }) => *centroid,
-                        _ => {
-                            return Err(CoreError::Eval {
-                                node: id.to_owned(),
-                                reason: format!("expected area/region `{}`", area_id.0),
-                            });
-                        }
-                    },
+            NodeKind::Label {
+                anchor, callout, ..
+            } => {
+                let pos = self.resolve_label_anchor(id, anchor, params)?;
+                let callout_target = match callout.as_ref().and_then(|c| c.target.as_ref()) {
+                    Some(t) => Some(self.resolve_label_anchor(id, t, params)?),
+                    None => None,
                 };
-                Ok(EvaluatedNode::Label(wp))
+                Ok(EvaluatedNode::Label {
+                    pos,
+                    callout_target,
+                })
             }
             NodeKind::Brace { a, b, .. } => {
                 let pa = self.eval_brace_endpoint(id, a, params)?;
@@ -625,6 +615,122 @@ impl SceneSession {
                 grid_y: *grid_y,
                 length_factor: *length_factor,
             }),
+            NodeKind::RiemannSum {
+                curve,
+                x_range,
+                n,
+                mode,
+                ..
+            } => {
+                let (expr, var) = match self.geo_cache.get(curve) {
+                    Some(EvaluatedNode::Function { expr, var, .. }) => (expr, var),
+                    _ => {
+                        return Err(CoreError::Eval {
+                            node: id.to_owned(),
+                            reason: format!("riemann curve `{}` must be function_plot", curve.0),
+                        });
+                    }
+                };
+                let x0 = self.eval_scalar_ref(id, &x_range[0], params)?;
+                let x1 = self.eval_scalar_ref(id, &x_range[1], params)?;
+                let (lo, hi) = if x0 <= x1 { (x0, x1) } else { (x1, x0) };
+                if !lo.is_finite() || !hi.is_finite() || (hi - lo).abs() < 1e-12 {
+                    return Err(CoreError::Eval {
+                        node: id.to_owned(),
+                        reason: "riemann x_range must be finite and non-empty".to_owned(),
+                    });
+                }
+                let bound = expr.bind_1(params, var);
+                let steps = (*n).clamp(1, 128);
+                let dx = (hi - lo) / steps as f64;
+                let mut quads = Vec::with_capacity(steps);
+                let mut sum_x = 0.0;
+                let mut sum_y = 0.0;
+                let mut weight = 0.0;
+                for i in 0..steps {
+                    let xa = lo + i as f64 * dx;
+                    let xb = if i + 1 == steps {
+                        hi
+                    } else {
+                        lo + (i + 1) as f64 * dx
+                    };
+                    let (ya, yb) = match mode {
+                        RiemannMode::Left => {
+                            let y = bound.eval(xa);
+                            (y, y)
+                        }
+                        RiemannMode::Right => {
+                            let y = bound.eval(xb);
+                            (y, y)
+                        }
+                        RiemannMode::Midpoint => {
+                            let y = bound.eval(0.5 * (xa + xb));
+                            (y, y)
+                        }
+                        RiemannMode::Trapezoid => (bound.eval(xa), bound.eval(xb)),
+                    };
+                    if !ya.is_finite() || !yb.is_finite() {
+                        continue;
+                    }
+                    let mut accum_trapezoid = |x0: f64, x1: f64, y0: f64, y1: f64| {
+                        let h = x1 - x0;
+                        let a = y0.abs();
+                        let b = y1.abs();
+                        let denom = a + b;
+                        if h <= 1e-15 || denom <= 1e-15 {
+                            return;
+                        }
+                        let area = 0.5 * denom * h;
+                        let cx = x0 + h * (a + 2.0 * b) / (3.0 * denom);
+                        let cy = (y0 * y0 + y0 * y1 + y1 * y1) / (3.0 * (y0 + y1));
+                        sum_x += cx * area;
+                        sum_y += cy * area;
+                        weight += area;
+                    };
+                    if ya * yb < 0.0 {
+                        let t = ya.abs() / (ya.abs() + yb.abs());
+                        let xz = xa + (xb - xa) * t;
+                        accum_trapezoid(xa, xz, ya, 0.0);
+                        accum_trapezoid(xz, xb, 0.0, yb);
+                    } else {
+                        accum_trapezoid(xa, xb, ya, yb);
+                    }
+                    quads.push([
+                        WorldPoint::new(xa, 0.0),
+                        WorldPoint::new(xb, 0.0),
+                        WorldPoint::new(xb, yb),
+                        WorldPoint::new(xa, ya),
+                    ]);
+                }
+                if quads.is_empty() {
+                    return Err(CoreError::Eval {
+                        node: id.to_owned(),
+                        reason: "riemann produced no finite rectangles".to_owned(),
+                    });
+                }
+                let centroid = if weight > 1e-12 {
+                    WorldPoint::new(sum_x / weight, sum_y / weight)
+                } else {
+                    WorldPoint::new(0.5 * (lo + hi), 0.0)
+                };
+                Ok(EvaluatedNode::RiemannSum { quads, centroid })
+            }
+            NodeKind::VectorField {
+                fx_expr,
+                fy_expr,
+                grid_x,
+                grid_y,
+                normalize,
+                scale,
+                ..
+            } => Ok(EvaluatedNode::VectorField {
+                fx_expr: self.compiled.expr_cache.get(fx_expr).unwrap().clone(),
+                fy_expr: self.compiled.expr_cache.get(fy_expr).unwrap().clone(),
+                grid_x: *grid_x,
+                grid_y: *grid_y,
+                normalize: *normalize,
+                scale: *scale,
+            }),
             NodeKind::Point3d { .. }
             | NodeKind::Segment3d { .. }
             | NodeKind::Polygon3d { .. }
@@ -632,7 +738,8 @@ impl SceneSession {
             | NodeKind::Surface3d { .. }
             | NodeKind::Revolve3d { .. }
             | NodeKind::Curve3d { .. }
-            | NodeKind::Projection3d { .. } => self.evaluate_3d_node(node, id, params),
+            | NodeKind::Projection3d { .. }
+            | NodeKind::RightAngle3d { .. } => self.evaluate_3d_node(node, id, params),
             NodeKind::ScanArrow {
                 region,
                 direction,
@@ -786,6 +893,34 @@ impl SceneSession {
         }
     }
 
+    fn resolve_label_anchor(
+        &self,
+        id: &str,
+        anchor: &LabelAnchor,
+        params: &HashMap<String, f64>,
+    ) -> Result<WorldPoint, CoreError> {
+        match anchor {
+            LabelAnchor::World { x, y } => Ok(WorldPoint::new(
+                self.eval_expr_or_num(id, x, params)?,
+                self.eval_expr_or_num(id, y, params)?,
+            )),
+            LabelAnchor::Node(target) => self.node_anchor_world(id, target),
+            LabelAnchor::Midpoint([a, b]) => Ok(midpoint(
+                self.require_point(id, a)?,
+                self.require_point(id, b)?,
+            )),
+            LabelAnchor::RegionCentroid(area_id) => match self.geo_cache.get(area_id) {
+                Some(EvaluatedNode::Area { centroid, .. })
+                | Some(EvaluatedNode::InequalityRegion { centroid, .. })
+                | Some(EvaluatedNode::RiemannSum { centroid, .. }) => Ok(*centroid),
+                _ => Err(CoreError::Eval {
+                    node: id.to_owned(),
+                    reason: format!("expected area/region/riemann `{}`", area_id.0),
+                }),
+            },
+        }
+    }
+
     pub(super) fn node_anchor_world(
         &self,
         caller: &str,
@@ -795,8 +930,10 @@ impl SceneSession {
             Some(EvaluatedNode::Point(p)) => Ok(*p),
             Some(EvaluatedNode::Segment(a, b)) => Ok(midpoint(*a, *b)),
             Some(EvaluatedNode::Area { centroid, .. })
-            | Some(EvaluatedNode::InequalityRegion { centroid, .. }) => Ok(*centroid),
+            | Some(EvaluatedNode::InequalityRegion { centroid, .. })
+            | Some(EvaluatedNode::RiemannSum { centroid, .. }) => Ok(*centroid),
             Some(EvaluatedNode::Circle(c)) => Ok(c.center),
+            Some(EvaluatedNode::Ellipse { center, .. }) => Ok(*center),
             _ => Err(CoreError::Eval {
                 node: caller.to_owned(),
                 reason: format!("cannot resolve anchor for `{}`", target.0),
@@ -1060,6 +1197,16 @@ impl SceneSession {
                 let line = line_from(na).unwrap();
                 self.intersect_function_and_line(expr, var, *domain, line, params, tf)
             }
+            (
+                Some(EvaluatedNode::Circle(c)),
+                Some(EvaluatedNode::Function { expr, var, domain }),
+            )
+            | (
+                Some(EvaluatedNode::Function { expr, var, domain }),
+                Some(EvaluatedNode::Circle(c)),
+            ) => Ok(Self::intersect_function_and_circle(
+                expr, var, *domain, *c, params,
+            )),
             _ => Err(CoreError::Eval {
                 node: caller.to_owned(),
                 reason: format!("unsupported intersection between `{}` and `{}`", a.0, b.0),
@@ -1106,6 +1253,87 @@ impl SceneSession {
             .into_iter()
             .map(|x| WorldPoint::new(x, bound.eval(x)))
             .collect())
+    }
+
+    fn intersect_function_and_circle(
+        expr: &CompiledExpr,
+        var: &str,
+        domain: Option<[f64; 2]>,
+        circle: CircleGeom,
+        params: &HashMap<String, f64>,
+    ) -> Vec<WorldPoint> {
+        let r = circle.radius;
+        if !r.is_finite() || r <= 0.0 {
+            return Vec::new();
+        }
+        let mut x_lo = circle.center.x - r;
+        let mut x_hi = circle.center.x + r;
+        if let Some([d0, d1]) = domain {
+            x_lo = x_lo.max(d0);
+            x_hi = x_hi.min(d1);
+        }
+        if x_lo > x_hi {
+            return Vec::new();
+        }
+        let bound = expr.bind_1(params, var);
+        let u_lo = ((x_lo - circle.center.x) / r).clamp(-1.0, 1.0);
+        let u_hi = ((x_hi - circle.center.x) / r).clamp(-1.0, 1.0);
+        let diff_u = |u: f64| {
+            let x = circle.center.x + u * r;
+            let y = bound.eval(x);
+            if !y.is_finite() {
+                return f64::NAN;
+            }
+            let dy = (y - circle.center.y) / r;
+            u.hypot(dy) - 1.0
+        };
+        let mut u_roots = if (u_hi - u_lo).abs() <= 1e-12 {
+            vec![0.5 * (u_lo + u_hi)]
+        } else {
+            const SAMPLES: usize = 256;
+            let mut roots = find_roots(&diff_u, u_lo, u_hi, SAMPLES);
+            let du = (u_hi - u_lo) / SAMPLES as f64;
+            let abs_diff_u = |u: f64| {
+                let v = diff_u(u);
+                if v.is_finite() {
+                    v.abs()
+                } else {
+                    f64::INFINITY
+                }
+            };
+            for (seg_lo, seg_hi) in [(u_lo, (u_lo + du).min(u_hi)), ((u_hi - du).max(u_lo), u_hi)] {
+                if seg_hi > seg_lo {
+                    let cand = figra_expr::minimize_1d(&abs_diff_u, seg_lo, seg_hi, 1e-12);
+                    let err = diff_u(cand);
+                    if err.is_finite()
+                        && err.abs() < 1e-5
+                        && !roots.iter().any(|&existing| (existing - cand).abs() < 1e-5)
+                    {
+                        roots.push(cand);
+                    }
+                }
+            }
+            roots
+        };
+        u_roots.sort_by(|a, b| a.total_cmp(b));
+        let mut out = Vec::new();
+        let mut last_u: Option<f64> = None;
+        for u in u_roots {
+            let err = diff_u(u);
+            if !err.is_finite() || err.abs() >= 1e-5 {
+                continue;
+            }
+            if last_u.is_some_and(|prev| (u - prev).abs() < 1e-5) {
+                continue;
+            }
+            let x = circle.center.x + u * r;
+            let y = bound.eval(x);
+            if y.is_finite() {
+                last_u = Some(u);
+                out.push(WorldPoint::new(x, y));
+            }
+        }
+        out
     }
 
     pub(super) fn select_intersection(

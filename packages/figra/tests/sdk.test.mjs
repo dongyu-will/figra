@@ -202,6 +202,39 @@ test('SVG export renders primitives, patterns, clipPath, and math labels in both
 
   const svgNoLabels = displayListToSvg(dlWithAxis, { labelMode: 'text', labels: 'none' });
   assert.doesNotMatch(svgNoLabels, /<text /);
+
+  const dlWithCallout = {
+    ...dlWithAxis,
+    items: [
+      ...dlWithAxis.items,
+      {
+        kind: 'path',
+        source: 'note',
+        clipped: false,
+        label_bound: true,
+        commands: [
+          { op: 'move_to', x: 90, y: 110 },
+          { op: 'line_to', x: 140, y: 130 },
+        ],
+        stroke: { color: 'accent', width: 1.2, dash: 'solid', opacity: 0.45 },
+      },
+      {
+        kind: 'arrow_head',
+        source: 'note',
+        tip: { x: 140, y: 130 },
+        dir: [0.928, 0.371],
+        size_px: 6,
+        color: 'accent',
+        opacity: 0.35,
+        label_bound: true,
+      },
+    ],
+  };
+  const svgCalloutAll = displayListToSvg(dlWithCallout, { labelMode: 'text', labels: 'all' });
+  assert.match(svgCalloutAll, /fill-opacity="0\.35"/);
+  const svgCalloutNone = displayListToSvg(dlWithCallout, { labelMode: 'text', labels: 'none' });
+  assert.doesNotMatch(svgCalloutNone, /fill-opacity="0\.35"/);
+  assert.doesNotMatch(svgCalloutNone, /M 90 110 L 140 130/);
 });
 
 test('Markdown helpers and plugins escape attrs, detect streaming fences (incl. blockquotes), and replace remark HAST nodes', () => {

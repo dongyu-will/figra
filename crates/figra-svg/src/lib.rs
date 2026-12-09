@@ -416,8 +416,15 @@ pub fn render_display_list_svg(dl: &DisplayList, options: &SvgOptions) -> String
                 }
             }
             DisplayItem::Path {
-                commands, stroke, ..
+                source,
+                commands,
+                stroke,
+                label_bound,
+                ..
             } => {
+                if *label_bound && !options.labels.allows_node_label(source.is_some()) {
+                    continue;
+                }
                 let d = commands_to_svg_path(commands);
                 if d.is_empty() {
                     continue;
@@ -472,12 +479,17 @@ pub fn render_display_list_svg(dl: &DisplayList, options: &SvgOptions) -> String
                 );
             }
             DisplayItem::ArrowHead {
+                source,
                 tip,
                 dir,
                 size_px,
                 color,
-                ..
+                opacity,
+                label_bound,
             } => {
+                if *label_bound && !options.labels.allows_node_label(source.is_some()) {
+                    continue;
+                }
                 let [ux, uy] = *dir;
                 let px = -uy;
                 let py = ux;
@@ -498,9 +510,14 @@ pub fn render_display_list_svg(dl: &DisplayList, options: &SvgOptions) -> String
                     fmt_num(bx - px * half_w),
                     fmt_num(by - py * half_w)
                 );
+                let op_attr = if (*opacity - 1.0).abs() > 1e-6 {
+                    format!(" fill-opacity=\"{}\"", fmt_num(*opacity))
+                } else {
+                    String::new()
+                };
                 let _ = write!(
                     body,
-                    "<polygon points=\"{pts}\" fill=\"{}\" />",
+                    "<polygon points=\"{pts}\" fill=\"{}\"{op_attr} />",
                     escape_xml(resolve_color(color, dl.theme, overrides))
                 );
             }
@@ -648,6 +665,7 @@ mod tests {
                         dash: DashPattern::Dashed,
                         opacity: 1.0,
                     },
+                    label_bound: false,
                 },
                 DisplayItem::PointMarker {
                     source: Some("P".into()),
@@ -663,6 +681,8 @@ mod tests {
                     dir: [1.0, 0.0],
                     size_px: 8.0,
                     color: ColorSpec::Role(ColorRole::Accent),
+                    opacity: 1.0,
+                    label_bound: false,
                 },
                 DisplayItem::MathLabel {
                     source: Some("L".into()),
@@ -806,5 +826,41 @@ mod tests {
             },
         );
         assert!(!svg_none.contains("<text "));
+
+        // label_bound path/arrow_head follow label visibility, and translucent ArrowHead emits fill-opacity
+        dl.items.push(DisplayItem::Path {
+            source: Some("note".into()),
+            commands: vec![
+                PathCommand::MoveTo { x: 100.0, y: 100.0 },
+                PathCommand::LineTo { x: 140.0, y: 120.0 },
+            ],
+            stroke: figra_core::StrokePaint {
+                color: ColorSpec::Role(ColorRole::Accent),
+                width: 1.2,
+                dash: DashPattern::Solid,
+                opacity: 0.5,
+            },
+            clipped: false,
+            label_bound: true,
+        });
+        dl.items.push(DisplayItem::ArrowHead {
+            source: Some("note".into()),
+            tip: ScreenPoint::new(140.0, 120.0),
+            dir: [0.8944, 0.4472],
+            size_px: 6.0,
+            color: ColorSpec::Role(ColorRole::Accent),
+            opacity: 0.35,
+            label_bound: true,
+        });
+        let svg_with_callout = render_display_list_svg(&dl, &SvgOptions::default());
+        assert!(svg_with_callout.contains("fill-opacity=\"0.35\""));
+        let svg_hidden_callout = render_display_list_svg(
+            &dl,
+            &SvgOptions {
+                labels: LabelVisibility::Axes,
+                ..Default::default()
+            },
+        );
+        assert!(!svg_hidden_callout.contains("fill-opacity=\"0.35\""));
     }
 }

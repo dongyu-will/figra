@@ -454,4 +454,95 @@ mod tests {
             compile_dsl("point A = (0,0)\npoint B = (1,0)\npoint C = (0,1)\nsolid s = prism(base=[A, B, C], extrude=(0,0,1))").is_err()
         );
     }
+
+    #[test]
+    fn phase3_normal_riemann_vector_field_callout_and_right_angle3d_dsl() {
+        let dsl2 = r#"
+            size 540 360
+            range x -0.5..3.4 y -0.5..4.5 aspect=lock
+            axes grid=true x="x" y="y" origin="O" ticks=auto
+            f(x) = 0.35*x^2 + 0.6 on 0..3.2, color=primary_curve
+            point P = on(f, 1.5), color=accent, label="P", pos=nw
+            riemann of f on 0..3, n=6, mode=trapezoid, fill=shaded_fill, fill_opacity=0.22
+            tangent of f at P, span=local(0.7, 0.7), color=accent
+            normal of f at P, span=local(0.6, 0.6), color=secondary_curve
+            callout at P "f'(1.5)", pos=ne, offset=26, color=accent
+        "#;
+        let scene2 = compile_dsl(dsl2).expect("Phase 3 calculus DSL compiles");
+        assert!(scene2.nodes.iter().any(|n| matches!(
+            n.kind,
+            figra_scene::NodeKind::TangentLine { normal: true, .. }
+        )));
+        assert!(scene2.nodes.iter().any(|n| matches!(
+            n.kind,
+            figra_scene::NodeKind::RiemannSum {
+                n: 6,
+                mode: figra_scene::RiemannMode::Trapezoid,
+                ..
+            }
+        )));
+        assert!(scene2.nodes.iter().any(|n| matches!(
+            n.kind,
+            figra_scene::NodeKind::Label {
+                callout: Some(_),
+                ..
+            }
+        )));
+
+        let dsl_vf = r#"
+            range x -3..3 y -3..3 aspect=lock
+            axes grid=false
+            vector_field (-y, x), grid=9x9, normalize=true, scale=0.7, arrow=5.5, color=auxiliary
+        "#;
+        let scene_vf = compile_dsl(dsl_vf).expect("vector_field DSL compiles");
+        assert!(matches!(
+            scene_vf.nodes[0].kind,
+            figra_scene::NodeKind::VectorField {
+                grid_x: 9,
+                grid_y: 9,
+                normalize: true,
+                ..
+            }
+        ));
+
+        let dsl3 = r#"
+            axes off
+            camera auto yaw=-55 pitch=24
+            point3d A = (0, 0, 0)
+            point3d B = (2, 0, 0)
+            point3d C = (0, 2, 0)
+            point3d S = (0, 0, 2)
+            solid tet = polyhedron(verts=[A, B, C, S], faces=[[0,1,2],[0,1,3],[1,2,3],[2,0,3]])
+            right_angle3d (S, A, B), color=accent, fill=accent, fill_opacity=0.2, hidden_dash=dashed
+        "#;
+        let scene3 = compile_dsl(dsl3).expect("right_angle3d DSL compiles");
+        assert!(
+            scene3
+                .nodes
+                .iter()
+                .any(|n| matches!(n.kind, figra_scene::NodeKind::RightAngle3d { .. }))
+        );
+
+        // Non-point3d node inside right_angle3d fails at validate/compile time
+        assert!(
+            compile_dsl(
+                "point A = (0,0)\npoint B = (1,0)\npoint C = (0,1)\nright_angle3d (A, B, C)"
+            )
+            .is_err()
+        );
+
+        // `tangent of of f at 0` keeps explicit ID `"of"` referencing curve `f`
+        let tan_of =
+            compile_dsl("f(x) = x^2\ntangent of of f at 0").expect("tangent ID `of` works");
+        assert!(tan_of.nodes.iter().any(|n| {
+            n.id.0 == "of"
+                && matches!(
+                    &n.kind,
+                    figra_scene::NodeKind::TangentLine { curve, .. } if curve.0 == "f"
+                )
+        }));
+
+        // `riemann R of P on 0..1` rejects non-function target at compile/validate time
+        assert!(compile_dsl("point P = (0, 0)\nriemann R of P on 0..1").is_err());
+    }
 }

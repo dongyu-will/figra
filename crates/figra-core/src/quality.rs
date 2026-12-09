@@ -116,6 +116,7 @@ pub(crate) fn audit_render(
         match &node.kind {
             NodeKind::AreaBetween { .. }
             | NodeKind::PolarArea { .. }
+            | NodeKind::RiemannSum { .. }
             | NodeKind::InequalityRegion { .. }
             | NodeKind::Surface3d { .. }
             | NodeKind::Revolve3d { .. }
@@ -155,6 +156,8 @@ pub(crate) fn audit_render(
                 | NodeKind::PiecewisePlot { .. }
                 | NodeKind::AreaBetween { .. }
                 | NodeKind::PolarArea { .. }
+                | NodeKind::RiemannSum { .. }
+                | NodeKind::VectorField { .. }
                 | NodeKind::Ellipse { .. }
                 | NodeKind::InequalityRegion { .. }
                 | NodeKind::Surface3d { .. }

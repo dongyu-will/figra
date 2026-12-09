@@ -79,6 +79,7 @@ impl SceneSession {
                         opacity: 0.72,
                     },
                     clipped: true,
+                    label_bound: false,
                 });
             }
 
@@ -108,6 +109,7 @@ impl SceneSession {
                         opacity: 0.52,
                     },
                     clipped: true,
+                    label_bound: false,
                 });
             }
         } else if axes.grid && !is_number_line {
@@ -148,6 +150,7 @@ impl SceneSession {
                     commands: cmds,
                     stroke: grid_stroke,
                     clipped: true,
+                    label_bound: false,
                 });
             }
         }
@@ -264,6 +267,7 @@ impl SceneSession {
             commands: axis_cmds,
             stroke: axis_stroke,
             clipped: false,
+            label_bound: false,
         });
 
         if axes.arrows {
@@ -273,6 +277,8 @@ impl SceneSession {
                 dir: [1.0, 0.0],
                 size_px: 7.5,
                 color: ColorSpec::Role(ColorRole::Axis),
+                opacity: 1.0,
+                label_bound: false,
             });
             if !is_number_line {
                 items.push(DisplayItem::ArrowHead {
@@ -281,6 +287,8 @@ impl SceneSession {
                     dir: [0.0, -1.0],
                     size_px: 7.5,
                     color: ColorSpec::Role(ColorRole::Axis),
+                    opacity: 1.0,
+                    label_bound: false,
                 });
             }
         }

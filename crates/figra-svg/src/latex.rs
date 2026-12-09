@@ -139,8 +139,16 @@ fn normalize_latex_commands(latex: &str) -> String {
     s = replace_braced_cmd(&s, "\\overline", 1, |a| format!("{}\u{0304}", a[0]));
     s = replace_braced_cmd(&s, "\\bar", 1, |a| format!("{}\u{0304}", a[0]));
     s = replace_braced_cmd(&s, "\\hat", 1, |a| format!("{}\u{0302}", a[0]));
-    s = replace_braced_cmd(&s, "\\mathrm", 1, |a| a[0].to_owned());
-    s = replace_braced_cmd(&s, "\\text", 1, |a| a[0].to_owned());
+    for wrapper in [
+        "\\mathrm",
+        "\\text",
+        "\\mathbf",
+        "\\boldsymbol",
+        "\\mathit",
+        "\\operatorname",
+    ] {
+        s = replace_braced_cmd(&s, wrapper, 1, |a| a[0].to_owned());
+    }
 
     const TOKEN_MAP: &[(&str, &str)] = &[
         ("\\varepsilon", "ε"),

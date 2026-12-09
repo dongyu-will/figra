@@ -59,6 +59,9 @@ region R: x >= 0, y >= 0, x + y <= 4, fill=shaded_fill, pattern=hatch(45,7), bor
 scan_arrow s in D, dir=horizontal, at=0.6, color=accent
 slice dx between g and f on 0.45..0.6, fill=accent, fill_opacity=0.38
 polar_slice dth of r on 0.5..0.75, fill=accent, fill_opacity=0.38
+riemann R of f on 0..2, n=6, mode=mid, fill=shaded_fill, fill_opacity=0.25   # mode=left|right|mid|trapezoid；of 前 ID 可省略
+normal N of f at P, span=local(0.7, 0.7), color=secondary_curve            # 曲线法线（tangent 的 normal=true 简写）
+vector_field vf: (-y, x), grid=11x11, normalize=false, scale=0.72          # 2D 向量场（支持 normalize=true 等长方向场）
 ```
 
 ### 3.3 2D 几何、概率与向量
@@ -74,10 +77,11 @@ segment A -- B, ticks=2, parallel=1                        # ID 可省略；支�
 circle C = incircle(A, B, C)                               # 支持 center_radius / through / diameter / circumcircle / incircle；ID 可省略
 arc a1 = (O, 2, 0..pi/2), arrow=true, fill=accent, label="\\theta"
 ellipse E = ((0, 0), 3, 1.5), rot=pi/6, fill=shaded_fill   # 支持旋转椭圆，支持 on(E, t) 与 inline 坐标 (x,y)
-asymptote x = 1                                            # 装饰节点（asymptote/segment/circle/arc/ellipse/polygon/angle/right_angle/brace/label）均可省略 ID
+asymptote x = 1                                            # 装饰节点（asymptote/segment/circle/arc/ellipse/polygon/angle/right_angle/brace/label/callout）均可省略 ID
 angle (A, B, C), marks=2, radius=24                        # 1..3 道等角弧线
 right_angle (P, H, O), size=11
 brace (O, H), side=right, offset=12, label="x"
+callout at P "极值点", pos=ne, offset=28                   # 带引线与箭头的教学注释；支持 from=(x,y) 显式指定文本框位置
 
 pmf dist = [(0, 0.25), (1, 0.5), (2, 0.25)], color=primary_curve, label="P(X=k)"
 cdf F = [(0, 0.25), (1, 0.75), (2, 1.0)] on -1..3, color=secondary_curve, label="F(x)"
@@ -98,6 +102,7 @@ solid tet = polyhedron(verts=[A, B, C, S], faces=[[0,1,2],[0,1,3],[1,2,3],[2,0,3
 point3d A = (1, 0, 1), label="A"
 segment3d s3 = O -- A, dash=dashed
 polygon3d sec = (A, B, C), fill=accent, fill_opacity=0.25
+right_angle3d (S, M, A), color=accent, hidden_dash=dashed                            # 空间直角记号，自动参与背面遮挡裁剪
 vector3d n = (0, 0, 0) -> (1, 1, 2), color=accent, label="\\vec{n}"
 ```
 

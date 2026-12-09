@@ -235,15 +235,20 @@ impl SceneNode {
                 visit_eon(ry, f)?;
                 visit_eon(rotation, f)?;
             }
-            NodeKind::Label { anchor, .. } => match anchor {
-                LabelAnchor::World { x, y } => {
+            NodeKind::Label {
+                anchor, callout, ..
+            } => {
+                if let LabelAnchor::World { x, y } = anchor {
                     visit_eon(x, f)?;
                     visit_eon(y, f)?;
                 }
-                LabelAnchor::Node(_)
-                | LabelAnchor::Midpoint(_)
-                | LabelAnchor::RegionCentroid(_) => {}
-            },
+                if let Some(cs) = callout
+                    && let Some(LabelAnchor::World { x, y }) = &cs.target
+                {
+                    visit_eon(x, f)?;
+                    visit_eon(y, f)?;
+                }
+            }
             NodeKind::Brace { a, b, .. } => {
                 for ep in [a, b] {
                     if let BraceEndpoint::World { x, y } = ep {
@@ -272,6 +277,23 @@ impl SceneNode {
                 }
             }
             NodeKind::SlopeField { dy_dx_expr, .. } => f(dy_dx_expr.as_str())?,
+            NodeKind::RiemannSum {
+                x_range: [x0, x1], ..
+            } => {
+                visit_scalar(x0, f)?;
+                visit_scalar(x1, f)?;
+            }
+            NodeKind::VectorField {
+                fx_expr, fy_expr, ..
+            } => {
+                f(fx_expr.as_str())?;
+                f(fy_expr.as_str())?;
+            }
+            NodeKind::RightAngle3d { size, .. } => {
+                if let Some(sz) = size {
+                    visit_eon(sz, f)?;
+                }
+            }
             NodeKind::Point3d { def, .. } => match def {
                 Point3dDef::Free { x, y, z } => {
                     visit_eon(x, f)?;

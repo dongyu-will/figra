@@ -174,6 +174,21 @@ impl SceneSession {
                     clipped: true,
                 });
             }
+            (NodeKind::RiemannSum { style, .. }, EvaluatedNode::RiemannSum { quads, .. }) => {
+                let mut cmds = Vec::new();
+                for q in quads {
+                    let spts: Vec<ScreenPoint> = q.iter().map(|p| tf.world_to_screen(*p)).collect();
+                    cmds.extend(polyline_to_closed_path(&spts));
+                }
+                if !cmds.is_empty() {
+                    items.push(DisplayItem::Fill {
+                        source: Some(node.id.clone()),
+                        commands: cmds,
+                        fill: FillPaint::from(style),
+                        clipped: true,
+                    });
+                }
+            }
             _ => {}
         }
     }
@@ -334,6 +349,7 @@ impl SceneSession {
                         ],
                         stroke: StrokePaint::from(style),
                         clipped: true,
+                        label_bound: false,
                     });
                 }
             }
@@ -425,6 +441,7 @@ impl SceneSession {
                         ],
                         stroke: StrokePaint::from(style),
                         clipped,
+                        label_bound: false,
                     });
                     if let NodeKind::Segment {
                         arrow_start,
@@ -447,6 +464,8 @@ impl SceneSession {
                                     dir,
                                     size_px: *arrow_size_px,
                                     color: style.color.clone(),
+                                    opacity: style.opacity,
+                                    label_bound: false,
                                 });
                             }
                             if *arrow_start {
@@ -456,6 +475,8 @@ impl SceneSession {
                                     dir: [-dir[0], -dir[1]],
                                     size_px: *arrow_size_px,
                                     color: style.color.clone(),
+                                    opacity: style.opacity,
+                                    label_bound: false,
                                 });
                             }
                             if (*ticks > 0 || *parallel_marks > 0) && len > 12.0 {
@@ -521,6 +542,7 @@ impl SceneSession {
                                             ],
                                             stroke: mark_stroke.clone(),
                                             clipped,
+                                            label_bound: false,
                                         });
                                     }
                                 }
@@ -548,6 +570,7 @@ impl SceneSession {
                                             ],
                                             stroke: mark_stroke.clone(),
                                             clipped,
+                                            label_bound: false,
                                         });
                                     }
                                 }
@@ -619,6 +642,7 @@ impl SceneSession {
                         commands: polyline_to_closed_path(&pts),
                         stroke: StrokePaint::from(style),
                         clipped: false,
+                        label_bound: false,
                     });
                 }
                 if let Some(lbl) = &node.label
@@ -646,6 +670,7 @@ impl SceneSession {
                     commands: polyline_to_closed_path(&pts),
                     stroke: StrokePaint::from(style),
                     clipped: false,
+                    label_bound: false,
                 });
                 if let Some(lbl) = &node.label {
                     let p_w = WorldPoint::new(
@@ -716,6 +741,8 @@ impl SceneSession {
                             dir,
                             size_px: *arrow_size_px,
                             color: style.color.clone(),
+                            opacity: style.opacity,
+                            label_bound: false,
                         });
                     }
                     if *arrow_end && de_len > 1e-4 {
@@ -733,6 +760,8 @@ impl SceneSession {
                             dir,
                             size_px: *arrow_size_px,
                             color: style.color.clone(),
+                            opacity: style.opacity,
+                            label_bound: false,
                         });
                     }
                 }
@@ -741,6 +770,7 @@ impl SceneSession {
                     commands: polyline_to_open_path(&draw_pts),
                     stroke: StrokePaint::from(style),
                     clipped: false,
+                    label_bound: false,
                 });
                 if let Some(lbl) = &node.label {
                     let frac = if let Some(p_expr) = &lbl.param {
@@ -800,6 +830,7 @@ impl SceneSession {
                     commands: polyline_to_closed_path(&pts),
                     stroke: StrokePaint::from(style),
                     clipped: false,
+                    label_bound: false,
                 });
                 if let Some(lbl) = &node.label {
                     let pt_at = |t: f64| {
@@ -879,6 +910,7 @@ impl SceneSession {
                                 commands: polyline_to_open_path(&pts),
                                 stroke: StrokePaint::from(style),
                                 clipped: false,
+                                label_bound: false,
                             });
                         }
                     }
@@ -904,6 +936,7 @@ impl SceneSession {
                                     commands: polyline_to_open_path(&pts),
                                     stroke: StrokePaint::from(style),
                                     clipped: false,
+                                    label_bound: false,
                                 });
                                 if k == 0
                                     && let Some(lbl) = &node.label
@@ -1008,6 +1041,7 @@ impl SceneSession {
                         commands,
                         stroke: StrokePaint::from(style),
                         clipped: false,
+                        label_bound: false,
                     });
                     if let Some(lbl) = &node.label {
                         let prefer = direction_from_vec(nx, ny);
@@ -1075,6 +1109,7 @@ impl SceneSession {
                                 commands: polyline_to_open_path(&pts_s),
                                 stroke: StrokePaint::from(style),
                                 clipped: true,
+                                label_bound: false,
                             });
                             if longest_screen
                                 .as_ref()
@@ -1219,6 +1254,8 @@ impl SceneSession {
                         dir: [-1.0, 0.0],
                         size_px: 6.5,
                         color: style.color.clone(),
+                        opacity: style.opacity,
+                        label_bound: false,
                     });
                 }
                 cmds.push(PathCommand::LineTo {
@@ -1237,6 +1274,8 @@ impl SceneSession {
                         dir: [1.0, 0.0],
                         size_px: 6.5,
                         color: style.color.clone(),
+                        opacity: style.opacity,
+                        label_bound: false,
                     });
                 }
 
@@ -1246,6 +1285,7 @@ impl SceneSession {
                     commands: cmds,
                     stroke: StrokePaint::from(style),
                     clipped: true,
+                    label_bound: false,
                 });
 
                 if lo.is_some() {
@@ -1283,6 +1323,7 @@ impl SceneSession {
                                 commands: polyline_to_closed_path(&pts),
                                 stroke: StrokePaint::from(b_style),
                                 clipped: true,
+                                label_bound: false,
                             });
                         }
                     }
@@ -1352,7 +1393,138 @@ impl SceneSession {
                         commands: cmds,
                         stroke: StrokePaint::from(style),
                         clipped: true,
+                        label_bound: false,
                     });
+                }
+            }
+            (
+                NodeKind::RiemannSum { stroke, .. },
+                EvaluatedNode::RiemannSum { quads, centroid },
+            ) => {
+                if let Some(style) = stroke {
+                    let mut cmds = Vec::new();
+                    for q in quads {
+                        let spts: Vec<ScreenPoint> =
+                            q.iter().map(|p| tf.world_to_screen(*p)).collect();
+                        obstacles.add_polyline(&spts);
+                        cmds.extend(polyline_to_closed_path(&spts));
+                    }
+                    if !cmds.is_empty() {
+                        items.push(DisplayItem::Path {
+                            source: Some(node.id.clone()),
+                            commands: cmds,
+                            stroke: StrokePaint::from(style),
+                            clipped: true,
+                            label_bound: false,
+                        });
+                    }
+                }
+                if let Some(lbl) = &node.label {
+                    self.queue_node_label(
+                        &node.id,
+                        lbl,
+                        tf.world_to_screen(centroid),
+                        LabelPriority::CurveOrRegion,
+                        true,
+                        measurer,
+                        pending_labels,
+                    )?;
+                }
+            }
+            (
+                NodeKind::VectorField {
+                    arrow_size_px,
+                    style,
+                    ..
+                },
+                EvaluatedNode::VectorField {
+                    fx_expr,
+                    fy_expr,
+                    grid_x,
+                    grid_y,
+                    normalize,
+                    scale,
+                },
+            ) => {
+                let [x0, x1] = tf.world_x_range;
+                let [y0, y1] = tf.world_y_range;
+                let cell_w = (x1 - x0) / grid_x as f64;
+                let cell_h = (y1 - y0) / grid_y as f64;
+                let cell_px = (cell_w * tf.scale_x).min(cell_h * tf.scale_y);
+                let max_px = cell_px * scale;
+                let bfx = fx_expr.bind_2(params, "x", "y");
+                let bfy = fy_expr.bind_2(params, "x", "y");
+                let mut samples = Vec::with_capacity(grid_x * grid_y);
+                let mut mags = Vec::with_capacity(grid_x * grid_y);
+                for j in 0..grid_y {
+                    let y = y0 + (j as f64 + 0.5) * cell_h;
+                    for i in 0..grid_x {
+                        let x = x0 + (i as f64 + 0.5) * cell_w;
+                        let vx = bfx.eval(x, y);
+                        let vy = bfy.eval(x, y);
+                        if !vx.is_finite() || !vy.is_finite() {
+                            continue;
+                        }
+                        let sx = vx * tf.scale_x;
+                        let sy = -vy * tf.scale_y;
+                        let mag = sx.hypot(sy);
+                        if mag > 1e-9 {
+                            samples.push((tf.world_to_screen(WorldPoint::new(x, y)), sx, sy, mag));
+                            mags.push(mag);
+                        }
+                    }
+                }
+                if !samples.is_empty() {
+                    let ref_mag = if normalize {
+                        1.0
+                    } else {
+                        mags.sort_by(|a, b| a.total_cmp(b));
+                        let idx = ((mags.len() - 1) * 9) / 10;
+                        mags[idx].max(1e-9)
+                    };
+                    let paint = StrokePaint::from(style);
+                    for (c, sx, sy, mag) in samples {
+                        let ux = sx / mag;
+                        let uy = sy / mag;
+                        let len_px = if normalize {
+                            max_px
+                        } else {
+                            let frac = (mag / ref_mag).clamp(0.0, 1.0);
+                            max_px * (0.22 + 0.78 * frac)
+                        };
+                        if len_px < 0.75 {
+                            continue;
+                        }
+                        let head_px = (*arrow_size_px).min((len_px * 0.65).max(2.0));
+                        let start =
+                            ScreenPoint::new(c.x - 0.5 * len_px * ux, c.y - 0.5 * len_px * uy);
+                        let tip =
+                            ScreenPoint::new(c.x + 0.5 * len_px * ux, c.y + 0.5 * len_px * uy);
+                        let trim_px = (head_px * 0.62).min((len_px - 0.5).max(0.0));
+                        let (_, end) = trim_segment_screen(start, tip, 0.0, trim_px);
+                        items.push(DisplayItem::Path {
+                            source: Some(node.id.clone()),
+                            commands: vec![
+                                PathCommand::MoveTo {
+                                    x: start.x,
+                                    y: start.y,
+                                },
+                                PathCommand::LineTo { x: end.x, y: end.y },
+                            ],
+                            stroke: paint.clone(),
+                            clipped: true,
+                            label_bound: false,
+                        });
+                        items.push(DisplayItem::ArrowHead {
+                            source: Some(node.id.clone()),
+                            tip,
+                            dir: [ux, uy],
+                            size_px: head_px,
+                            color: style.color.clone(),
+                            opacity: style.opacity,
+                            label_bound: false,
+                        });
+                    }
                 }
             }
             (
@@ -1380,6 +1552,7 @@ impl SceneSession {
                         ],
                         stroke: StrokePaint::from(style),
                         clipped: true,
+                        label_bound: false,
                     });
                     let dx = sb.x - sa.x;
                     let dy = sb.y - sa.y;
@@ -1391,6 +1564,8 @@ impl SceneSession {
                             dir: [dx / len, dy / len],
                             size_px: *arrow_size_px,
                             color: style.color.clone(),
+                            opacity: style.opacity,
+                            label_bound: false,
                         });
                     }
                     if *show_endpoints {
@@ -1442,6 +1617,7 @@ impl SceneSession {
                         commands: polyline_to_closed_path(&pts),
                         stroke: StrokePaint::from(s),
                         clipped: true,
+                        label_bound: false,
                     });
                 }
                 if let Some(lbl) = &node.label {
@@ -1494,6 +1670,7 @@ impl SceneSession {
                         commands: cmds,
                         stroke: StrokePaint::from(style),
                         clipped: true,
+                        label_bound: false,
                     });
                 }
                 if let Some(lbl) = &node.label
@@ -1591,6 +1768,7 @@ impl SceneSession {
                             opacity: 0.55,
                         },
                         clipped: true,
+                        label_bound: false,
                     });
                 }
                 if !cmds.is_empty() {
@@ -1599,6 +1777,7 @@ impl SceneSession {
                         commands: cmds,
                         stroke: StrokePaint::from(style),
                         clipped: true,
+                        label_bound: false,
                     });
                 }
                 if let Some(lbl) = &node.label {
@@ -1659,6 +1838,7 @@ impl SceneSession {
                 commands: polyline_to_open_path(&pts_s),
                 stroke: StrokePaint::from(style),
                 clipped,
+                label_bound: false,
             });
             if longest_screen
                 .as_ref()
@@ -1753,19 +1933,26 @@ impl SceneSession {
                     font_size,
                     color,
                     placement,
+                    callout,
                 },
-                EvaluatedNode::Label(wp),
+                EvaluatedNode::Label { pos, .. },
             ) => {
                 let fs = font_size.unwrap_or(14.0);
                 let metrics = measurer.measure(latex, fs).map_err(|e| CoreError::Eval {
                     node: node.id.0.clone(),
                     reason: e.to_string(),
                 })?;
-                let sp = tf.world_to_screen(wp);
-                let centered = matches!(
-                    anchor_spec,
-                    LabelAnchor::RegionCentroid(_) | LabelAnchor::World { .. }
-                );
+                let sp = tf.world_to_screen(pos);
+                let centered = callout.is_none()
+                    && matches!(
+                        anchor_spec,
+                        LabelAnchor::RegionCentroid(_) | LabelAnchor::World { .. }
+                    );
+                let priority = if callout.is_some() {
+                    LabelPriority::Point
+                } else {
+                    LabelPriority::CurveOrRegion
+                };
                 pending_labels.push(PendingLabel {
                     source: Some(node.id.clone()),
                     anchor: sp,
@@ -1777,7 +1964,7 @@ impl SceneSession {
                         .unwrap_or(ColorSpec::Role(ColorRole::LabelText)),
                     placement: placement.clone(),
                     centered_preferred: centered,
-                    priority: LabelPriority::CurveOrRegion,
+                    priority,
                     metrics,
                 });
             }

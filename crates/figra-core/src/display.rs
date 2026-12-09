@@ -72,6 +72,18 @@ pub enum PathCommand {
     Close,
 }
 
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
+fn default_arrow_opacity() -> f64 {
+    1.0
+}
+
+fn is_opaque(op: &f64) -> bool {
+    (*op - 1.0).abs() <= 1e-9
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum DisplayItem {
@@ -80,6 +92,8 @@ pub enum DisplayItem {
         commands: Vec<PathCommand>,
         stroke: StrokePaint,
         clipped: bool,
+        #[serde(default, skip_serializing_if = "is_false")]
+        label_bound: bool,
     },
     Fill {
         source: Option<NodeId>,
@@ -101,6 +115,10 @@ pub enum DisplayItem {
         dir: [f64; 2],
         size_px: f64,
         color: ColorSpec,
+        #[serde(default = "default_arrow_opacity", skip_serializing_if = "is_opaque")]
+        opacity: f64,
+        #[serde(default, skip_serializing_if = "is_false")]
+        label_bound: bool,
     },
     MathLabel {
         source: Option<NodeId>,

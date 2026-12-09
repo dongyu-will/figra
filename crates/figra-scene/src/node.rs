@@ -1,6 +1,6 @@
 use crate::{
-    ColorSpec, ExprOrNum, FillStyle, LabelAnchor, LabelPlacement, NodeId, NodeLabel, PointCoordRef,
-    PointMarker, PointStyle, ScalarRef, StrokeStyle,
+    ColorRole, ColorSpec, DashPattern, ExprOrNum, FillStyle, LabelAnchor, LabelPlacement, NodeId,
+    NodeLabel, PointCoordRef, PointMarker, PointStyle, ScalarRef, StrokeStyle,
 };
 use serde::{Deserialize, Serialize};
 
@@ -196,6 +196,8 @@ pub enum NodeKind {
         color: Option<ColorSpec>,
         #[serde(default)]
         placement: LabelPlacement,
+        #[serde(default)]
+        callout: Option<CalloutStyle>,
     },
     Brace {
         a: BraceEndpoint,
@@ -250,6 +252,46 @@ pub enum NodeKind {
         length_factor: f64,
         #[serde(default)]
         style: StrokeStyle,
+    },
+    RiemannSum {
+        curve: NodeId,
+        x_range: [ScalarRef; 2],
+        n: usize,
+        #[serde(default)]
+        mode: RiemannMode,
+        #[serde(default)]
+        style: FillStyle,
+        #[serde(default)]
+        stroke: Option<StrokeStyle>,
+    },
+    VectorField {
+        fx_expr: String,
+        fy_expr: String,
+        #[serde(default = "default_vf_grid")]
+        grid_x: usize,
+        #[serde(default = "default_vf_grid")]
+        grid_y: usize,
+        #[serde(default)]
+        normalize: bool,
+        #[serde(default = "default_vf_scale")]
+        scale: f64,
+        #[serde(default = "default_vf_arrow")]
+        arrow_size_px: f64,
+        #[serde(default)]
+        style: StrokeStyle,
+    },
+    RightAngle3d {
+        a: NodeId,
+        vertex: NodeId,
+        b: NodeId,
+        #[serde(default)]
+        size: Option<ExprOrNum>,
+        #[serde(default)]
+        style: StrokeStyle,
+        #[serde(default)]
+        fill: Option<FillStyle>,
+        #[serde(default)]
+        hidden_style: Option<StrokeStyle>,
     },
     Point3d {
         def: Point3dDef,
@@ -675,6 +717,61 @@ fn default_stem_radius() -> f64 {
     4.0
 }
 
+fn default_vf_grid() -> usize {
+    11
+}
+
+fn default_vf_scale() -> f64 {
+    0.72
+}
+
+fn default_vf_arrow() -> f64 {
+    5.5
+}
+
+fn default_callout_arrow() -> f64 {
+    6.0
+}
+
+fn default_callout_stroke() -> StrokeStyle {
+    StrokeStyle {
+        color: ColorSpec::Role(ColorRole::Auxiliary),
+        width: 1.25,
+        dash: DashPattern::Solid,
+        opacity: 0.9,
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RiemannMode {
+    Left,
+    Right,
+    #[default]
+    Midpoint,
+    Trapezoid,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CalloutStyle {
+    #[serde(default)]
+    pub target: Option<LabelAnchor>,
+    #[serde(default = "default_callout_stroke")]
+    pub stroke: StrokeStyle,
+    #[serde(default = "default_callout_arrow")]
+    pub arrow_size_px: f64,
+}
+
+impl Default for CalloutStyle {
+    fn default() -> Self {
+        Self {
+            target: None,
+            stroke: default_callout_stroke(),
+            arrow_size_px: default_callout_arrow(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum BraceEndpoint {
@@ -1003,14 +1100,33 @@ impl SceneNode {
                 refs.push(vertex);
                 refs.push(b);
             }
-            NodeKind::Label { anchor, .. } => match anchor {
-                LabelAnchor::World { .. } => {}
-                LabelAnchor::Node(id) | LabelAnchor::RegionCentroid(id) => refs.push(id),
-                LabelAnchor::Midpoint([a, b]) => {
-                    refs.push(a);
-                    refs.push(b);
+            NodeKind::Label {
+                anchor, callout, ..
+            } => {
+                push_label_anchor_refs(&mut refs, anchor);
+                if let Some(cs) = callout
+                    && let Some(target) = &cs.target
+                {
+                    push_label_anchor_refs(&mut refs, target);
                 }
-            },
+            }
+            NodeKind::RiemannSum { curve, x_range, .. } => {
+                refs.push(curve);
+                for bound in x_range {
+                    if let ScalarRef::PointCoord(
+                        PointCoordRef::PointX(id) | PointCoordRef::PointY(id),
+                    ) = bound
+                    {
+                        refs.push(id);
+                    }
+                }
+            }
+            NodeKind::VectorField { .. } => {}
+            NodeKind::RightAngle3d { a, vertex, b, .. } => {
+                refs.push(a);
+                refs.push(vertex);
+                refs.push(b);
+            }
             NodeKind::Brace { a, b, .. } => {
                 if let BraceEndpoint::Node(id) = a {
                     refs.push(id);
@@ -1091,6 +1207,17 @@ fn push_line_ref<'a>(refs: &mut Vec<&'a NodeId>, line: &'a LineRef) {
         LineRef::XAxis | LineRef::YAxis => {}
         LineRef::Node(id) => refs.push(id),
         LineRef::Through([a, b]) => {
+            refs.push(a);
+            refs.push(b);
+        }
+    }
+}
+
+fn push_label_anchor_refs<'a>(refs: &mut Vec<&'a NodeId>, anchor: &'a LabelAnchor) {
+    match anchor {
+        LabelAnchor::World { .. } => {}
+        LabelAnchor::Node(id) | LabelAnchor::RegionCentroid(id) => refs.push(id),
+        LabelAnchor::Midpoint([a, b]) => {
             refs.push(a);
             refs.push(b);
         }

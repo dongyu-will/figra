@@ -456,6 +456,56 @@ impl SceneSession {
                     drops,
                 })
             }
+            NodeKind::RightAngle3d {
+                a, vertex, b, size, ..
+            } => {
+                let pa = self.require_point3d(id, a)?;
+                let pv = self.require_point3d(id, vertex)?;
+                let pb = self.require_point3d(id, b)?;
+                let va = pa.sub(pv);
+                let vb = pb.sub(pv);
+                let la = va.len();
+                let lb = vb.len();
+                if la < 1e-6 || lb < 1e-6 {
+                    return Err(CoreError::Eval {
+                        node: id.to_owned(),
+                        reason: "degenerate right_angle3d arms".to_owned(),
+                    });
+                }
+                let ua = va.scale(1.0 / la);
+                let ub = vb.scale(1.0 / lb);
+                let dot = ua.dot(ub);
+                if dot.abs() > 0.05 {
+                    return Err(CoreError::Eval {
+                        node: id.to_owned(),
+                        reason: format!(
+                            "right_angle3d arms are not perpendicular (angle ≈ {:.1}°)",
+                            dot.clamp(-1.0, 1.0).acos().to_degrees()
+                        ),
+                    });
+                }
+                let len = if let Some(sz) = size {
+                    let v = self.eval_expr_or_num(id, sz, params)?;
+                    if !v.is_finite() || v <= 0.0 {
+                        return Err(CoreError::Eval {
+                            node: id.to_owned(),
+                            reason: "right_angle3d size must be positive and finite".to_owned(),
+                        });
+                    }
+                    v
+                } else {
+                    (la.min(lb) * 0.18).clamp(0.16, 0.45)
+                };
+                let p1 = pv.add(ua.scale(len));
+                let corner = pv.add(ua.add(ub).scale(len));
+                let p2 = pv.add(ub.scale(len));
+                Ok(EvaluatedNode::RightAngle3d {
+                    vertex: pv,
+                    p1,
+                    corner,
+                    p2,
+                })
+            }
             _ => unreachable!("non-3D node routed to evaluate_3d_node"),
         }
     }

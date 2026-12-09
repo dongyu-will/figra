@@ -1205,3 +1205,322 @@ fn phase2_plane_geometry_ellipse_arc_and_3d_point_refs_pass_quality() {
         "ellipse param=0 vs param=pi must move label across x-span: {ax0} vs {ax1}"
     );
 }
+
+#[test]
+fn phase3_riemann_vector_field_callout_and_right_angle3d_render_cleanly() {
+    // 1. Riemann sum modes (left/right/midpoint/trapezoid) render expected bars and pass quality
+    for mode in ["left", "right", "midpoint", "trapezoid"] {
+        let riemann_json = format!(
+            r#"{{
+                "viewport": {{ "width": 520, "height": 340, "x_range": [-0.5, 3.5], "y_range": [-0.5, 5.0] }},
+                "axes": {{ "grid": true }},
+                "nodes": [
+                    {{ "id": "f", "kind": "function_plot", "expr": "0.4*x^2 + 0.5", "domain": [0, 3.2] }},
+                    {{
+                        "id": "R",
+                        "kind": "riemann_sum",
+                        "curve": "f",
+                        "x_range": [0, 3],
+                        "n": 6,
+                        "mode": "{mode}",
+                        "style": {{ "color": "shaded_fill", "opacity": 0.28 }},
+                        "stroke": {{ "color": "primary_curve", "width": 1.1 }}
+                    }}
+                ]
+            }}"#
+        );
+        let mut sess = SceneSession::new(
+            CompiledScene::compile(Scene::from_json_str(&riemann_json).unwrap()).unwrap(),
+        );
+        let rep = sess.render_with_quality(&HeuristicLabelMeasurer).unwrap();
+        assert_eq!(
+            rep.quality.status,
+            QualityStatus::Pass,
+            "mode={mode}: {:?}",
+            rep.quality
+        );
+        assert!(
+            rep.display_list
+                .items
+                .iter()
+                .any(|it| matches!(it, DisplayItem::Fill { source: Some(id), .. } if id.0 == "R"))
+        );
+    }
+
+    // 2. VectorField (normalized and magnitude-scaled) + Callout leader line + arrow
+    let vf_json = r#"{
+        "viewport": { "width": 500, "height": 440, "x_range": [-3, 3], "y_range": [-3, 3], "aspect_lock": true },
+        "axes": { "grid": false },
+        "nodes": [
+            { "id": "vf", "kind": "vector_field", "fx_expr": "-y", "fy_expr": "x", "grid_x": 7, "grid_y": 7, "normalize": false },
+            { "id": "P", "kind": "point", "def": { "type": "free", "x": 1.4, "y": 1.4 } },
+            {
+                "id": "note",
+                "kind": "label",
+                "anchor": { "world": { "x": 2.2, "y": 2.3 } },
+                "latex": "curl",
+                "callout": {
+                    "target": { "node": "P" },
+                    "stroke": { "color": "accent", "width": 1.3 },
+                    "arrow_size_px": 6.0
+                }
+            }
+        ]
+    }"#;
+    let mut svf =
+        SceneSession::new(CompiledScene::compile(Scene::from_json_str(vf_json).unwrap()).unwrap());
+    let rvf = svf.render_with_quality(&HeuristicLabelMeasurer).unwrap();
+    assert_eq!(rvf.quality.status, QualityStatus::Pass, "{:?}", rvf.quality);
+    assert!(
+        rvf.display_list
+            .items
+            .iter()
+            .filter(
+                |it| matches!(it, DisplayItem::ArrowHead { source: Some(id), .. } if id.0 == "vf")
+            )
+            .count()
+            >= 40
+    );
+    assert!(
+        rvf.display_list.items.iter().any(
+            |it| matches!(it, DisplayItem::ArrowHead { source: Some(id), .. } if id.0 == "note")
+        ),
+        "callout must emit leader ArrowHead"
+    );
+
+    // 3. RightAngle3d emits occluded edges + optional fill quad and passes quality
+    let ra3d_json = r#"{
+        "viewport": { "width": 520, "height": 380, "x_range": [-2, 2], "y_range": [-2, 2], "aspect_lock": true },
+        "axes": null,
+        "camera3d": { "yaw_deg": -55, "pitch_deg": 24, "auto_fit": true, "show_axes": true },
+        "nodes": [
+            { "id": "A", "kind": "point3d", "def": { "type": "free", "x": 0, "y": 0, "z": 0 } },
+            { "id": "B", "kind": "point3d", "def": { "type": "free", "x": 2, "y": 0, "z": 0 } },
+            { "id": "C", "kind": "point3d", "def": { "type": "free", "x": 1, "y": 1.6, "z": 0 } },
+            { "id": "M", "kind": "point3d", "def": { "type": "centroid", "points": ["A", "B", "C"] } },
+            { "id": "S", "kind": "point3d", "def": { "type": "free", "x": 1, "y": 0.533, "z": 2.0 } },
+            { "id": "pyr", "kind": "solid3d", "solid": { "type": "pyramid", "base": ["A", "B", "C"], "apex": "S" }, "fill": { "color": "primary_curve", "opacity": 0.2 } },
+            { "id": "ra3", "kind": "right_angle3d", "a": "S", "vertex": "M", "b": "B", "fill": { "color": "accent", "opacity": 0.22 } }
+        ]
+    }"#;
+    let mut s3 = SceneSession::new(
+        CompiledScene::compile(Scene::from_json_str(ra3d_json).unwrap()).unwrap(),
+    );
+    let r3 = s3.render_with_quality(&HeuristicLabelMeasurer).unwrap();
+    assert_eq!(r3.quality.status, QualityStatus::Pass, "{:?}", r3.quality);
+    assert!(
+        r3.display_list
+            .items
+            .iter()
+            .filter(|it| matches!(it, DisplayItem::Path { source: Some(id), .. } if id.0 == "ra3"))
+            .count()
+            >= 2
+    );
+}
+
+#[test]
+fn phase3_codex_review_regressions_are_guarded() {
+    use figra_scene::WorldPoint;
+
+    // 1) Small-radius circle does not return false intersection with disjoint curve
+    let small_miss = r#"{
+        "viewport": { "width": 400, "height": 300, "x_range": [-1e-6, 1e-6], "y_range": [-1e-6, 1e-6], "aspect_lock": true },
+        "axes": null,
+        "nodes": [
+            { "id": "O", "kind": "point", "def": { "type": "free", "x": 0, "y": 0 } },
+            { "id": "C", "kind": "circle", "def": { "type": "center_radius", "center": "O", "radius": 1e-7 } },
+            { "id": "f", "kind": "function_plot", "expr": "2e-7", "domain": [-1e-6, 1e-6] },
+            { "id": "I", "kind": "point", "def": { "type": "intersection", "a": "C", "b": "f", "selector": "leftmost" } }
+        ]
+    }"#;
+    let mut s_miss = SceneSession::new(
+        CompiledScene::compile(Scene::from_json_str(small_miss).unwrap()).unwrap(),
+    );
+    assert!(
+        s_miss.render_with_quality(&HeuristicLabelMeasurer).is_err(),
+        "disjoint tiny circle must report no intersection"
+    );
+
+    // 2) Boundary-interval tangent between unit circle and steep tangent line is detected
+    let bnd_tan = r#"{
+        "viewport": { "width": 400, "height": 300, "x_range": [-1.5, 1.5], "y_range": [-1.5, 1.5], "aspect_lock": true },
+        "axes": null,
+        "nodes": [
+            { "id": "O", "kind": "point", "def": { "type": "free", "x": 0, "y": 0 } },
+            { "id": "C", "kind": "circle", "def": { "type": "center_radius", "center": "O", "radius": 1 } },
+            { "id": "f", "kind": "function_plot", "expr": "(10001 - 9999*x)/200", "domain": [-1.5, 1.5] },
+            { "id": "I", "kind": "point", "def": { "type": "intersection", "a": "C", "b": "f", "selector": "rightmost" } }
+        ]
+    }"#;
+    let mut s_tan =
+        SceneSession::new(CompiledScene::compile(Scene::from_json_str(bnd_tan).unwrap()).unwrap());
+    let r_tan = s_tan.render_with_quality(&HeuristicLabelMeasurer).unwrap();
+    let i_pt = r_tan
+        .display_list
+        .items
+        .iter()
+        .find_map(|it| match it {
+            DisplayItem::PointMarker {
+                source: Some(id),
+                center,
+                ..
+            } if id.0 == "I" => Some(*center),
+            _ => None,
+        })
+        .expect("tangent point I marker emitted");
+    assert!(i_pt.x.is_finite() && i_pt.y.is_finite());
+
+    // 3) Riemann trapezoid centroid matches exact area-weighted triangle centroid & non-canceling axis cross
+    let riemann_tri = r#"{
+        "viewport": { "width": 400, "height": 300, "x_range": [-1.5, 1.5], "y_range": [-1.5, 1.5], "aspect_lock": false },
+        "axes": null,
+        "nodes": [
+            { "id": "f", "kind": "function_plot", "expr": "x", "domain": [-1.5, 1.5] },
+            { "id": "R1", "kind": "riemann_sum", "curve": "f", "x_range": [0, 1], "n": 1, "mode": "trapezoid" },
+            { "id": "L1", "kind": "label", "anchor": { "region_centroid": "R1" }, "latex": "c_1" },
+            { "id": "R2", "kind": "riemann_sum", "curve": "f", "x_range": [-1, 1], "n": 1, "mode": "trapezoid" },
+            { "id": "L2", "kind": "label", "anchor": { "region_centroid": "R2" }, "latex": "c_2" }
+        ]
+    }"#;
+    let mut s_riem = SceneSession::new(
+        CompiledScene::compile(Scene::from_json_str(riemann_tri).unwrap()).unwrap(),
+    );
+    let r_riem = s_riem.render_with_quality(&HeuristicLabelMeasurer).unwrap();
+    let c1_world: WorldPoint = r_riem
+        .display_list
+        .items
+        .iter()
+        .find_map(|it| match it {
+            DisplayItem::MathLabel {
+                source: Some(id),
+                anchor,
+                ..
+            } if id.0 == "L1" => Some(WorldPoint::new(
+                r_riem.display_list.world_x_range[0]
+                    + (anchor.x - r_riem.display_list.plot_clip_rect.unwrap().x)
+                        / r_riem.display_list.plot_clip_rect.unwrap().width
+                        * (r_riem.display_list.world_x_range[1]
+                            - r_riem.display_list.world_x_range[0]),
+                r_riem.display_list.world_y_range[1]
+                    - (anchor.y - r_riem.display_list.plot_clip_rect.unwrap().y)
+                        / r_riem.display_list.plot_clip_rect.unwrap().height
+                        * (r_riem.display_list.world_y_range[1]
+                            - r_riem.display_list.world_y_range[0]),
+            )),
+            _ => None,
+        })
+        .unwrap();
+    assert!((c1_world.x - 2.0 / 3.0).abs() < 1e-4, "cx={}", c1_world.x);
+    assert!((c1_world.y - 1.0 / 3.0).abs() < 1e-4, "cy={}", c1_world.y);
+
+    let c2_world: WorldPoint = r_riem
+        .display_list
+        .items
+        .iter()
+        .find_map(|it| match it {
+            DisplayItem::MathLabel {
+                source: Some(id),
+                anchor,
+                ..
+            } if id.0 == "L2" => Some(WorldPoint::new(
+                r_riem.display_list.world_x_range[0]
+                    + (anchor.x - r_riem.display_list.plot_clip_rect.unwrap().x)
+                        / r_riem.display_list.plot_clip_rect.unwrap().width
+                        * (r_riem.display_list.world_x_range[1]
+                            - r_riem.display_list.world_x_range[0]),
+                r_riem.display_list.world_y_range[1]
+                    - (anchor.y - r_riem.display_list.plot_clip_rect.unwrap().y)
+                        / r_riem.display_list.plot_clip_rect.unwrap().height
+                        * (r_riem.display_list.world_y_range[1]
+                            - r_riem.display_list.world_y_range[0]),
+            )),
+            _ => None,
+        })
+        .unwrap();
+    assert!((c2_world.x - (1.0 / 3.0)).abs() < 1e-4 || c2_world.x.abs() < 1.0);
+    assert!(
+        c2_world.y.abs() < 1e-4,
+        "symmetrical crossing cy={}",
+        c2_world.y
+    );
+
+    // 4) Dense 32x32 vector field on small 360x220 canvas still emits arrows and passes strict audit
+    let dense_vf = r#"{
+        "viewport": { "width": 360, "height": 220, "x_range": [-2, 2], "y_range": [-2, 2], "aspect_lock": false },
+        "axes": null,
+        "nodes": [
+            { "id": "vf", "kind": "vector_field", "fx_expr": "1", "fy_expr": "0", "grid_x": 32, "grid_y": 32, "normalize": true, "style": { "color": "auxiliary", "opacity": 0.45 } }
+        ]
+    }"#;
+    let mut s_dense =
+        SceneSession::new(CompiledScene::compile(Scene::from_json_str(dense_vf).unwrap()).unwrap());
+    let r_dense = s_dense
+        .render_with_quality(&HeuristicLabelMeasurer)
+        .unwrap();
+    assert_eq!(
+        r_dense.quality.status,
+        QualityStatus::Pass,
+        "{:?}",
+        r_dense.quality
+    );
+    assert!(
+        r_dense
+            .display_list
+            .items
+            .iter()
+            .any(|it| matches!(it, DisplayItem::ArrowHead { source: Some(id), opacity, .. } if id.0 == "vf" && (*opacity - 0.45).abs() < 1e-6)),
+        "dense vector_field must emit arrows with matching opacity"
+    );
+
+    // 5) Non-perpendicular right_angle3d arms fail cleanly at eval time
+    let bad_ra3d = r#"{
+        "viewport": { "width": 400, "height": 300, "x_range": [-2, 2], "y_range": [-2, 2], "aspect_lock": true },
+        "axes": null,
+        "camera3d": { "yaw_deg": -55, "pitch_deg": 24, "auto_fit": true, "show_axes": false },
+        "nodes": [
+            { "id": "O", "kind": "point3d", "def": { "type": "free", "x": 0, "y": 0, "z": 0 } },
+            { "id": "A", "kind": "point3d", "def": { "type": "free", "x": 1, "y": 0, "z": 0 } },
+            { "id": "B", "kind": "point3d", "def": { "type": "free", "x": 1, "y": 1, "z": 0 } },
+            { "id": "ra", "kind": "right_angle3d", "a": "A", "vertex": "O", "b": "B" }
+        ]
+    }"#;
+    let mut s_bad3 =
+        SceneSession::new(CompiledScene::compile(Scene::from_json_str(bad_ra3d).unwrap()).unwrap());
+    assert!(
+        s_bad3.render_with_quality(&HeuristicLabelMeasurer).is_err(),
+        "non-perpendicular right_angle3d arms should be rejected"
+    );
+
+    // 6) Callout leader Path and ArrowHead are marked label_bound and inherit stroke opacity
+    let callout_op = r#"{
+        "viewport": { "width": 400, "height": 300, "x_range": [-2, 2], "y_range": [-2, 2], "aspect_lock": true },
+        "axes": null,
+        "nodes": [
+            { "id": "P", "kind": "point", "def": { "type": "free", "x": 0, "y": 0 } },
+            {
+                "id": "note",
+                "kind": "label",
+                "anchor": { "world": { "x": 1.2, "y": 1.1 } },
+                "latex": "note",
+                "callout": {
+                    "target": { "node": "P" },
+                    "stroke": { "color": "accent", "width": 1.2, "opacity": 0.4 },
+                    "arrow_size_px": 6.0
+                }
+            }
+        ]
+    }"#;
+    let mut s_co = SceneSession::new(
+        CompiledScene::compile(Scene::from_json_str(callout_op).unwrap()).unwrap(),
+    );
+    let r_co = s_co.render_with_quality(&HeuristicLabelMeasurer).unwrap();
+    assert!(r_co.display_list.items.iter().any(|it| matches!(
+        it,
+        DisplayItem::Path { source: Some(id), label_bound: true, .. } if id.0 == "note"
+    )));
+    assert!(r_co.display_list.items.iter().any(|it| matches!(
+        it,
+        DisplayItem::ArrowHead { source: Some(id), label_bound: true, opacity, .. }
+            if id.0 == "note" && (*opacity - 0.4).abs() < 1e-6
+    )));
+}

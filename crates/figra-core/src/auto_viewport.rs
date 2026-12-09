@@ -53,8 +53,17 @@ impl SceneSession {
             };
             match ev {
                 EvaluatedNode::Param(_) | EvaluatedNode::AngleMark => {}
-                EvaluatedNode::Point(p) | EvaluatedNode::Label(p) => {
+                EvaluatedNode::Point(p) => {
                     push_xy(&mut hard_xs, &mut hard_ys, p.x, p.y);
+                }
+                EvaluatedNode::Label {
+                    pos,
+                    callout_target,
+                } => {
+                    push_xy(&mut hard_xs, &mut hard_ys, pos.x, pos.y);
+                    if let Some(t) = callout_target {
+                        push_xy(&mut hard_xs, &mut hard_ys, t.x, t.y);
+                    }
                 }
                 EvaluatedNode::Segment(a, b) | EvaluatedNode::Brace { a, b } => {
                     push_xy(&mut hard_xs, &mut hard_ys, a.x, a.y);
@@ -262,13 +271,22 @@ impl SceneSession {
                     }
                 }
                 EvaluatedNode::SlopeField { .. }
+                | EvaluatedNode::VectorField { .. }
                 | EvaluatedNode::Point3d(_)
                 | EvaluatedNode::Segment3d { .. }
                 | EvaluatedNode::Polygon3d { .. }
                 | EvaluatedNode::Solid3d(_)
                 | EvaluatedNode::Surface3d(_)
                 | EvaluatedNode::Curve3d { .. }
-                | EvaluatedNode::Projection3d { .. } => {}
+                | EvaluatedNode::Projection3d { .. }
+                | EvaluatedNode::RightAngle3d { .. } => {}
+                EvaluatedNode::RiemannSum { quads, .. } => {
+                    for q in quads {
+                        for p in q {
+                            push_xy(&mut hard_xs, &mut hard_ys, p.x, p.y);
+                        }
+                    }
+                }
                 EvaluatedNode::ScanArrow { segments } => {
                     for (a, b) in segments {
                         push_xy(&mut hard_xs, &mut hard_ys, a.x, a.y);
@@ -391,6 +409,14 @@ impl SceneSession {
                     if let Some(p) = point {
                         pts.push(*p);
                     }
+                }
+                Some(EvaluatedNode::RightAngle3d {
+                    vertex,
+                    p1,
+                    corner,
+                    p2,
+                }) => {
+                    pts.extend_from_slice(&[*vertex, *p1, *corner, *p2]);
                 }
                 _ => {}
             }

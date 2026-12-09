@@ -8,17 +8,18 @@ use attrs::{ParsedAttrs, split_body_and_attrs};
 use directives::{dsl_default_axes, parse_axes, parse_camera3d, parse_range, parse_size};
 use stmt_2d::{
     parse_angle_stmt, parse_arc_stmt, parse_area_stmt, parse_asymptote_stmt, parse_band_stmt,
-    parse_brace_stmt, parse_cdf_stmt, parse_circle_stmt, parse_ellipse_stmt,
+    parse_brace_stmt, parse_callout_stmt, parse_cdf_stmt, parse_circle_stmt, parse_ellipse_stmt,
     parse_function_shorthand, parse_implicit_stmt, parse_interval_stmt, parse_label_stmt,
     parse_line_stmt, parse_param_stmt, parse_parametric_stmt, parse_piecewise_stmt, parse_pmf_stmt,
     parse_point_stmt, parse_polar_area_stmt, parse_polar_slice_stmt, parse_polar_stmt,
-    parse_polygon_stmt, parse_region_stmt, parse_scan_arrow_stmt, parse_segment_stmt,
-    parse_slice_stmt, parse_slope_field_stmt, parse_tangent_stmt, parse_vector2d_stmt,
+    parse_polygon_stmt, parse_region_stmt, parse_riemann_stmt, parse_scan_arrow_stmt,
+    parse_segment_stmt, parse_slice_stmt, parse_slope_field_stmt, parse_tangent_stmt,
+    parse_vector_field_stmt, parse_vector2d_stmt,
 };
 use stmt_3d::{
     parse_curve3d_stmt, parse_point3d_stmt, parse_polygon3d_stmt, parse_projection3d_stmt,
-    parse_revolve3d_stmt, parse_segment3d_stmt, parse_solid3d_stmt, parse_surface3d_stmt,
-    parse_vector3d_stmt,
+    parse_revolve3d_stmt, parse_right_angle3d_stmt, parse_segment3d_stmt, parse_solid3d_stmt,
+    parse_surface3d_stmt, parse_vector3d_stmt,
 };
 use tokens::{
     parse_expr_or_num, preprocess_statements, split_range_op, split_top_level, strip_kw,
@@ -82,6 +83,11 @@ const DSL_KEYWORDS: &[&str] = &[
     "vector3d",
     "point",
     "tangent",
+    "normal",
+    "riemann",
+    "vector_field",
+    "callout",
+    "right_angle3d",
     "segment",
     "line",
     "circle",
@@ -257,6 +263,11 @@ fn extract_explicit_id(stmt: &str, line: usize) -> Option<String> {
         "vector",
         "point",
         "tangent",
+        "normal",
+        "riemann",
+        "vector_field",
+        "callout",
+        "right_angle3d",
         "segment",
         "line",
         "circle",
@@ -288,10 +299,12 @@ fn extract_explicit_id(stmt: &str, line: usize) -> Option<String> {
             .filter(|(l, _)| !l.contains('('))
             .map(|(l, _)| l.trim())?,
         "segment" | "circle" | "arc" | "ellipse" | "polygon" | "angle" | "right_angle"
-        | "brace" => tokens::find_top_level_str(body, "=").map(|idx| body[..idx].trim())?,
-        "label" => {
+        | "right_angle3d" | "brace" => {
+            tokens::find_top_level_str(body, "=").map(|idx| body[..idx].trim())?
+        }
+        "label" | "callout" => {
             if let Some(after) = body.strip_prefix("at ") {
-                if after.trim_start().starts_with("at ") {
+                if kw == "label" && after.trim_start().starts_with("at ") {
                     "at"
                 } else {
                     return None;
@@ -301,18 +314,33 @@ fn extract_explicit_id(stmt: &str, line: usize) -> Option<String> {
                 body[..idx].trim()
             }
         }
-        "area" | "polar_area" | "slice" | "polar_slice" => {
+        "area" | "polar_area" | "slice" | "polar_slice" | "riemann" => {
             if let Some(idx) = tokens::find_top_level_str(body, " between ") {
                 body[..idx].trim()
+            } else if let Some(after) = body.strip_prefix("of ") {
+                if kw == "riemann" && after.trim_start().starts_with("of ") {
+                    "of"
+                } else {
+                    return None;
+                }
             } else {
                 let idx = tokens::find_top_level_str(body, " of ")?;
                 body[..idx].trim()
             }
         }
-        "tangent" | "projection3d" => {
-            let idx = tokens::find_top_level_str(body, " of ")?;
-            body[..idx].trim()
+        "tangent" | "normal" | "projection3d" => {
+            if let Some(after) = body.strip_prefix("of ") {
+                if matches!(kw, "tangent" | "normal") && after.trim_start().starts_with("of ") {
+                    "of"
+                } else {
+                    return None;
+                }
+            } else {
+                let idx = tokens::find_top_level_str(body, " of ")?;
+                body[..idx].trim()
+            }
         }
+        "vector_field" => tokens::find_top_level_str(body, ":").map(|idx| body[..idx].trim())?,
         "scan_arrow" => {
             let idx = tokens::find_top_level_str(body, " in ")?;
             body[..idx].trim()
@@ -644,7 +672,44 @@ fn parse_node_stmt(
         return parse_point_stmt(rest, line, declared_ids, ctx);
     }
     if let Some(rest) = strip_kw(stmt, "tangent") {
-        return Ok(vec![parse_tangent_stmt(rest, line)?]);
+        return Ok(vec![parse_tangent_stmt(
+            rest,
+            line,
+            false,
+            declared_ids,
+            ctx,
+        )?]);
+    }
+    if let Some(rest) = strip_kw(stmt, "normal") {
+        return Ok(vec![parse_tangent_stmt(
+            rest,
+            line,
+            true,
+            declared_ids,
+            ctx,
+        )?]);
+    }
+    if let Some(rest) = strip_kw(stmt, "riemann") {
+        return Ok(vec![parse_riemann_stmt(rest, line, declared_ids, ctx)?]);
+    }
+    if let Some(rest) = strip_kw(stmt, "vector_field") {
+        return Ok(vec![parse_vector_field_stmt(
+            rest,
+            line,
+            declared_ids,
+            ctx,
+        )?]);
+    }
+    if let Some(rest) = strip_kw(stmt, "callout") {
+        return Ok(vec![parse_callout_stmt(rest, line, declared_ids, ctx)?]);
+    }
+    if let Some(rest) = strip_kw(stmt, "right_angle3d") {
+        return Ok(vec![parse_right_angle3d_stmt(
+            rest,
+            line,
+            declared_ids,
+            ctx,
+        )?]);
     }
     if let Some(rest) = strip_kw(stmt, "segment") {
         return Ok(vec![parse_segment_stmt(rest, line, declared_ids, ctx)?]);

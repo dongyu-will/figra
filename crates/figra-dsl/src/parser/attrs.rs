@@ -5,8 +5,8 @@ use super::tokens::{
 use crate::error::{DslError, suggest_closest};
 use figra_scene::{
     BraceSide, ColorRole, ColorSpec, DashPattern, Direction8, ExprOrNum, FillPattern, FillStyle,
-    LabelPlacement, LineSpan, LineSpanKeyword, NodeLabel, Plane3d, PointMarker, ScanDirection,
-    StrokeStyle, is_valid_hex_color,
+    LabelPlacement, LineSpan, LineSpanKeyword, NodeLabel, Plane3d, PointMarker, RiemannMode,
+    ScanDirection, StrokeStyle, is_valid_hex_color,
 };
 
 pub(super) const ATTR_KEYS: &[&str] = &[
@@ -63,6 +63,9 @@ pub(super) const ATTR_KEYS: &[&str] = &[
     "ticks",
     "parallel",
     "rot",
+    "n",
+    "mode",
+    "from",
 ];
 
 #[derive(Debug, Clone, Copy)]
@@ -125,6 +128,9 @@ pub(super) struct ParsedAttrs {
     pub(super) ticks: Option<u8>,
     pub(super) parallel: Option<u8>,
     pub(super) rot: Option<ExprOrNum>,
+    pub(super) n: Option<usize>,
+    pub(super) mode: Option<RiemannMode>,
+    pub(super) from: Option<String>,
 }
 
 impl ParsedAttrs {
@@ -427,6 +433,37 @@ pub(super) fn parse_attrs(segs: &[&str], line: usize) -> Result<ParsedAttrs, Dsl
                 out.parallel = Some(p);
             }
             "rot" => out.rot = Some(parse_expr_or_num(val)),
+            "n" => {
+                let count = val.parse::<usize>().map_err(|_| {
+                    DslError::new(line, 1, format!("invalid n `{val}` (expected 1..=128)"))
+                })?;
+                if !(1..=128).contains(&count) {
+                    return Err(DslError::new(
+                        line,
+                        1,
+                        format!("n `{count}` out of range (expected 1..=128)"),
+                    ));
+                }
+                out.n = Some(count);
+            }
+            "mode" => {
+                out.mode = Some(match val.trim() {
+                    "left" => RiemannMode::Left,
+                    "right" => RiemannMode::Right,
+                    "mid" | "midpoint" => RiemannMode::Midpoint,
+                    "trapezoid" | "trap" => RiemannMode::Trapezoid,
+                    _ => {
+                        return Err(DslError::new(
+                            line,
+                            1,
+                            format!(
+                                "invalid riemann mode `{val}` (expected left, right, mid, or trapezoid)"
+                            ),
+                        ));
+                    }
+                });
+            }
+            "from" => out.from = Some(unquote(val)),
             _ => {
                 return Err(DslError::new(line, 1, format!("unknown attribute `{key}`"))
                     .with_code("E_UNKNOWN_OPTION")

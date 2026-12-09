@@ -797,7 +797,8 @@ export class FigraView {
           n.kind === 'revolve3d' ||
           n.kind === 'curve3d' ||
           n.kind === 'projection3d' ||
-          n.kind === 'vector3d'
+          n.kind === 'vector3d' ||
+          n.kind === 'right_angle3d'
         ) {
           has3d = true;
         }
@@ -987,6 +988,13 @@ export class FigraView {
 
       for (const item of dl.items) {
         if (item.kind === 'math_label') continue;
+        if (
+          (item.kind === 'path' || item.kind === 'arrow_head') &&
+          item.label_bound &&
+          (this._labels === 'none' || (this._labels === 'axes' && item.source !== null))
+        ) {
+          continue;
+        }
         this.paintCanvasItem(ctx, item, dl);
       }
       ctx.restore();
@@ -1254,6 +1262,7 @@ export class FigraView {
         ctx.lineTo(nx, ny);
         ctx.lineTo(bx - px * halfW, by - py * halfW);
         ctx.closePath();
+        ctx.globalAlpha = item.opacity ?? 1;
         ctx.fillStyle = resolveColor(item.color, dl.theme);
         ctx.fill();
         break;

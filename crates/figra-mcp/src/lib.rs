@@ -46,10 +46,22 @@ fn tool_result(text: String, structured: Value, is_error: bool) -> Value {
 }
 
 fn extract_section(section: &str) -> Result<&'static str, String> {
+    if section == "all" {
+        return Ok(LLMS_SPEC);
+    }
+    if section == "2d" {
+        let Some(start) = LLMS_SPEC.find("### 2D Curves, Regions & Calculus") else {
+            return Ok(LLMS_SPEC);
+        };
+        let rest = &LLMS_SPEC[start..];
+        let end = rest
+            .find("### 3D Surfaces, Solids, Curves & Projections")
+            .or_else(|| rest.find("\n## "))
+            .unwrap_or(rest.len());
+        return Ok(rest[..end].trim_end());
+    }
     let needle = match section {
-        "all" => return Ok(LLMS_SPEC),
         "rules" => "## 2. Golden Rules",
-        "2d" => "### 2D Curves, Regions & Calculus",
         "3d" => "### 3D Surfaces, Solids, Curves & Projections",
         "examples" => "## 4. Complete Runnable Examples",
         "audit" => "## 6. Deterministic Audit & Self-Correction Loop",
@@ -500,7 +512,24 @@ mod tests {
             .as_str()
             .unwrap();
         assert!(spec_3d_txt.contains("surface3d"));
+        assert!(spec_3d_txt.contains("right_angle3d"));
         assert!(!spec_3d_txt.contains("## 4. Complete Runnable Examples"));
+
+        let spec_2d: Value = serde_json::from_str(
+            &handle_jsonrpc_line(
+                r#"{"jsonrpc":"2.0","id":19,"method":"tools/call","params":{"name":"figra_dsl_spec","arguments":{"section":"2d"}}}"#,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let spec_2d_txt = spec_2d["result"]["structuredContent"]["content"]
+            .as_str()
+            .unwrap();
+        assert!(spec_2d_txt.contains("riemann"));
+        assert!(spec_2d_txt.contains("ellipse"));
+        assert!(spec_2d_txt.contains("vector_field"));
+        assert!(spec_2d_txt.contains("callout"));
+        assert!(!spec_2d_txt.contains("### 3D Surfaces"));
 
         let svg_no_labels: Value = serde_json::from_str(
             &handle_jsonrpc_line(
