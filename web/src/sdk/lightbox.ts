@@ -2,12 +2,13 @@ import { triggerBlobDownload, triggerSvgDownload } from './export.js';
 import type { FigraRuntime } from './figra-element.js';
 import { FigraView } from './figra-view.js';
 import { ensureFigraBaseStyles } from './styles.js';
-import type { SceneJson, ThemeMode } from './types.js';
+import type { LabelVisibility, SceneJson, ThemeMode } from './types.js';
 
 export interface OpenFigraLightboxOptions {
   runtime: FigraRuntime;
   scene: SceneJson;
   theme: ThemeMode;
+  labels?: LabelVisibility;
   title?: string;
   onClose?: () => void;
 }
@@ -59,6 +60,18 @@ export function openFigraLightbox(options: OpenFigraLightboxOptions): FigraLight
   pngBtn.className = 'figra-lightbox-btn';
   pngBtn.textContent = 'PNG';
 
+  const LABEL_MODES: readonly LabelVisibility[] = ['all', 'axes', 'none'];
+  const LABEL_TITLES: Record<LabelVisibility, string> = {
+    all: 'Labels: All',
+    axes: 'Labels: Axes',
+    none: 'Labels: Off',
+  };
+  let activeLabels: LabelVisibility = options.labels ?? 'all';
+  const labelsBtn = document.createElement('button');
+  labelsBtn.type = 'button';
+  labelsBtn.className = 'figra-lightbox-btn';
+  labelsBtn.textContent = LABEL_TITLES[activeLabels];
+
   const closeBtn = document.createElement('button');
   closeBtn.type = 'button';
   closeBtn.className = 'figra-lightbox-btn figra-lightbox-close';
@@ -66,7 +79,7 @@ export function openFigraLightbox(options: OpenFigraLightboxOptions): FigraLight
   closeBtn.autofocus = true;
   closeBtn.textContent = '×';
 
-  controls.append(resetBtn, svgBtn, pngBtn, closeBtn);
+  controls.append(labelsBtn, resetBtn, svgBtn, pngBtn, closeBtn);
   header.append(heading, controls);
 
   const stage = document.createElement('div');
@@ -87,6 +100,7 @@ export function openFigraLightbox(options: OpenFigraLightboxOptions): FigraLight
     wasm: options.runtime.wasm,
     measurer: options.runtime.measurer,
     theme: options.theme,
+    labels: activeLabels,
     width: targetW,
     height: targetH,
     interactive: true,
@@ -94,6 +108,13 @@ export function openFigraLightbox(options: OpenFigraLightboxOptions): FigraLight
     scrollGuard: false,
   });
   view.setScene(options.scene);
+
+  labelsBtn.addEventListener('click', () => {
+    const idx = LABEL_MODES.indexOf(activeLabels);
+    activeLabels = LABEL_MODES[(idx + 1) % LABEL_MODES.length];
+    labelsBtn.textContent = LABEL_TITLES[activeLabels];
+    view.setLabels(activeLabels);
+  });
 
   const sliders = document.createElement('div');
   sliders.className = 'figra-lightbox-sliders';

@@ -191,6 +191,29 @@ test('SVG export renders primitives, patterns, clipPath, and math labels in both
   assert.doesNotMatch(svgText, /<foreignObject /);
   assert.match(svgText, /<text x="206" y="82"/);
   assert.match(svgText, /\(π\)\/\(2\)/);
+
+  const dlWithAxis = {
+    ...dl,
+    items: [
+      ...dl.items,
+      {
+        kind: 'math_label',
+        source: null,
+        box_rect: { x: 300, y: 220, width: 12, height: 14 },
+        baseline_y: 232,
+        anchor: { x: 300, y: 220 },
+        latex: 'x',
+        font_size: 13,
+        color: 'axis',
+      },
+    ],
+  };
+  const svgAxesOnly = displayListToSvg(dlWithAxis, { labelMode: 'text', labels: 'axes' });
+  assert.match(svgAxesOnly, /<text x="300" y="232"[^>]*>x<\/text>/);
+  assert.doesNotMatch(svgAxesOnly, /\(π\)\/\(2\)/);
+
+  const svgNoLabels = displayListToSvg(dlWithAxis, { labelMode: 'text', labels: 'none' });
+  assert.doesNotMatch(svgNoLabels, /<text /);
 });
 
 test('Markdown helpers and plugins escape attrs, detect streaming fences (incl. blockquotes), and replace remark HAST nodes', () => {
@@ -454,4 +477,14 @@ test('SolidJS 1.x fallback wrapper works when onSettled is absent', async () => 
     for (const c of cleanups) c();
     assert.equal(el.listenerCount('figra-error'), 0);
   });
+});
+
+test('renderFigraBlockHtml and FigraDiagramElement support transparent and labels attributes', async () => {
+  const { renderFigraBlockHtml } = await import('../dist/markdown.js');
+  const { FigraDiagramElement } = await import('../dist/index.js');
+  const html = renderFigraBlockHtml('f(x) = x^2', { transparent: true, labels: 'none' });
+  assert.match(html, /\btransparent\b/);
+  assert.match(html, /\blabels="none"/);
+  assert.ok(FigraDiagramElement.observedAttributes.includes('transparent'));
+  assert.ok(FigraDiagramElement.observedAttributes.includes('labels'));
 });

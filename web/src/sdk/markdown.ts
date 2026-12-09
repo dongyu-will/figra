@@ -1,12 +1,14 @@
 import { configureFigraRuntime, registerFigraElement, type FigraDiagramElement } from './figra-element.js';
 import { ensureFigraBaseStyles } from './styles.js';
-import type { ThemePreference } from './types.js';
+import type { LabelVisibility, ThemePreference } from './types.js';
 
 export interface FigraMarkdownOptions {
   theme?: ThemePreference;
+  labels?: LabelVisibility;
   responsive?: boolean;
   lightbox?: boolean;
   scrollGuard?: boolean;
+  transparent?: boolean;
   interactive?: boolean;
   wasmUrl?: string;
   className?: string;
@@ -159,6 +161,8 @@ export function renderFigraBlockHtml(dsl: string, options?: FigraMarkdownOptions
   if (!responsive) attrs.push('responsive="false"');
   if (lightbox) attrs.push('lightbox');
   if (scrollGuard) attrs.push('scroll-guard');
+  if (options?.transparent) attrs.push('transparent');
+  if (options?.labels && options.labels !== 'all') attrs.push(`labels="${escapeHtmlAttr(options.labels)}"`);
   if (interactive) attrs.push('interactive');
   if (options?.wasmUrl) attrs.push(`wasm-url="${escapeHtmlAttr(options.wasmUrl)}"`);
   attrs.push(`dsl="${escapeHtmlAttr(dsl)}"`);
@@ -226,7 +230,9 @@ export function remarkFigra(options?: RemarkFigraOptions): (tree: MdastNode) => 
   const responsive = options?.responsive ?? true;
   const lightbox = options?.lightbox ?? true;
   const scrollGuard = options?.scrollGuard ?? true;
+  const transparent = options?.transparent ?? false;
   const interactive = options?.interactive ?? false;
+  const labels = options?.labels ?? 'all';
   const className = options?.className ?? 'figra-md-block';
 
   const visit = (node: MdastNode): void => {
@@ -245,6 +251,8 @@ export function remarkFigra(options?: RemarkFigraOptions): (tree: MdastNode) => 
         if (!responsive) hProperties.responsive = 'false';
         if (lightbox) hProperties.lightbox = '';
         if (scrollGuard) hProperties['scroll-guard'] = '';
+        if (transparent) hProperties.transparent = '';
+        if (labels !== 'all') hProperties.labels = labels;
         if (interactive) hProperties.interactive = '';
         if (options?.wasmUrl) hProperties['wasm-url'] = options.wasmUrl;
         delete node.lang;

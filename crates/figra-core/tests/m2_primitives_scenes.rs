@@ -313,3 +313,93 @@ fn review_regression_guards_annular_proj_curve3d_gaps_and_cdf_domain() {
     );
     assert_eq!(cdf_paths[0].len(), 2);
 }
+
+#[test]
+fn area_between_without_border_still_emits_region_label() {
+    let json = r#"{
+        "viewport": { "width": 520, "height": 320, "x_range": [0.4, 3.8], "y_range": [-0.2, 3.4] },
+        "axes": { "grid": true },
+        "nodes": [
+            { "id": "f", "kind": "function_plot", "expr": "2.6/x + 0.35", "domain": [0.9, 3.3] },
+            { "id": "z0", "kind": "function_plot", "expr": "0", "domain": [0.9, 3.3] },
+            {
+                "id": "S1",
+                "kind": "area_between",
+                "upper": { "curve": "f" },
+                "lower": { "curve": "z0" },
+                "x_range": [1.0, 3.0],
+                "label": { "latex": "S_1" }
+            }
+        ]
+    }"#;
+    let scene = Scene::from_json_str(json).unwrap();
+    let compiled = CompiledScene::compile(scene).unwrap();
+    let mut session = SceneSession::new(compiled);
+    let dl = session.render(&HeuristicLabelMeasurer).unwrap();
+    assert!(
+        dl.items.iter().any(|it| matches!(
+            it,
+            DisplayItem::MathLabel { source: Some(s), latex, .. } if s.0 == "S1" && latex == "S_1"
+        )),
+        "AreaBetween without explicit border/stroke must still emit its centroid label"
+    );
+}
+
+#[test]
+fn explicit_out_of_range_ticks_do_not_trigger_auto_grid_and_filtered_hit_test_skips_labels() {
+    let json = r#"{
+        "viewport": { "width": 400, "height": 300, "x_range": [-2, 2], "y_range": [-2, 2] },
+        "axes": {
+            "grid": true,
+            "x_ticks": { "explicit": [{ "value": 3 }] },
+            "y_ticks": { "explicit": [{ "value": 1 }] }
+        },
+        "nodes": [
+            { "id": "line", "kind": "function_plot", "expr": "0.5", "domain": [-2, 2], "label": { "latex": "y=0.5", "param": 0.0, "pos": "n" } }
+        ]
+    }"#;
+    let scene = Scene::from_json_str(json).unwrap();
+    let compiled = CompiledScene::compile(scene).unwrap();
+    let mut session = SceneSession::new(compiled);
+    let dl = session.render(&HeuristicLabelMeasurer).unwrap();
+
+    // Only horizontal gridline (y = 1) should exist; x_ticks=[3] is outside [-2,2] so no vertical gridlines
+    let grid_cmds = dl.items.iter().find_map(|it| match it {
+        DisplayItem::Path {
+            source: None,
+            stroke,
+            commands,
+            ..
+        } if stroke.width == 1.0 => Some(commands),
+        _ => None,
+    });
+    assert_eq!(grid_cmds.map(|c| c.len()), Some(2));
+
+    let label_center = dl
+        .items
+        .iter()
+        .find_map(|it| match it {
+            DisplayItem::MathLabel {
+                source: Some(s),
+                box_rect,
+                ..
+            } if s.0 == "line" => Some(figra_scene::ScreenPoint::new(
+                box_rect.x + box_rect.width * 0.5,
+                box_rect.y + box_rect.height * 0.5,
+            )),
+            _ => None,
+        })
+        .expect("label rect present");
+
+    let hit_all = session.hit_test_filtered(label_center, 18.0, true);
+    assert_eq!(
+        hit_all.as_ref().map(|h| h.kind),
+        Some(figra_core::HitKind::Label)
+    );
+
+    let hit_no_labels = session.hit_test_filtered(label_center, 18.0, false);
+    assert!(
+        hit_no_labels.is_none()
+            || hit_no_labels.as_ref().unwrap().kind != figra_core::HitKind::Label
+    );
+}

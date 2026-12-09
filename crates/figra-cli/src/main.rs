@@ -3,7 +3,7 @@
 use figra_cli::{evaluate_dsl_item, evaluate_jsonl, render_source_to_svg};
 use figra_core::QualityStatus;
 use figra_scene::ThemeMode;
-use figra_svg::{SvgLabelMode, SvgOptions};
+use figra_svg::{LabelVisibility, SvgLabelMode, SvgOptions};
 use std::io::{Read, Write};
 use std::path::Path;
 use std::process::ExitCode;
@@ -15,7 +15,7 @@ fn print_usage() {
          USAGE:\n\
            figra-cli audit <path.figra | -> [--json]\n\
            figra-cli eval <path.jsonl> [--out <out.jsonl>] [--summary-json] [--strict]\n\
-           figra-cli render <input.figra | input.json | -> [-o <out.svg>] [--theme light|dark] [--transparent] [--title <text>] [--xml-header] [--raw-latex] [--strict]"
+           figra-cli render <input.figra | input.json | -> [-o <out.svg>] [--theme light|dark] [--labels all|axes|none] [--transparent] [--title <text>] [--xml-header] [--raw-latex] [--strict]"
     );
 }
 
@@ -209,6 +209,24 @@ fn cmd_render(args: &[String]) -> ExitCode {
                 };
             }
             "--transparent" => svg_options.background = false,
+            "--labels" => {
+                i += 1;
+                let Some(mode) = args.get(i) else {
+                    eprintln!("expected `all`, `axes`, or `none` after `--labels`");
+                    return ExitCode::from(2);
+                };
+                svg_options.labels = match mode.as_str() {
+                    "all" => LabelVisibility::All,
+                    "axes" => LabelVisibility::Axes,
+                    "none" | "off" => LabelVisibility::None,
+                    other => {
+                        eprintln!(
+                            "unknown labels visibility `{other}` (expected `all`, `axes`, or `none`)"
+                        );
+                        return ExitCode::from(2);
+                    }
+                };
+            }
             "--title" => {
                 i += 1;
                 let Some(t) = args.get(i) else {

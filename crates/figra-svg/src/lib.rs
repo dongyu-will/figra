@@ -20,10 +20,29 @@ pub enum SvgLabelMode {
     RawLatex,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LabelVisibility {
+    #[default]
+    All,
+    Axes,
+    None,
+}
+
+impl LabelVisibility {
+    pub fn allows_node_label(self, has_source: bool) -> bool {
+        match self {
+            Self::All => true,
+            Self::Axes => !has_source,
+            Self::None => false,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct SvgOptions {
     pub title: Option<String>,
     pub label_mode: SvgLabelMode,
+    pub labels: LabelVisibility,
     pub include_xml_header: bool,
     pub background: bool,
     pub font_family: String,
@@ -36,6 +55,7 @@ impl Default for SvgOptions {
         Self {
             title: None,
             label_mode: SvgLabelMode::UnicodeText,
+            labels: LabelVisibility::All,
             include_xml_header: false,
             background: true,
             font_family: "KaTeX_Main, 'Times New Roman', Georgia, serif".to_owned(),
@@ -481,6 +501,7 @@ pub fn render_display_list_svg(dl: &DisplayList, options: &SvgOptions) -> String
                 );
             }
             DisplayItem::MathLabel {
+                source,
                 box_rect,
                 baseline_y,
                 latex,
@@ -488,6 +509,9 @@ pub fn render_display_list_svg(dl: &DisplayList, options: &SvgOptions) -> String
                 color,
                 ..
             } => {
+                if !options.labels.allows_node_label(source.is_some()) {
+                    continue;
+                }
                 let text = match options.label_mode {
                     SvgLabelMode::UnicodeText => latex_to_unicode(latex),
                     SvgLabelMode::RawLatex => latex.clone(),
@@ -720,5 +744,42 @@ mod tests {
         assert!(svg.contains("\\frac{\\pi}{2}"));
         assert!(svg.contains("fill=\"#ff00aa\""));
         assert!(!svg.contains("NaN"));
+    }
+
+    #[test]
+    fn label_visibility_filters_axis_and_node_labels() {
+        let mut dl = sample_display_list();
+        dl.items.push(DisplayItem::MathLabel {
+            source: None,
+            box_rect: ScreenRect::new(300.0, 220.0, 12.0, 14.0),
+            baseline_y: 232.0,
+            anchor: ScreenPoint::new(300.0, 220.0),
+            latex: "x".to_owned(),
+            font_size: 13.0,
+            color: ColorSpec::Role(ColorRole::Axis),
+        });
+
+        let svg_all = render_display_list_svg(&dl, &SvgOptions::default());
+        assert!(svg_all.contains("data-latex=\"x\""));
+        assert!(svg_all.contains("data-latex=\"\\frac{\\pi}{2} + \\sin(x) &lt; 3\""));
+
+        let svg_axes = render_display_list_svg(
+            &dl,
+            &SvgOptions {
+                labels: LabelVisibility::Axes,
+                ..Default::default()
+            },
+        );
+        assert!(svg_axes.contains("data-latex=\"x\""));
+        assert!(!svg_axes.contains("data-latex=\"\\frac{\\pi}{2} + \\sin(x) &lt; 3\""));
+
+        let svg_none = render_display_list_svg(
+            &dl,
+            &SvgOptions {
+                labels: LabelVisibility::None,
+                ..Default::default()
+            },
+        );
+        assert!(!svg_none.contains("<text "));
     }
 }

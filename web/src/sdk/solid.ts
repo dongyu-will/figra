@@ -3,6 +3,7 @@ import { registerFigraElement, type FigraDiagramElement } from './figra-element.
 import type {
   DisplayList,
   FigraInteractionDetail,
+  LabelVisibility,
   SceneJson,
   ThemePreference,
 } from './types.js';
@@ -11,12 +12,14 @@ export interface FigraDiagramProps {
   dsl?: string | null;
   scene?: SceneJson | string | null;
   theme?: ThemePreference;
+  labels?: LabelVisibility;
   width?: number | null;
   height?: number | null;
   interactive?: boolean;
   responsive?: boolean;
   lightbox?: boolean;
   scrollGuard?: boolean;
+  transparent?: boolean;
   labelDraggable?: boolean;
   panZoomEnabled?: boolean;
   wasmUrl?: string;
@@ -33,12 +36,14 @@ interface PropsSnapshot {
   dsl: string | null | undefined;
   scene: SceneJson | string | null | undefined;
   theme: ThemePreference | undefined;
+  labels: LabelVisibility | undefined;
   width: number | null | undefined;
   height: number | null | undefined;
   interactive: boolean | undefined;
   responsive: boolean | undefined;
   lightbox: boolean | undefined;
   scrollGuard: boolean | undefined;
+  transparent: boolean | undefined;
   labelDraggable: boolean | undefined;
   panZoomEnabled: boolean | undefined;
   wasmUrl: string | undefined;
@@ -55,12 +60,14 @@ function snapshotProps(props: FigraDiagramProps): PropsSnapshot {
     dsl: props.dsl,
     scene: props.scene,
     theme: props.theme,
+    labels: props.labels,
     width: props.width,
     height: props.height,
     interactive: props.interactive,
     responsive: props.responsive,
     lightbox: props.lightbox,
     scrollGuard: props.scrollGuard,
+    transparent: props.transparent,
     labelDraggable: props.labelDraggable,
     panZoomEnabled: props.panZoomEnabled,
     wasmUrl: props.wasmUrl,
@@ -90,12 +97,14 @@ function applySnapshot(
   el.className = snap.className ?? '';
   el.wasmUrl = snap.wasmUrl ?? '';
   el.theme = snap.theme ?? 'light';
+  el.labels = snap.labels ?? 'all';
   el.width = snap.width ?? null;
   el.height = snap.height ?? null;
   el.interactive = snap.interactive ?? false;
   el.responsive = snap.responsive ?? true;
   el.lightbox = snap.lightbox ?? false;
   el.scrollGuard = snap.scrollGuard ?? false;
+  el.transparent = snap.transparent ?? false;
   el.labelDraggable = snap.labelDraggable ?? false;
   el.panZoomEnabled = snap.panZoomEnabled ?? true;
   el.selectedNode = snap.selectedNode ?? null;

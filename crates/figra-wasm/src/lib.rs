@@ -277,11 +277,25 @@ pub fn session_render_json(handle: u32) -> String {
 }
 
 pub fn session_hit_test_json(handle: u32, x: f64, y: f64, radius_px: f64) -> String {
+    session_hit_test_filtered_json(handle, x, y, radius_px, true)
+}
+
+pub fn session_hit_test_filtered_json(
+    handle: u32,
+    x: f64,
+    y: f64,
+    radius_px: f64,
+    include_labels: bool,
+) -> String {
     let store = session_store().lock().unwrap();
     let Some(entry) = store.entries.get(&handle) else {
         return serialize_err(format!("invalid session handle {handle}"));
     };
-    serialize_ok(entry.session.hit_test(ScreenPoint::new(x, y), radius_px))
+    serialize_ok(
+        entry
+            .session
+            .hit_test_filtered(ScreenPoint::new(x, y), radius_px, include_labels),
+    )
 }
 
 pub fn session_destroy(handle: u32) {
@@ -454,6 +468,23 @@ pub extern "C" fn figra_session_render(handle: u32) -> u64 {
 #[unsafe(no_mangle)]
 pub extern "C" fn figra_session_hit_test(handle: u32, x: f64, y: f64, radius_px: f64) -> u64 {
     pack_string(session_hit_test_json(handle, x, y, radius_px))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn figra_session_hit_test_filtered(
+    handle: u32,
+    x: f64,
+    y: f64,
+    radius_px: f64,
+    include_labels: u32,
+) -> u64 {
+    pack_string(session_hit_test_filtered_json(
+        handle,
+        x,
+        y,
+        radius_px,
+        include_labels != 0,
+    ))
 }
 
 #[unsafe(no_mangle)]

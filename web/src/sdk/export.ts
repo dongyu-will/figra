@@ -7,8 +7,18 @@ import type {
   ExportPngOptions,
   ExportSvgOptions,
   FillPattern,
+  LabelVisibility,
   PathCommand,
 } from './types.js';
+
+function shouldRenderLabel(
+  source: string | null,
+  labels: LabelVisibility = 'all',
+): boolean {
+  if (labels === 'none') return false;
+  if (labels === 'axes') return source === null;
+  return true;
+}
 
 function escapeXml(text: string): string {
   return text
@@ -180,6 +190,7 @@ function renderSvgLabel(
 
 export function displayListToSvg(dl: DisplayList, options?: ExportSvgOptions): string {
   const labelMode = options?.labelMode ?? 'foreignObject';
+  const labels = options?.labels ?? 'all';
   const defs: string[] = [];
   const clipId = 'figra-plot-clip';
   if (dl.plot_clip_rect) {
@@ -278,7 +289,9 @@ export function displayListToSvg(dl: DisplayList, options?: ExportSvgOptions): s
         break;
       }
       case 'math_label': {
-        body.push(renderSvgLabel(item, dl, labelMode));
+        if (shouldRenderLabel(item.source, labels)) {
+          body.push(renderSvgLabel(item, dl, labelMode));
+        }
         break;
       }
     }
@@ -299,9 +312,10 @@ export function displayListToSvg(dl: DisplayList, options?: ExportSvgOptions): s
 function drawFallbackCanvasLabels(
   ctx: CanvasRenderingContext2D,
   dl: DisplayList,
+  labels: LabelVisibility = 'all',
 ): void {
   for (const item of dl.items) {
-    if (item.kind !== 'math_label') continue;
+    if (item.kind !== 'math_label' || !shouldRenderLabel(item.source, labels)) continue;
     ctx.save();
     ctx.fillStyle = resolveColor(item.color, dl.theme);
     ctx.font = `${item.font_size}px "Times New Roman", serif`;
@@ -311,14 +325,17 @@ function drawFallbackCanvasLabels(
   }
 }
 
-function buildLabelsOnlySvg(dl: DisplayList): string {
-  const labels = dl.items
-    .filter((it): it is Extract<DisplayItem, { kind: 'math_label' }> => it.kind === 'math_label')
+function buildLabelsOnlySvg(dl: DisplayList, labels: LabelVisibility = 'all'): string {
+  const rendered = dl.items
+    .filter(
+      (it): it is Extract<DisplayItem, { kind: 'math_label' }> =>
+        it.kind === 'math_label' && shouldRenderLabel(it.source, labels),
+    )
     .map((it) => renderSvgLabel(it, dl, 'foreignObject'))
     .join('');
   return (
     `<svg xmlns="http://www.w3.org/2000/svg" width="${fmtNum(dl.width)}" height="${fmtNum(dl.height)}" ` +
-    `viewBox="0 0 ${fmtNum(dl.width)} ${fmtNum(dl.height)}">${labels}</svg>`
+    `viewBox="0 0 ${fmtNum(dl.width)} ${fmtNum(dl.height)}">${rendered}</svg>`
   );
 }
 
@@ -344,6 +361,7 @@ export async function exportViewToPngBlob(
 ): Promise<Blob> {
   const dpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
   const scale = Math.max(options?.scale ?? Math.max(dpr, 2), 1);
+  const labels = options?.labels ?? 'all';
 
   const out = document.createElement('canvas');
   out.width = Math.max(1, Math.round(dl.width * scale));
@@ -355,15 +373,19 @@ export async function exportViewToPngBlob(
 
   ctx.save();
   ctx.scale(scale, scale);
+  ctx.fillStyle = resolveColor(dl.background, dl.theme);
+  ctx.fillRect(0, 0, dl.width, dl.height);
   ctx.drawImage(canvas, 0, 0, dl.width, dl.height);
 
-  const hasLabels = dl.items.some((it) => it.kind === 'math_label');
+  const hasLabels = dl.items.some(
+    (it) => it.kind === 'math_label' && shouldRenderLabel(it.source, labels),
+  );
   if (hasLabels) {
     try {
-      const labelImg = await loadSvgDataImage(buildLabelsOnlySvg(dl));
+      const labelImg = await loadSvgDataImage(buildLabelsOnlySvg(dl, labels));
       ctx.drawImage(labelImg, 0, 0, dl.width, dl.height);
     } catch {
-      drawFallbackCanvasLabels(ctx, dl);
+      drawFallbackCanvasLabels(ctx, dl, labels);
     }
   }
   ctx.restore();
@@ -388,8 +410,10 @@ export async function exportViewToPngBlob(
       throw new Error('Failed to acquire 2D canvas context for PNG fallback');
     }
     fctx.scale(scale, scale);
+    fctx.fillStyle = resolveColor(dl.background, dl.theme);
+    fctx.fillRect(0, 0, dl.width, dl.height);
     fctx.drawImage(canvas, 0, 0, dl.width, dl.height);
-    drawFallbackCanvasLabels(fctx, dl);
+    drawFallbackCanvasLabels(fctx, dl, labels);
     return exportBlob(fallback);
   }
 }

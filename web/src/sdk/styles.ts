@@ -76,9 +76,9 @@ const FIGRA_BASE_STYLE_CSS = `
   height: 28px;
   padding: 0;
   border-radius: 6px;
-  border: 1px solid rgba(148, 163, 184, 0.45);
-  background: rgba(255, 255, 255, 0.88);
-  color: #1e293b;
+  border: 1px solid rgba(0, 0, 0, 0.14);
+  background: rgba(255, 255, 255, 0.82);
+  color: #334155;
   font: 500 14px/1 system-ui, -apple-system, sans-serif;
   cursor: pointer;
   opacity: 0;
@@ -93,13 +93,13 @@ const FIGRA_BASE_STYLE_CSS = `
 
 @media (hover: none) {
   .figra-expand-btn {
-    opacity: 0.92;
+    opacity: 0.88;
   }
 }
 
 .figra-view[data-figra-theme="dark"] .figra-expand-btn {
-  background: rgba(15, 23, 42, 0.88);
-  border-color: rgba(148, 163, 184, 0.35);
+  background: rgba(39, 39, 42, 0.82);
+  border-color: rgba(255, 255, 255, 0.16);
   color: #f1f5f9;
 }
 
@@ -120,8 +120,8 @@ dialog.figra-lightbox {
 }
 
 dialog.figra-lightbox[data-figra-theme="dark"] {
-  background: #0f172a;
-  border-color: #334155;
+  background: #18181b;
+  border-color: rgba(255, 255, 255, 0.14);
   color: #f1f5f9;
   color-scheme: dark;
 }

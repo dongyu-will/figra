@@ -4,7 +4,7 @@ use figra_cli::{evaluate_dsl_item, render_source_to_svg};
 use figra_core::QualityStatus;
 use figra_dsl::compile_dsl_with_diagnostics;
 use figra_scene::ThemeMode;
-use figra_svg::{SvgLabelMode, SvgOptions};
+use figra_svg::{LabelVisibility, SvgLabelMode, SvgOptions};
 use serde_json::{Map, Value, json};
 
 const LLMS_SPEC: &str = include_str!("../../../llms.txt");
@@ -147,12 +147,33 @@ fn handle_tool_call(name: &str, args: &Map<String, Value>) -> Result<Value, (i64
                 .get("raw_latex")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
+            let labels = match args.get("labels") {
+                None => LabelVisibility::All,
+                Some(Value::String(s)) => match s.as_str() {
+                    "all" => LabelVisibility::All,
+                    "axes" => LabelVisibility::Axes,
+                    "none" | "off" => LabelVisibility::None,
+                    other => {
+                        return Err((
+                            -32602,
+                            format!("invalid labels `{other}` (expected `all`, `axes`, or `none`)"),
+                        ));
+                    }
+                },
+                Some(_) => {
+                    return Err((
+                        -32602,
+                        "invalid labels (expected string: `all`, `axes`, or `none`)".to_owned(),
+                    ));
+                }
+            };
             let strict = args.get("strict").and_then(Value::as_bool).unwrap_or(false);
             let title = args.get("title").and_then(Value::as_str).map(str::to_owned);
 
             let svg_options = SvgOptions {
                 title,
                 background: !transparent,
+                labels,
                 label_mode: if raw_latex {
                     SvgLabelMode::RawLatex
                 } else {
@@ -238,6 +259,7 @@ fn tools_list_payload() -> Value {
                         "transparent": { "type": "boolean", "description": "Omit canvas background rectangle." },
                         "title": { "type": "string", "description": "Optional SVG <title>." },
                         "raw_latex": { "type": "boolean", "description": "Keep raw LaTeX text instead of Unicode conversion." },
+                        "labels": { "type": "string", "enum": ["all", "axes", "none"], "description": "Filter rendered labels (default: all)." },
                         "strict": { "type": "boolean", "description": "Treat quality fail status as a tool error." }
                     },
                     "required": ["source"],
@@ -482,6 +504,31 @@ mod tests {
             .unwrap();
         assert!(spec_3d_txt.contains("surface3d"));
         assert!(!spec_3d_txt.contains("## 4. Complete Runnable Examples"));
+
+        let svg_no_labels: Value = serde_json::from_str(
+            &handle_jsonrpc_line(
+                r#"{"jsonrpc":"2.0","id":17,"method":"tools/call","params":{"name":"figra_render_svg","arguments":{"source":"size 480 320\nrange auto\naxes grid=true x=\"x\" y=\"y\" ticks=auto\nf(x) = sin(x) on -pi..pi, label=\"f\"","labels":"none"}}}"#,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert!(
+            !svg_no_labels["result"]["structuredContent"]["svg"]
+                .as_str()
+                .unwrap()
+                .contains("<text ")
+        );
+
+        for invalid_arg in ["false", "null", "123"] {
+            let bad_labels: Value = serde_json::from_str(
+                &handle_jsonrpc_line(&format!(
+                    r#"{{"jsonrpc":"2.0","id":18,"method":"tools/call","params":{{"name":"figra_render_svg","arguments":{{"source":"f(x)=x","labels":{invalid_arg}}}}}}}"#
+                ))
+                .unwrap(),
+            )
+            .unwrap();
+            assert_eq!(bad_labels["error"]["code"], -32602);
+        }
 
         let unknown_tool: Value = serde_json::from_str(
             &handle_jsonrpc_line(

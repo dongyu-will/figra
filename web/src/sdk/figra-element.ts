@@ -7,12 +7,20 @@ import type {
   DisplayList,
   ExportPngOptions,
   ExportSvgOptions,
+  LabelVisibility,
   ParamDef,
   SceneJson,
   ThemeMode,
   ThemePreference,
 } from './types.js';
 import { FigraWasm, type FigraWasmSource } from './wasm.js';
+
+function normalizeLabelVisibility(raw: string | null | undefined): LabelVisibility {
+  const val = raw?.trim().toLowerCase();
+  if (val === 'none' || val === 'off' || val === 'false') return 'none';
+  if (val === 'axes') return 'axes';
+  return 'all';
+}
 
 export interface FigraRuntime {
   wasm: FigraWasm;
@@ -105,6 +113,8 @@ export class FigraDiagramElement extends BaseHTMLElement {
       'responsive',
       'lightbox',
       'scroll-guard',
+      'transparent',
+      'labels',
     ];
   }
 
@@ -127,6 +137,8 @@ export class FigraDiagramElement extends BaseHTMLElement {
   private _responsive = true;
   private _lightbox = false;
   private _scrollGuard = false;
+  private _transparent = false;
+  private _labels: LabelVisibility = 'all';
   private _selectedNode: string | null = null;
 
   private renderSeq = 0;
@@ -285,6 +297,30 @@ export class FigraDiagramElement extends BaseHTMLElement {
     }
   }
 
+  get transparent(): boolean {
+    return this._transparent;
+  }
+
+  set transparent(value: boolean) {
+    const next = Boolean(value);
+    if (this._transparent !== next) {
+      this._transparent = next;
+      this.view?.setTransparent(next);
+    }
+  }
+
+  get labels(): LabelVisibility {
+    return this._labels;
+  }
+
+  set labels(value: LabelVisibility) {
+    const next = normalizeLabelVisibility(value);
+    if (this._labels !== next) {
+      this._labels = next;
+      this.view?.setLabels(next);
+    }
+  }
+
   get selectedNode(): string | null {
     return this._selectedNode;
   }
@@ -321,7 +357,13 @@ export class FigraDiagramElement extends BaseHTMLElement {
     if (!this.view) return null;
     const dl = this.view.setParam(id, value);
     if (dl) {
-      this.dispatchEvent(new CustomEvent<DisplayList>('figra-rendered', { detail: dl }));
+      this.dispatchEvent(
+        new CustomEvent<DisplayList>('figra-rendered', {
+          detail: dl,
+          bubbles: true,
+          composed: true,
+        }),
+      );
     }
     return dl;
   }
@@ -330,7 +372,13 @@ export class FigraDiagramElement extends BaseHTMLElement {
     if (!this.view) return null;
     const dl = this.view.resetViewport();
     if (dl) {
-      this.dispatchEvent(new CustomEvent<DisplayList>('figra-rendered', { detail: dl }));
+      this.dispatchEvent(
+        new CustomEvent<DisplayList>('figra-rendered', {
+          detail: dl,
+          bubbles: true,
+          composed: true,
+        }),
+      );
     }
     return dl;
   }
@@ -346,6 +394,7 @@ export class FigraDiagramElement extends BaseHTMLElement {
       runtime: this.activeRuntime,
       scene: this.resolvedScene,
       theme: this.getResolvedTheme(),
+      labels: this._labels,
       onClose: () => {
         if (this.activeLightbox === handle) {
           this.activeLightbox = null;
@@ -444,6 +493,12 @@ export class FigraDiagramElement extends BaseHTMLElement {
       case 'scroll-guard':
         this.scrollGuard = newVal !== null && newVal !== 'false';
         break;
+      case 'transparent':
+        this.transparent = newVal !== null && newVal !== 'false';
+        break;
+      case 'labels':
+        this.labels = normalizeLabelVisibility(newVal);
+        break;
     }
   }
 
@@ -472,7 +527,13 @@ export class FigraDiagramElement extends BaseHTMLElement {
         if (!this.view) return;
         const dl = this.view.setTheme(resolved);
         if (dl) {
-          this.dispatchEvent(new CustomEvent<DisplayList>('figra-rendered', { detail: dl }));
+          this.dispatchEvent(
+            new CustomEvent<DisplayList>('figra-rendered', {
+              detail: dl,
+              bubbles: true,
+              composed: true,
+            }),
+          );
         }
       });
     }
@@ -518,7 +579,13 @@ export class FigraDiagramElement extends BaseHTMLElement {
         const effectiveW = this.computeEffectiveWidth(this.resolvedScene);
         const dl = this.view.setSize(effectiveW, this._height);
         if (dl) {
-          this.dispatchEvent(new CustomEvent<DisplayList>('figra-rendered', { detail: dl }));
+          this.dispatchEvent(
+            new CustomEvent<DisplayList>('figra-rendered', {
+              detail: dl,
+              bubbles: true,
+              composed: true,
+            }),
+          );
         }
       });
     });
@@ -595,7 +662,13 @@ export class FigraDiagramElement extends BaseHTMLElement {
           if (this.view && this.resolvedScene) {
             const dl = this.view.refreshMetrics();
             if (dl) {
-              this.dispatchEvent(new CustomEvent<DisplayList>('figra-rendered', { detail: dl }));
+              this.dispatchEvent(
+                new CustomEvent<DisplayList>('figra-rendered', {
+                  detail: dl,
+                  bubbles: true,
+                  composed: true,
+                }),
+              );
               return;
             }
           }
@@ -639,6 +712,8 @@ export class FigraDiagramElement extends BaseHTMLElement {
           labelDraggable: this._labelDraggable,
           panZoomEnabled: this._panZoomEnabled,
           scrollGuard: this._scrollGuard,
+          transparent: this._transparent,
+          labels: this._labels,
         });
         this.viewRuntime = runtime;
         this.view.setSelectedNode(this._selectedNode);
@@ -648,6 +723,8 @@ export class FigraDiagramElement extends BaseHTMLElement {
         this.view.setLabelDraggable(this._labelDraggable);
         this.view.setPanZoomEnabled(this._panZoomEnabled);
         this.view.setScrollGuard(this._scrollGuard);
+        this.view.setTransparent(this._transparent);
+        this.view.setLabels(this._labels);
         this.view.setSelectedNode(this._selectedNode);
         const sceneChanged = this.viewScene !== scene;
         if (sceneChanged) {
@@ -663,7 +740,13 @@ export class FigraDiagramElement extends BaseHTMLElement {
       this.viewScene = scene;
       this.syncLightboxButton();
 
-      this.dispatchEvent(new CustomEvent<DisplayList>('figra-rendered', { detail: dl }));
+      this.dispatchEvent(
+        new CustomEvent<DisplayList>('figra-rendered', {
+          detail: dl,
+          bubbles: true,
+          composed: true,
+        }),
+      );
     } catch (err) {
       if (seq === this.renderSeq) {
         this.emitError(err);
@@ -673,7 +756,13 @@ export class FigraDiagramElement extends BaseHTMLElement {
 
   private emitError(err: unknown): void {
     const error = err instanceof Error ? err : new Error(String(err));
-    this.dispatchEvent(new CustomEvent<Error>('figra-error', { detail: error }));
+    this.dispatchEvent(
+      new CustomEvent<Error>('figra-error', {
+        detail: error,
+        bubbles: true,
+        composed: true,
+      }),
+    );
   }
 }
 

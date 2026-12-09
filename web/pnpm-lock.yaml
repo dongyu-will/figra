@@ -9,7 +9,7 @@ importers:
   .:
     dependencies:
       katex:
-        specifier: ^0.16.21
+        specifier: ^0.16.21 || >=0.17.0 <1.0.0
         version: 0.16.47
     devDependencies:
       knip:

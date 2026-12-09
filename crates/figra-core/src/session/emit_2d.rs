@@ -1040,18 +1040,15 @@ impl SceneSession {
                 }
             }
             (
-                NodeKind::AreaBetween {
-                    stroke: Some(s), ..
-                }
-                | NodeKind::PolarArea {
-                    stroke: Some(s), ..
-                },
+                NodeKind::AreaBetween { stroke, .. } | NodeKind::PolarArea { stroke, .. },
                 EvaluatedNode::Area {
                     polygon_world,
                     centroid,
                 },
             ) => {
-                if polygon_world.len() >= 3 {
+                if let Some(s) = stroke
+                    && polygon_world.len() >= 3
+                {
                     let pts: Vec<ScreenPoint> = polygon_world
                         .iter()
                         .map(|p| tf.world_to_screen(*p))

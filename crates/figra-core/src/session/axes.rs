@@ -38,6 +38,18 @@ impl SceneSession {
         };
 
         if axes.grid && !is_number_line {
+            let grid_x: Vec<f64> = if matches!(axes.x_ticks, TickSpec::None) {
+                let step = compute_nice_step([x_min, x_max], tf.plot_rect.width);
+                generate_step_ticks([x_min, x_max], step, false)
+            } else {
+                x_ticks.iter().map(|(v, _)| *v).collect()
+            };
+            let grid_y: Vec<f64> = if matches!(axes.y_ticks, TickSpec::None) {
+                let step = compute_nice_step([y_min, y_max], tf.plot_rect.height);
+                generate_step_ticks([y_min, y_max], step, false)
+            } else {
+                y_ticks.iter().map(|(v, _)| *v).collect()
+            };
             let grid_stroke = StrokePaint {
                 color: ColorSpec::Role(ColorRole::Grid),
                 width: 1.0,
@@ -45,15 +57,15 @@ impl SceneSession {
                 opacity: 0.7,
             };
             let mut cmds = Vec::new();
-            for (vx, _) in &x_ticks {
-                let p0 = tf.world_to_screen(WorldPoint::new(*vx, y_min));
-                let p1 = tf.world_to_screen(WorldPoint::new(*vx, y_max));
+            for vx in grid_x {
+                let p0 = tf.world_to_screen(WorldPoint::new(vx, y_min));
+                let p1 = tf.world_to_screen(WorldPoint::new(vx, y_max));
                 cmds.push(PathCommand::MoveTo { x: p0.x, y: p0.y });
                 cmds.push(PathCommand::LineTo { x: p1.x, y: p1.y });
             }
-            for (vy, _) in &y_ticks {
-                let p0 = tf.world_to_screen(WorldPoint::new(x_min, *vy));
-                let p1 = tf.world_to_screen(WorldPoint::new(x_max, *vy));
+            for vy in grid_y {
+                let p0 = tf.world_to_screen(WorldPoint::new(x_min, vy));
+                let p1 = tf.world_to_screen(WorldPoint::new(x_max, vy));
                 cmds.push(PathCommand::MoveTo { x: p0.x, y: p0.y });
                 cmds.push(PathCommand::LineTo { x: p1.x, y: p1.y });
             }

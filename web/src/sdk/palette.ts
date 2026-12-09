@@ -18,9 +18,9 @@ const LIGHT_PALETTE: Record<ColorRole, string> = {
 };
 
 const DARK_PALETTE: Record<ColorRole, string> = {
-  canvas_bg: '#0f172a',
+  canvas_bg: '#18181b',
   axis: '#cbd5e1',
-  grid: '#1e293b',
+  grid: '#27272a',
   primary_curve: '#60a5fa',
   secondary_curve: '#2dd4bf',
   tertiary_curve: '#a78bfa',
@@ -28,7 +28,7 @@ const DARK_PALETTE: Record<ColorRole, string> = {
   auxiliary: '#94a3b8',
   shaded_fill: '#3b82f6',
   point_fill: '#60a5fa',
-  point_stroke: '#0f172a',
+  point_stroke: '#18181b',
   label_text: '#f1f5f9',
 };
 

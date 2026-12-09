@@ -430,6 +430,16 @@ impl SceneSession {
         self.hit_index.hit_test(screen_pt, radius_px)
     }
 
+    pub fn hit_test_filtered(
+        &self,
+        screen_pt: ScreenPoint,
+        radius_px: f64,
+        include_labels: bool,
+    ) -> Option<HitResult> {
+        self.hit_index
+            .hit_test_filtered(screen_pt, radius_px, include_labels)
+    }
+
     pub(super) fn mark_dirty(&mut self, root: &NodeId) {
         let mut queue = VecDeque::new();
         queue.push_back(root.clone());
@@ -452,6 +462,15 @@ impl SceneSession {
     pub fn render_with_quality(
         &mut self,
         measurer: &dyn LabelMeasurer,
+    ) -> Result<RenderWithQuality, CoreError> {
+        self.render_with_quality_for_labels(measurer, true, true)
+    }
+
+    pub fn render_with_quality_for_labels(
+        &mut self,
+        measurer: &dyn LabelMeasurer,
+        include_axis_labels: bool,
+        include_node_labels: bool,
     ) -> Result<RenderWithQuality, CoreError> {
         let tf = ViewportTransform::from_viewport(&self.viewport);
         self.evaluate_dirty_nodes(&tf)?;
@@ -531,7 +550,14 @@ impl SceneSession {
             &mut pending_labels,
         )?;
 
-        // 3. Run deterministic 8-direction collision-avoiding label placement
+        // 3. Run deterministic 8-direction collision-avoiding label placement for visible labels
+        pending_labels.retain(|lbl| {
+            if lbl.source.is_some() {
+                include_node_labels
+            } else {
+                include_axis_labels
+            }
+        });
         let placed = obstacles.place_all(pending_labels);
         for p in placed {
             if let Some(id) = &p.source {

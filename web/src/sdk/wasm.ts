@@ -21,6 +21,13 @@ interface FigraWasmExports {
   figra_session_set_free_point(handle: number, ptr: number, len: number): bigint;
   figra_session_render(handle: number): bigint;
   figra_session_hit_test(handle: number, x: number, y: number, radiusPx: number): bigint;
+  figra_session_hit_test_filtered?(
+    handle: number,
+    x: number,
+    y: number,
+    radiusPx: number,
+    includeLabels: number,
+  ): bigint;
   figra_session_destroy(handle: number): void;
   figra_session_set_camera3d(handle: number, ptr: number, len: number): bigint;
   figra_compile_dsl?(ptr: number, len: number): bigint;
@@ -104,11 +111,17 @@ export class FigraSession {
     return this.wasm._decodePacked<DisplayList>(this.wasm._exports.figra_session_render(h));
   }
 
-  hitTest(x: number, y: number, radiusPx = 10): HitResult | null {
+  hitTest(x: number, y: number, radiusPx = 10, includeLabels = true): HitResult | null {
     const h = this.ensureActive();
-    return this.wasm._decodePacked<HitResult | null>(
-      this.wasm._exports.figra_session_hit_test(h, x, y, radiusPx),
-    );
+    const packed =
+      !includeLabels && this.wasm._exports.figra_session_hit_test_filtered
+        ? this.wasm._exports.figra_session_hit_test_filtered(h, x, y, radiusPx, 0)
+        : this.wasm._exports.figra_session_hit_test(h, x, y, radiusPx);
+    const hit = this.wasm._decodePacked<HitResult | null>(packed);
+    if (!includeLabels && hit?.kind === 'label') {
+      return null;
+    }
+    return hit;
   }
 
   dispose(): void {

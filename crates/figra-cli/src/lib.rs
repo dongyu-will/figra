@@ -5,7 +5,7 @@ use figra_core::{
 };
 use figra_dsl::{DslCompileReport, compile_dsl_with_diagnostics};
 use figra_scene::{Scene, ThemeMode};
-use figra_svg::{SvgOptions, render_display_list_svg};
+use figra_svg::{LabelVisibility, SvgOptions, render_display_list_svg};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
@@ -38,8 +38,17 @@ pub fn render_source_to_svg(
     if let Some(t) = theme {
         session.set_theme(t);
     }
+    let (include_axis_labels, include_node_labels) = match svg_options.labels {
+        LabelVisibility::All => (true, true),
+        LabelVisibility::Axes => (true, false),
+        LabelVisibility::None => (false, false),
+    };
     let res = session
-        .render_with_quality(&HeuristicLabelMeasurer)
+        .render_with_quality_for_labels(
+            &HeuristicLabelMeasurer,
+            include_axis_labels,
+            include_node_labels,
+        )
         .map_err(|e| format!("render failed: {e}"))?;
     let svg = render_display_list_svg(&res.display_list, svg_options);
     let self_correction_prompt = (res.quality.status == QualityStatus::Fail)
@@ -410,5 +419,46 @@ mod tests {
                 assert_ne!(res.quality.status, QualityStatus::Fail);
             }
         }
+    }
+
+    #[test]
+    fn render_source_to_svg_respects_label_visibility_in_strict_quality_audit() {
+        let overlap_scene = r#"{
+            "viewport": { "width": 400, "height": 300, "x_range": [-2, 2], "y_range": [-2, 2] },
+            "axes": { "grid": true },
+            "nodes": [
+                { "id": "f", "kind": "function_plot", "expr": "x", "domain": [-2, 2] },
+                {
+                    "id": "L1",
+                    "kind": "label",
+                    "anchor": { "world": { "x": 0, "y": 0 } },
+                    "latex": "AlphaLabelLong",
+                    "placement": { "fixed": { "dx_px": 0, "dy_px": 0 } }
+                },
+                {
+                    "id": "L2",
+                    "kind": "label",
+                    "anchor": { "world": { "x": 0, "y": 0 } },
+                    "latex": "BetaLabelLong",
+                    "placement": { "fixed": { "dx_px": 2, "dy_px": 2 } }
+                }
+            ]
+        }"#;
+        let strict_all =
+            render_source_to_svg(overlap_scene, true, None, &SvgOptions::default()).unwrap();
+        assert_eq!(strict_all.quality.status, QualityStatus::Fail);
+
+        let strict_none = render_source_to_svg(
+            overlap_scene,
+            true,
+            None,
+            &SvgOptions {
+                labels: LabelVisibility::None,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(strict_none.quality.status, QualityStatus::Pass);
+        assert!(!strict_none.svg.contains("<text "));
     }
 }

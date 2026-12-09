@@ -5,7 +5,7 @@ mod stmt_3d;
 mod tokens;
 
 use attrs::ParsedAttrs;
-use directives::{parse_axes, parse_camera3d, parse_range, parse_size};
+use directives::{dsl_default_axes, parse_axes, parse_camera3d, parse_range, parse_size};
 use stmt_2d::{
     parse_angle_stmt, parse_area_stmt, parse_asymptote_stmt, parse_band_stmt, parse_brace_stmt,
     parse_cdf_stmt, parse_circle_stmt, parse_function_shorthand, parse_implicit_stmt,
@@ -23,9 +23,7 @@ use stmt_3d::{
 use tokens::{preprocess_statements, strip_kw};
 
 use crate::error::{DslCompileReport, DslError, suggest_closest};
-use figra_scene::{
-    AxesConfig, NodeId, NodeKind, Scene, SceneError, SceneNode, ThemeMode, Viewport,
-};
+use figra_scene::{NodeId, NodeKind, Scene, SceneError, SceneNode, ThemeMode, Viewport};
 use std::collections::HashSet;
 
 const COLOR_ROLES: &[&str] = &[
@@ -140,7 +138,7 @@ pub fn compile_dsl_with_diagnostics(source: &str) -> DslCompileReport {
             padding: Default::default(),
         },
         theme: ThemeMode::Light,
-        axes: Some(AxesConfig::default()),
+        axes: Some(dsl_default_axes()),
         camera3d: None,
         nodes: Vec::new(),
     };

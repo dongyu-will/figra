@@ -160,6 +160,15 @@ impl HitIndex {
     }
 
     pub fn hit_test(&self, screen_pt: ScreenPoint, radius_px: f64) -> Option<HitResult> {
+        self.hit_test_filtered(screen_pt, radius_px, true)
+    }
+
+    pub fn hit_test_filtered(
+        &self,
+        screen_pt: ScreenPoint,
+        radius_px: f64,
+        include_labels: bool,
+    ) -> Option<HitResult> {
         // Interactive points have highest priority, followed by regular points.
         let mut best_interactive: Option<HitResult> = None;
         let mut best_point: Option<HitResult> = None;
@@ -190,20 +199,22 @@ impl HitIndex {
             return best_point;
         }
 
-        // Next check labels
-        for (id, rect, wp) in &self.labels {
-            if screen_pt.x >= rect.x - 2.0
-                && screen_pt.x <= rect.right() + 2.0
-                && screen_pt.y >= rect.y - 2.0
-                && screen_pt.y <= rect.bottom() + 2.0
-            {
-                return Some(HitResult {
-                    node_id: id.clone(),
-                    distance_px: 0.0,
-                    world_point: *wp,
-                    kind: HitKind::Label,
-                    interactive: false,
-                });
+        // Next check labels when visible
+        if include_labels {
+            for (id, rect, wp) in &self.labels {
+                if screen_pt.x >= rect.x - 2.0
+                    && screen_pt.x <= rect.right() + 2.0
+                    && screen_pt.y >= rect.y - 2.0
+                    && screen_pt.y <= rect.bottom() + 2.0
+                {
+                    return Some(HitResult {
+                        node_id: id.clone(),
+                        distance_px: 0.0,
+                        world_point: *wp,
+                        kind: HitKind::Label,
+                        interactive: false,
+                    });
+                }
             }
         }
 

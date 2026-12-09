@@ -1,14 +1,17 @@
 export type ThemeMode = 'light' | 'dark';
 export type ThemePreference = ThemeMode | 'auto';
 export type SvgLabelMode = 'foreignObject' | 'text';
+export type LabelVisibility = 'all' | 'axes' | 'none';
 
 export interface ExportSvgOptions {
   labelMode?: SvgLabelMode;
   title?: string;
+  labels?: LabelVisibility;
 }
 
 export interface ExportPngOptions {
   scale?: number;
+  labels?: LabelVisibility;
 }
 
 export type ColorRole =

@@ -74,7 +74,7 @@ projection3d Dxy of par onto xy, coord=0, drops=4, color=secondary_curve, fill=s
 ## Distribution & Roadmap
 
 - **Single-Package Multi-Entry Web SDK (`figra`)**:
-  - `figra` — `<figra-diagram>` Custom Element (`dsl`, `theme="light|dark|auto"`, `responsive`, `lightbox`, `scroll-guard`, `exportSvg()`, `exportPng()`) + `FigraView` + `displayListToSvg`.
+  - `figra` — `<figra-diagram>` Custom Element (`dsl`, `theme="light|dark|auto"`, `transparent`, `labels="all|axes|none"`, `responsive`, `lightbox`, `scroll-guard`, `exportSvg()`, `exportPng()`) + `FigraView` + `displayListToSvg`.
   - `figra/markdown` — `markdownItFigra`, `remarkFigra`, `renderFigraBlockHtml`, `detectStreamingFigraFence`, `hydrateFigraMarkdown`.
   - `figra/solid` — `<FigraDiagram />` wrapper compatible with both SolidJS 2.0 (`createEffect` compute/apply + `onSettled`) and Solid 1.x.
   - `figra/wasm` & `figra/wasm/figra_wasm_slim.wasm` — Shared WASM loader and slim runtime (`~`dsl-only build).

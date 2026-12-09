@@ -20,8 +20,8 @@ Figra compiles compact declarative math DSL blocks (```` ```figra ````) into int
 2. **Use auto 3D framing**: For 3D scenes, write `axes off` + `camera auto yaw=-52 pitch=24 proj=persp(10) axes=true`.
 3. **Lock aspect ratio for circles & angles**: Add `aspect=lock` whenever circles, polar curves, vectors, or `right_angle` marks appear.
 4. **Declare dependencies in topological order**: Define curves/points before referencing them in `intersect(a, b [, selector])`, `foot`, `tangent`, `area`, `scan_arrow`, `projection3d`, or `segment`.
-5. **Keep calculus diagrams textbook-clean**: Add `scan_arrow` or `slice` only when illustrating sweep order or infinitesimal elements.
-6. **Write standard LaTeX without outer `$`**: e.g. `label="y=e^{-x}\\sin x"`, `label="D_{xy}"`.
+5. **Keep calculus diagrams textbook-clean**: Add `scan_arrow` or `slice` only when illustrating sweep order or infinitesimal elements; because DSL labels and numeric ticks are strictly opt-in (off by default), omit `ticks=auto` on symbolic-interval proofs (`[a, b]`) or write `xticks=(1:"a", 3:"b")`.
+6. **Labels are opt-in**: Explicitly add `x="x" y="y" origin="O"`, `ticks=auto`, or `label="..."` (standard LaTeX without outer `$`, e.g. `label="y=e^{-x}\\sin x"`) only when text should be displayed. Pass `labels: "all" | "axes" | "none"` at render time to filter labels without changing DSL.
 
 Read [`llms.txt`](../../llms.txt) for the compact syntax cheat sheet or [`docs/AI_DSL_SPEC.md`](../../docs/AI_DSL_SPEC.md) for the full specification.
 

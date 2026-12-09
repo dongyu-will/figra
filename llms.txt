@@ -12,7 +12,8 @@ Figra is an AI-native declarative math diagram language and pure Rust/WASM engin
 3. Add `aspect=lock` whenever circles, polar curves, vectors, or right-angle marks appear.
 4. Declare dependencies before references (topological order): curves/points first, then `intersect`, `foot`, `tangent`, `area`, `scan_arrow`, `projection3d`, `segment`.
 5. Keep calculus diagrams textbook-clean: only add `scan_arrow` or `slice` when explicitly illustrating sweep order or infinitesimal elements.
-6. Write standard LaTeX in `label="..."` without outer `$` (e.g. `label="y=e^{-x}\\sin x"`).
+6. **Labels are strictly opt-in (zero text by default)**: DSL omits `x`/`y`/`O` and numeric ticks unless explicitly specified (`x="x" y="y" origin="O"`, `ticks=auto`, or `label="..."`). Write standard LaTeX without outer `$` (e.g. `label="y=e^{-x}\\sin x"`).
+7. **Render-layer label filter**: hosts can override visibility via `<figra-diagram labels="all|axes|none">`, `figra-cli render --labels`, or `figra_render_svg` (`labels`).
 
 ## 3. Syntax Patterns (Cheat Sheet)
 
@@ -20,7 +21,7 @@ Figra is an AI-native declarative math diagram language and pure Rust/WASM engin
 ```text
 size 540 360
 range auto                       # or: range x 0..3*pi y auto aspect=lock
-axes grid=true x="x" y="y" origin="O"   # or: axes numberline / axes off
+axes grid=true x="x" y="y" origin="O" ticks=auto   # opt-in axis labels & ticks (default: zero text); or axes numberline / axes off
 camera auto yaw=-52 pitch=24 proj=persp(10) axes=true
 param a = 1.0 in -2..2 step 0.05
 ```

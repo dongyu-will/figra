@@ -65,7 +65,7 @@ projection3d Dxy of par onto xy, coord=0, drops=4, color=secondary_curve, fill=s
 ## 分发形态与演进方向
 
 - **单包多入口 Web SDK（`figra`）**：
-  - `figra` — `<figra-diagram>` 自定义元素（原生支持 `dsl`、`theme="light|dark|auto"`、`responsive`、`lightbox`、`scroll-guard`、`exportSvg()`、`exportPng()`）与 `FigraView` / `displayListToSvg`。
+  - `figra` — `<figra-diagram>` 自定义元素（原生支持 `dsl`、`theme="light|dark|auto"`、`transparent`、`labels="all|axes|none"`、`responsive`、`lightbox`、`scroll-guard`、`exportSvg()`、`exportPng()`）与 `FigraView` / `displayListToSvg`。
   - `figra/markdown` — `markdownItFigra`、`remarkFigra`、`renderFigraBlockHtml`、`detectStreamingFigraFence`、`hydrateFigraMarkdown`。
   - `figra/solid` — `<FigraDiagram />` 包装组件（原生兼容 SolidJS 2.0 `createEffect` 双阶段与 `onSettled` 清理返回值，并向下兼容 Solid 1.x）。
   - `figra/wasm` 与 `figra/wasm/figra_wasm_slim.wasm` — 共享 WASM 运行时与精简包体。

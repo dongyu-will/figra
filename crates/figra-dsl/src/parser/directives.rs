@@ -87,12 +87,27 @@ pub(super) fn parse_range(rest: &str, line: usize, vp: &mut Viewport) -> Result<
     Ok(())
 }
 
+pub(super) fn dsl_default_axes() -> AxesConfig {
+    AxesConfig {
+        mode: AxesMode::Cartesian2d,
+        show_axes: true,
+        grid: true,
+        arrows: true,
+        x_label: None,
+        y_label: None,
+        origin_label: None,
+        x_ticks: TickSpec::None,
+        y_ticks: TickSpec::None,
+        font_size: 13.0,
+    }
+}
+
 pub(super) fn parse_axes(rest: &str, line: usize) -> Result<Option<AxesConfig>, DslError> {
     let t = rest.trim();
     if t == "off" || t == "false" || t == "none" {
         return Ok(None);
     }
-    let mut cfg = AxesConfig::default();
+    let mut cfg = dsl_default_axes();
     for tok in split_space_tokens(t) {
         if tok == "numberline" || tok == "number_line" {
             cfg.mode = AxesMode::NumberLine;
@@ -128,6 +143,11 @@ pub(super) fn parse_axes(rest: &str, line: usize) -> Result<Option<AxesConfig>, 
             }
             "xticks" => cfg.x_ticks = parse_ticks(v, line)?,
             "yticks" => cfg.y_ticks = parse_ticks(v, line)?,
+            "ticks" => {
+                let spec = parse_ticks(v, line)?;
+                cfg.x_ticks = spec.clone();
+                cfg.y_ticks = spec;
+            }
             "font_size" => cfg.font_size = parse_f64(v, line, "font_size")?,
             other => {
                 return Err(DslError::new(

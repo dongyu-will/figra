@@ -12,6 +12,7 @@ import type {
   ExportSvgOptions,
   HitResult,
   LabelRequest,
+  LabelVisibility,
   ParamDef,
   PathCommand,
   SceneJson,
@@ -30,6 +31,8 @@ export interface FigraViewOptions {
   labelDraggable?: boolean;
   panZoomEnabled?: boolean;
   scrollGuard?: boolean;
+  transparent?: boolean;
+  labels?: LabelVisibility;
 }
 
 function labelKey(latex: string, fontSize: number): string {
@@ -55,6 +58,8 @@ export class FigraView {
   private _labelDraggable: boolean;
   private _panZoomEnabled: boolean;
   private _scrollGuard: boolean;
+  private _transparent: boolean;
+  private _labels: LabelVisibility;
   private hudTimer = 0;
   private selectedNodeId: string | null = null;
   private labelMeta = new WeakMap<
@@ -117,6 +122,8 @@ export class FigraView {
     this._labelDraggable = options.labelDraggable ?? false;
     this._panZoomEnabled = options.panZoomEnabled ?? true;
     this._scrollGuard = options.scrollGuard ?? false;
+    this._transparent = options.transparent ?? false;
+    this._labels = options.labels ?? 'all';
 
     this.root = document.createElement('div');
     this.root.className = 'figra-view';
@@ -206,6 +213,22 @@ export class FigraView {
     this.syncTouchAction();
   }
 
+  setTransparent(enabled: boolean): void {
+    if (this._transparent === enabled) return;
+    this._transparent = enabled;
+    if (this.lastDisplayList) {
+      this.paintDisplayList(this.lastDisplayList);
+    }
+  }
+
+  setLabels(labels: LabelVisibility): void {
+    if (this._labels === labels) return;
+    this._labels = labels;
+    if (this.lastDisplayList) {
+      this.paintDisplayList(this.lastDisplayList);
+    }
+  }
+
   private showHud(message: string, durationMs = 1400): void {
     this.hud.textContent = message;
     this.hud.dataset.visible = 'true';
@@ -282,7 +305,7 @@ export class FigraView {
       this.root.focus({ preventScroll: true });
       this.dragMoved = false;
       const { sx, sy } = localCoords(e);
-      const hit = this.session.hitTest(sx, sy, 14);
+      const hit = this.session.hitTest(sx, sy, 14, this._labels === 'all');
       if (hit?.interactive && hit.kind === 'point') {
         this.dragState = { mode: 'point', nodeId: hit.node_id };
         this.hoveredNodeId = hit.node_id;
@@ -329,7 +352,7 @@ export class FigraView {
         return;
       }
 
-      const hit = this.session.hitTest(sx, sy, 14);
+      const hit = this.session.hitTest(sx, sy, 14, this._labels === 'all');
       const nextHover = hit?.interactive ? hit.node_id : null;
       this.canvas.style.cursor = nextHover ? 'grab' : 'default';
       if (nextHover !== this.hoveredNodeId) {
@@ -390,7 +413,7 @@ export class FigraView {
       }
       if (this._interactive && this.session) {
         const { sx, sy } = localCoords(e);
-        const hit = this.session.hitTest(sx, sy, 14);
+        const hit = this.session.hitTest(sx, sy, 14, this._labels === 'all');
         this.hoveredNodeId = hit?.interactive ? hit.node_id : null;
         this.canvas.style.cursor = this.hoveredNodeId ? 'grab' : 'default';
       } else {
@@ -405,7 +428,7 @@ export class FigraView {
       }
       if (!moved && this._interactive && this.session && this.lastDisplayList && e.button === 0) {
         const { sx, sy } = localCoords(e);
-        const hit = this.session.hitTest(sx, sy, 14);
+        const hit = this.session.hitTest(sx, sy, 14, this._labels === 'all');
         if (hit?.node_id) {
           this.root.dispatchEvent(
             new CustomEvent('figra-interaction', {
@@ -846,7 +869,7 @@ export class FigraView {
 
   hitTest(x: number, y: number, radiusPx = 10): HitResult | null {
     if (!this.session) return null;
-    return this.session.hitTest(x, y, radiusPx);
+    return this.session.hitTest(x, y, radiusPx, this._labels === 'all');
   }
 
   redraw(): DisplayList {
@@ -873,14 +896,20 @@ export class FigraView {
     if (!this.lastDisplayList) {
       throw new Error('FigraView: no rendered diagram to export');
     }
-    return displayListToSvg(this.lastDisplayList, options);
+    return displayListToSvg(this.lastDisplayList, {
+      ...options,
+      labels: options?.labels ?? this._labels,
+    });
   }
 
   exportPng(options?: ExportPngOptions): Promise<Blob> {
     if (!this.lastDisplayList) {
       throw new Error('FigraView: no rendered diagram to export');
     }
-    return exportViewToPngBlob(this.canvas, this.lastDisplayList, options);
+    return exportViewToPngBlob(this.canvas, this.lastDisplayList, {
+      ...options,
+      labels: options?.labels ?? this._labels,
+    });
   }
 
   dispose(): void {
@@ -924,8 +953,12 @@ export class FigraView {
     if (ctx) {
       ctx.save();
       ctx.scale(dpr, dpr);
-      ctx.fillStyle = resolveColor(dl.background, dl.theme);
-      ctx.fillRect(0, 0, w, h);
+      if (this._transparent) {
+        ctx.clearRect(0, 0, w, h);
+      } else {
+        ctx.fillStyle = resolveColor(dl.background, dl.theme);
+        ctx.fillRect(0, 0, w, h);
+      }
 
       for (const item of dl.items) {
         if (item.kind === 'math_label') continue;
@@ -940,6 +973,12 @@ export class FigraView {
 
     for (const item of dl.items) {
       if (item.kind !== 'math_label') continue;
+      if (
+        this._labels === 'none' ||
+        (this._labels === 'axes' && item.source !== null)
+      ) {
+        continue;
+      }
       const key = labelKey(item.latex, item.font_size);
       const bucket = this.labelPool.get(key);
       let el = bucket?.pop();
@@ -1153,6 +1192,11 @@ export class FigraView {
         if (item.shape === 'solid') {
           ctx.fillStyle = resolveColor(item.fill, dl.theme);
           ctx.fill();
+        } else if (this._transparent) {
+          ctx.save();
+          ctx.globalCompositeOperation = 'destination-out';
+          ctx.fill();
+          ctx.restore();
         } else {
           ctx.fillStyle = resolveColor(dl.background, dl.theme);
           ctx.fill();

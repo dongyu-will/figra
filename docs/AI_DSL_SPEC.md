@@ -33,7 +33,10 @@
    - 坐标面投影：`projection3d Dxy of P onto xy`
 5. **默认保持教材级简洁（`scan_arrow` 与 `slice` 按需使用）**：
    - 二重积分图默认只画清晰边界曲线、阴影区域与关键交点；`scan_arrow` 穿线箭头和 `slice` 微元属于教学讲解辅助元素，不要每题默认都加，仅在明确演示换序/穿线方向或微元拆分时按需声明（如 `scan_arrow arr in D, dir=horizontal, at=0.55`），避免手算坐标拼线段。
-6. **标注简洁用标准 LaTeX**（无需外层 `$`）：如 `label="y = x^2"`、`label="A(1,1)"`、`label="D_{xy}"`。
+6. **标注按需显式声明（默认零文字）**：
+   - Figra DSL 默认不自动输出坐标轴字母（`x`/`y`/`O`）与数字刻度，画布保持纯几何图形；仅当你显式写 `x="x" y="y" origin="O"`、`ticks=auto`（或自定义刻度 `xticks=(1:"a", 3:"b")`）以及节点的 `label="..."` 时才渲染文字。
+   - `label="..."` 内使用标准 LaTeX（无需外层 `$`），如 `label="y = x^2"`、`label="A(1,1)"`、`label="D_{xy}"`。
+   - 渲染端可通过 `<figra-diagram labels="all|axes|none">`、`figra-cli render --labels` 或 `figra_render_svg` 的 `labels` 参数统一过滤或关闭所有文字。
 
 ---
 
@@ -43,7 +46,7 @@
 ```text
 size 540 360
 range auto                       # 或 range x 0..3*pi y auto aspect=lock
-axes grid=true x="x" y="y" origin="O"   # 或 axes numberline / axes off
+axes grid=true x="x" y="y" origin="O" ticks=auto   # 默认无轴字与数字刻度，按需开启；另有 axes numberline / axes off
 camera auto yaw=-52 pitch=24 proj=persp(9) axes=true
 param a = 1.0 in -2..2 step 0.05
 ```

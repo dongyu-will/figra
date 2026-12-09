@@ -234,4 +234,44 @@ mod tests {
                 .any(|i| matches!(i, figra_core::DisplayItem::ArrowHead { .. }))
         );
     }
+
+    #[test]
+    fn axes_ticks_shorthand_sets_both_x_and_y_ticks() {
+        let scene = compile_dsl("axes grid=true ticks=none\nf(x) = x^2 on 0..2").unwrap();
+        let axes = scene.axes.expect("axes should be enabled");
+        assert!(matches!(axes.x_ticks, figra_scene::TickSpec::None));
+        assert!(matches!(axes.y_ticks, figra_scene::TickSpec::None));
+    }
+
+    #[test]
+    fn dsl_omits_all_text_labels_by_default_until_opted_in() {
+        let bare = "size 400 300\nrange x -2..2 y -1..4\nf(x) = x^2 on -2..2";
+        let bare_scene = compile_dsl(bare).unwrap();
+        let mut bare_sess = SceneSession::new(CompiledScene::compile(bare_scene).unwrap());
+        let bare_dl = bare_sess.render(&HeuristicLabelMeasurer).unwrap();
+        assert!(
+            !bare_dl
+                .items
+                .iter()
+                .any(|it| matches!(it, figra_core::DisplayItem::MathLabel { .. })),
+            "DSL without explicit label/x/y/origin/ticks must emit zero MathLabel items"
+        );
+
+        let opted = "size 400 300\nrange x -2..2 y -1..4\naxes grid=true x=\"x\" y=\"y\" ticks=auto\nf(x) = x^2 on -2..2, label=\"y=x^2\"";
+        let opted_scene = compile_dsl(opted).unwrap();
+        let mut opted_sess = SceneSession::new(CompiledScene::compile(opted_scene).unwrap());
+        let opted_dl = opted_sess.render(&HeuristicLabelMeasurer).unwrap();
+        let texts: Vec<&str> = opted_dl
+            .items
+            .iter()
+            .filter_map(|it| match it {
+                figra_core::DisplayItem::MathLabel { latex, .. } => Some(latex.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert!(texts.contains(&"x"));
+        assert!(texts.contains(&"y"));
+        assert!(texts.contains(&"y=x^2"));
+        assert!(texts.len() > 3);
+    }
 }
