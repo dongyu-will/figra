@@ -4,12 +4,19 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+documentation.workspace = true
+keywords.workspace = true
+categories.workspace = true
+description = "Declarative AI-tolerant math diagram DSL compiler and diagnostics for Figra"
 
 [dependencies]
-figra-expr = { path = "../figra-expr" }
-figra-scene = { path = "../figra-scene" }
+figra-expr.workspace = true
+figra-scene.workspace = true
 serde = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
-figra-core = { path = "../figra-core" }
+figra-core.workspace = true

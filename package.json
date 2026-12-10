@@ -13,7 +13,9 @@
     "test": "pnpm --filter figra test",
     "test:e2e": "playwright test",
     "verify:pack": "node scripts/verify-pack.mjs",
-    "check": "pnpm build:sdk && pnpm build:playground && pnpm build:obsidian && pnpm typecheck && pnpm audit:unused && pnpm test"
+    "version:sync": "node scripts/set-version.mjs",
+    "version:check": "node scripts/set-version.mjs --check",
+    "check": "pnpm version:check && pnpm build:sdk && pnpm build:playground && pnpm build:obsidian && pnpm typecheck && pnpm audit:unused && pnpm test"
   },
   "devDependencies": {
     "@playwright/test": "1.65.1",

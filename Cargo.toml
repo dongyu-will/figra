@@ -16,8 +16,20 @@ version = "0.3.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 rust-version = "1.88"
+authors = ["Figra Contributors"]
+repository = "https://github.com/dongyu-will/figra"
+homepage = "https://github.com/dongyu-will/figra"
+documentation = "https://github.com/dongyu-will/figra#readme"
+keywords = ["math", "diagram", "dsl", "svg", "wasm"]
+categories = ["graphics", "mathematics", "visualization"]
 
 [workspace.dependencies]
+figra-scene = { path = "crates/figra-scene", version = "0.3.0" }
+figra-expr = { path = "crates/figra-expr", version = "0.3.0" }
+figra-core = { path = "crates/figra-core", version = "0.3.0" }
+figra-dsl = { path = "crates/figra-dsl", version = "0.3.0" }
+figra-svg = { path = "crates/figra-svg", version = "0.3.0" }
+figra-cli = { path = "crates/figra-cli", version = "0.3.0" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"

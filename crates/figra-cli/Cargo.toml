@@ -4,11 +4,18 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+documentation.workspace = true
+keywords.workspace = true
+categories.workspace = true
+description = "Headless CLI for compiling, auditing, evaluating, and rendering Figra diagrams"
 
 [dependencies]
-figra-core = { path = "../figra-core" }
-figra-dsl = { path = "../figra-dsl" }
-figra-scene = { path = "../figra-scene" }
-figra-svg = { path = "../figra-svg" }
+figra-core.workspace = true
+figra-dsl.workspace = true
+figra-scene.workspace = true
+figra-svg.workspace = true
 serde = { workspace = true }
 serde_json = { workspace = true }

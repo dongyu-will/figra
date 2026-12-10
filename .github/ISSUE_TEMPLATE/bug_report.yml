@@ -1,0 +1,50 @@
+name: Bug Report
+description: Report a DSL compilation, rendering, layout, SDK, CLI, or MCP bug.
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: Thanks for reporting a bug! Including a minimal `figra` DSL snippet helps us reproduce and fix it quickly.
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      options:
+        - DSL Compiler (`figra-dsl`)
+        - Math / Expression Engine (`figra-expr`)
+        - 2D / 3D Rendering & Layout (`figra-core`)
+        - Headless SVG Renderer (`figra-svg`)
+        - Web SDK / Markdown (`figra` / `<figra-diagram>`)
+        - CLI / MCP Server (`figra-cli` / `figra-mcp`)
+        - Obsidian Plugin (`obsidian-figra`)
+        - Playground / Documentation
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Version & Environment
+      description: Figra version/commit, OS, and browser (if applicable).
+      placeholder: "e.g. v0.3.0, macOS 15, Chrome 131"
+    validations:
+      required: true
+  - type: textarea
+    id: dsl
+    attributes:
+      label: Minimal Figra DSL or Scene Input
+      description: Paste the smallest DSL or Scene JSON snippet that reproduces the issue.
+      render: figra
+      placeholder: |
+        range auto
+        axes xy
+        f(x) = x^2 on -2..2
+    validations:
+      required: true
+  - type: textarea
+    id: behavior
+    attributes:
+      label: Expected vs. Actual Behavior
+      description: Describe what you expected, what happened instead, and any `figra-cli audit --json` output or console errors.
+    validations:
+      required: true

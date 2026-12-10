@@ -4,13 +4,20 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+documentation.workspace = true
+keywords.workspace = true
+categories.workspace = true
+description = "WebAssembly bindings for the Figra math diagram engine"
 
 [lib]
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-figra-scene = { path = "../figra-scene" }
-figra-core = { path = "../figra-core" }
-figra-dsl = { path = "../figra-dsl" }
+figra-scene.workspace = true
+figra-core.workspace = true
+figra-dsl.workspace = true
 serde.workspace = true
 serde_json.workspace = true

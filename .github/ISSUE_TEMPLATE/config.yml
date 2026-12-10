@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: GitHub Discussions
+    url: https://github.com/dongyu-will/figra/discussions
+    about: Ask DSL usage questions, share diagrams, or discuss ideas with the community.
+  - name: Live Playground
+    url: https://dongyu-will.github.io/figra/
+    about: Test Figra DSL snippets interactively before opening an issue.
+  - name: Security Vulnerability Report
+    url: https://github.com/dongyu-will/figra/security/advisories/new
+    about: Report security issues privately via GitHub Security Advisories.

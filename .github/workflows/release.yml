@@ -30,28 +30,15 @@ jobs:
         id: meta
         shell: bash
         run: |
+          node scripts/set-version.mjs --check
           node -e '
             const fs = require("node:fs");
-            const cargoToml = fs.readFileSync("Cargo.toml", "utf8");
-            const cargoMatch = cargoToml.match(/\[workspace\.package\][\s\S]*?^version\s*=\s*"([^"]+)"/m);
-            if (!cargoMatch) throw new Error("Failed to read workspace version from Cargo.toml");
-            const versions = {
-              "Cargo.toml": cargoMatch[1],
-              "packages/figra/package.json": JSON.parse(fs.readFileSync("packages/figra/package.json", "utf8")).version,
-              "apps/playground/package.json": JSON.parse(fs.readFileSync("apps/playground/package.json", "utf8")).version,
-              "integrations/obsidian-figra/package.json": JSON.parse(fs.readFileSync("integrations/obsidian-figra/package.json", "utf8")).version,
-              "integrations/obsidian-figra/manifest.json": JSON.parse(fs.readFileSync("integrations/obsidian-figra/manifest.json", "utf8")).version,
-            };
-            const unique = new Set(Object.values(versions));
-            if (unique.size !== 1) {
-              throw new Error("Version mismatch across workspace: " + JSON.stringify(versions, null, 2));
-            }
-            const ver = [...unique][0];
+            const ver = fs.readFileSync("VERSION", "utf8").trim();
             const ref = process.env.GITHUB_REF || "";
             const isTag = ref.startsWith("refs/tags/v");
             const tag = isTag ? ref.slice("refs/tags/".length) : `v${ver}`;
             if (isTag && tag !== `v${ver}`) {
-              throw new Error(`Tag ${tag} does not match unified workspace version v${ver}`);
+              throw new Error(`Tag ${tag} does not match VERSION v${ver}`);
             }
             const out = process.env.GITHUB_OUTPUT;
             fs.appendFileSync(out, `tag=${tag}\n`);
@@ -76,6 +63,9 @@ jobs:
           components: rustfmt, clippy
 
       - uses: Swatinem/rust-cache@v2
+
+      - name: Verify Cargo.lock matches manifests
+        run: cargo metadata --locked --format-version 1 > /dev/null
 
       - name: Install JS dependencies
         run: pnpm install --frozen-lockfile

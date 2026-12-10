@@ -4,11 +4,18 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+documentation.workspace = true
+keywords.workspace = true
+categories.workspace = true
+description = "Core 2D/3D layout, label placement, quality audit, and display list engine for Figra"
 
 [dependencies]
 earcutr = "0.5.0"
-figra-scene = { path = "../figra-scene" }
-figra-expr = { path = "../figra-expr" }
+figra-scene.workspace = true
+figra-expr.workspace = true
 i_overlay = "9.2.1"
 serde.workspace = true
 thiserror.workspace = true

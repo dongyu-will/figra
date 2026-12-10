@@ -1,0 +1,25 @@
+name: Feature Request
+description: Propose a new mathematical primitive, DSL syntax, renderer capability, or integration.
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: use-case
+    attributes:
+      label: Use Case / STEM Domain
+      description: What mathematical, physics, engineering, or teaching diagram are you trying to create?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed DSL Syntax or API
+      description: Show how you would ideally write this in Figra DSL or call it via the SDK/CLI.
+      render: figra
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives Considered
+      description: Any current workarounds or references from other tools (TikZ, Desmos, Matplotlib, Mermaid, etc.).
