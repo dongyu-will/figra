@@ -1,54 +1,101 @@
 # Figra
 
-> **AI-native declarative math & STEM scientific diagram language & pure Rust/WASM engine — *"Mermaid for Math & STEM"*.**
+### Mermaid for Math & STEM
 
-[**Live Playground**](https://dongyu-will.github.io/figra/) · [中文文档](./README.zh-CN.md) · [AI DSL Spec](./docs/AI_DSL_SPEC.md) · [Integrations](./docs/INTEGRATIONS.md) · [Benchmarks](./benchmarks/README.md) · [LLM Quick Ref (`llms.txt`)](./llms.txt) · [Roadmap](./PRODUCT.md)
+`Open Source (MIT / Apache-2.0)` · `Rust / WASM` · `AI-native` · `Interactive 2D / 3D`
 
-Figra turns compact, human- and LLM-readable math & STEM DSL blocks (```` ```figra ````) into interactive 2D/3D scientific diagrams in the browser—covering calculus, geometry, physics, optics, electromagnetism, signal/control, and ML—complete with KaTeX labels, automatic viewport inference, and a **deterministic quality audit gate** that enables LLM self-correction loops.
+> **An open-source, AI-native diagram language and Rust/WASM engine that turns declarative text into interactive, verifiable 2D and 3D scientific diagrams.**
+>
+> *Write less. Visualize more.*
+
+[**Live Playground**](https://dongyu-will.github.io/figra/) · [**Releases (v0.3.0)**](https://github.com/dongyu-will/figra/releases/tag/v0.3.0) · [中文文档](./README.zh-CN.md) · [DSL Spec](./docs/AI_DSL_SPEC.md) · [Integrations](./docs/INTEGRATIONS.md) · [Benchmarks](./benchmarks/README.md) · [`llms.txt`](./llms.txt)
+
+---
+
+## Showcase
 
 <table>
   <tr>
     <td align="center" width="33%">
       <picture>
         <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/damped-sine-dark.svg" />
-        <img src="./docs/assets/damped-sine-light.svg" alt="Damped sine integral area" />
+        <img src="./docs/assets/damped-sine-light.svg" alt="2D Calculus: Damped sine integral areas" />
       </picture>
       <br /><sub><b>2D Calculus</b> · Signed areas &amp; auto range</sub>
     </td>
     <td align="center" width="33%">
       <picture>
         <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/paraboloid-proj-dark.svg" />
-        <img src="./docs/assets/paraboloid-proj-light.svg" alt="3D paraboloid and xy projection" />
+        <img src="./docs/assets/paraboloid-proj-light.svg" alt="3D Surface and xy projection" />
       </picture>
       <br /><sub><b>3D Surface &amp; Projection</b> · Auto camera</sub>
     </td>
     <td align="center" width="33%">
       <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/polar-lune-dark.svg" />
-        <img src="./docs/assets/polar-lune-light.svg" alt="Polar lune double integral" />
+        <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/step-teaching-dark.svg" />
+        <img src="./docs/assets/step-teaching-light.svg" alt="Step-by-step derivative, tangent, and integral construction" />
       </picture>
-      <br /><sub><b>Polar Regions</b> · Swept rays &amp; angle arc</sub>
+      <br /><sub><b>Step-by-Step Teaching</b> · Progressive construction</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="33%">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/inclined-plane-fbd-dark.svg" />
+        <img src="./docs/assets/inclined-plane-fbd-light.svg" alt="Physics mechanics inclined plane free-body diagram" />
+      </picture>
+      <br /><sub><b>Physics · Mechanics</b> · Parametric free-body diagram</sub>
+    </td>
+    <td align="center" width="33%">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/am-modulation-dark.svg" />
+        <img src="./docs/assets/am-modulation-light.svg" alt="Signal processing AM carrier and modulation envelope" />
+      </picture>
+      <br /><sub><b>Signal Processing</b> · AM carrier &amp; envelope</sub>
+    </td>
+    <td align="center" width="33%">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/experimental-fit-dark.svg" />
+        <img src="./docs/assets/experimental-fit-light.svg" alt="Experimental decay fit with error bars" />
+      </picture>
+      <br /><sub><b>Experimental Data</b> · Decay fit &amp; error bars</sub>
     </td>
   </tr>
 </table>
 
+*All six showcase diagrams above are rendered directly from Figra DSL via `figra-cli render --strict`.*
+
+---
+
 ## Why Figra?
 
-| Tool | Declarative Text | Browser Interactive (2D/3D) | LLM-Friendly & Self-Healing | Math Calculus & Geometry |
+AI models can write code far more reliably than they can draw accurate math pixels—yet traditional plotting tools force a bad trade-off between static bitmaps, heavy Python runtimes, verbose LaTeX macros, or closed GUI apps.
+
+**Figra makes math and scientific diagrams behave like code: easy to write, generate, verify, edit, and interact with.**
+
+| Capability | What Figra Does |
+| --- | --- |
+| **Authoring** | Concise declarative text (` ```figra `) instead of manual dragging or boilerplate plotting code |
+| **AI Generation** | LLM-tolerant DSL (`x**2`, `|x|`, `π`, `\frac`, implicit multiplication) with `range auto` and `camera auto` |
+| **Quality Gate** | Automatic label placement and a deterministic 8-check quality audit with `self_correction_prompt` |
+| **Math Evaluation** | Real symbolic expressions, derivatives, integrals, intersections, and geometric constraints |
+| **Interactivity** | Live 2D pan/zoom, 3D orbit, parameter sliders, draggable points, and step-by-step teaching |
+| **Embedding** | Framework-agnostic `<figra-diagram>` Web Component, Markdown plugins, and headless SVG |
+| **Deployment** | Runs 100% locally in the browser via Rust/WASM—no backend server required |
+
+| Tool | Declarative Text | Browser Interactive (2D/3D) | AI-Friendly & Verifiable | Math & STEM Primitives |
 | --- | --- | --- | --- | --- |
 | **Mermaid** | Yes | Flowcharts / UML | Yes | No |
-| **TikZ / Asymptote** | Verbose | Static PDF/SVG | Fragile for LLMs | High |
-| **Desmos / GeoGebra** | Proprietary GUI/JSON | Yes | Closed / No audit loop | High |
-| **Matplotlib** | Python code | Static bitmap | Needs Python runtime | General |
-| **Figra** | **Compact DSL** | **Yes (Rust/WASM)** | **Built-in compiler + 8-check QA** | **Calculus, ODEs, 3D, Prob, LinAlg** |
+| **TikZ / Asymptote** | Verbose | Static PDF / SVG | Fragile for LLMs | High |
+| **Desmos / GeoGebra** | Closed GUI / JSON | Yes | No open audit loop | High |
+| **Matplotlib** | Python code | Static bitmap | Requires Python runtime | General |
+| **Figra** | **Compact DSL** | **Yes (Rust / WASM)** | **Compiler + 8-check QA** | **Calculus, Geometry, Physics, 3D, Signals** |
 
-### Core Pillars
-1. **AI-Tolerant Declarative DSL**: Normalizes common LLM quirks (`x**2`, `|x|`, `π`, `\frac`, `\sqrt`, `e^{-x}`, superscript `x²`, implicit multiplication) and infers viewports automatically via `range auto` / `camera auto`.
-2. **Deterministic Audit & Self-Healing**: Collects multi-error compiler diagnostics (with edit-distance `suggestions`) and runs an 8-check geometric & label quality gate ([`crates/figra-core/src/quality.rs`](./crates/figra-core/src/quality.rs)), emitting structured `self_correction_prompt` feedback.
-3. **Pure `#![forbid(unsafe_code)]` Rust Kernel**: Static diagrams and interactive scenes (slider `param`s, draggable points, 2D pan/zoom, 3D orbit) share a single topological DAG evaluator and platform-agnostic `DisplayList`.
-4. **KaTeX Labels + Collision-Free Placement**: Measures real math typography via the thin `LabelMeasurer` interface and places labels across 8 directions without overlapping curves or other labels.
+---
 
-## Quick DSL Example
+## 30-Second Quick Start
+
+Describe curves, shaded regions, or 3D surfaces in a few lines—and let Figra infer bounds, camera framing, and non-overlapping KaTeX labels automatically:
 
 ```figra
 size 540 360
@@ -61,90 +108,97 @@ area A2 between 0 and f on pi..2*pi, fill=accent, fill_opacity=0.28
 area A3 between f and 0 on 2*pi..3*pi, fill=shaded_fill, fill_opacity=0.28
 ```
 
-3D surfaces, solids of revolution, and coordinate-plane projections are just as concise:
+3D surfaces, projections, and STEM schematics are just as compact:
 
 ```figra
 size 540 380
-range x -2..2 y -2..2 aspect=lock
-axes off
 camera auto yaw=-52 pitch=25 proj=persp(10) axes=true axis_len=2.2
 
-surface3d par: z = x^2 + y^2 on x=-1.2..1.2, y=-1.2..1.2, grid=12x12, color=primary_curve, fill=primary_curve, fill_opacity=0.16, label="z=x^2+y^2"
+surface3d par: z = x^2 + y^2 on -1.2..1.2, grid=12x12, color=primary_curve, fill=primary_curve, fill_opacity=0.16, label="z=x^2+y^2"
 projection3d Dxy of par onto xy, coord=0, drops=4, color=secondary_curve, fill=shaded_fill, fill_opacity=0.24, label="D_{xy}"
 ```
 
-*The showcase SVGs at the top are rendered directly from these blocks (and [`02_polar_lune.json`](./fixtures/calculus/02_polar_lune.json)) via `figra-cli render --strict`.*
+Try editing these live—along with physics, optics, signals, ML, and step-by-step teaching examples—in the [**Live Playground**](https://dongyu-will.github.io/figra/).
 
-## Workspace Architecture
+---
 
-| Crate / Dir | Responsibility |
-| --- | --- |
-| [`crates/figra-scene`](./crates/figra-scene) | `Scene` IR, 39 `NodeKind` primitives, single-source traversal, structural validation |
-| [`crates/figra-expr`](./crates/figra-expr) | LLM-tolerant math normalization, AST evaluation, derivatives/integrals, asymptote-safe sampling |
-| [`crates/figra-core`](./crates/figra-core) | Topological DAG engine, auto-viewport, 8-dir label placement, 3D projection, `DisplayList`, `QualityReport` |
-| [`crates/figra-dsl`](./crates/figra-dsl) | Line-level DSL compiler, syntax desugaring, multi-error diagnostics & suggestions |
-| [`crates/figra-wasm`](./crates/figra-wasm) | Single-build WASM FFI adapter exposing `SceneSession`, `compile_dsl`, and `audit_dsl` |
-| [`crates/figra-svg`](./crates/figra-svg) | Pure Rust headless SVG renderer over `DisplayList` / `Scene` (themes, patterns, Unicode/LaTeX labels) |
-| [`crates/figra-cli`](./crates/figra-cli) | Headless `figra-cli audit`, `eval`, and `render` CLI with `self_correction_prompt` & SVG output |
-| [`crates/figra-mcp`](./crates/figra-mcp) | Pure Rust stdio MCP server (`figra_compile`, `figra_audit`, `figra_render_svg`, `figra_dsl_spec`) |
-| [`packages/figra/`](./packages/figra) | Publishable `<figra-diagram>` Web SDK (`figra`, `figra/markdown`, `wasm/figra.wasm`) |
-| [`apps/playground/`](./apps/playground) | Interactive Playground & benchmark gallery app consuming `figra` |
-| [`integrations/obsidian-figra/`](./integrations/obsidian-figra) | Offline Obsidian plugin rendering ```` ```figra ```` blocks with `figra.wasm` |
-| [`skills/figra/`](./skills/figra/SKILL.md) & [`benchmarks/`](./benchmarks/README.md) | Official Agent Skill & public LLM Math-Diagram Benchmark harness |
+## Core Capabilities
 
-## Distribution & Roadmap
+- **Declarative & AI-Ready**: Compact line-oriented DSL that normalizes common math notation, infers viewports (`range auto` / `camera auto`), and keeps labels opt-in with real KaTeX sizing and 8-direction collision avoidance.
+- **Interactive 2D / 3D & Step-by-Step Teaching**: Parameter sliders (`param`), draggable constrained points, 2D pan/zoom, 3D camera orbit, click-to-highlight, and progressive `step` playback—all powered by one engine.
+- **Deterministic Verification & AI Self-Correction**: Compiles with multi-error diagnostics and spelling `suggestions`, then runs an 8-check geometry and label quality audit to return structured `self_correction_prompt` feedback for LLM retry loops.
+- **Embed Anywhere with Zero Backend**: Runs entirely client-side in WASM for web apps and Markdown sites, or headlessly via CLI/MCP to emit theme-aware standalone SVGs.
 
-- **npm Package (`figra`, v0.3.0 public preview)**:
-  - `figra` — `<figra-diagram>` Custom Element (`dsl`, `scene`, `theme="light|dark|auto"`, `transparent`, `labels="all|axes|none"`, `interactive`, `responsive`, `lightbox`, `scroll-guard`, `step`, `highlight`, `step-controls`, `click-highlight`, plus `exportSvg()`, `exportPng()`, `setStep()`, `setHighlightedNodes()`, `setNodeVisible()`, `getTeachingState()`), `FigraView`, `displayListToSvg`, and `FigraWasm` / `configureFigraRuntime`.
-  - `figra/markdown` — `markdownItFigra`, `remarkFigra`, `renderFigraBlockHtml`, `detectStreamingFigraFence`, `hydrateFigraMarkdown`.
-  - `figra/wasm/figra.wasm` — Single self-contained Rust/WASM runtime (`~483 KiB` gzipped from `wasm-release`, smaller with `wasm-opt`), auto-located via `import.meta.url` with zero manual copying in Vite, Astro, VitePress, Webpack, or CDNs. Verified across Chromium, WebKit, and Firefox.
-- **GitHub Releases & AI Agent Ecosystem**:
-  - Prebuilt `figra-cli` and `figra-mcp` release binaries (Linux, macOS, Windows), official Agent Skill ([`skills/figra/SKILL.md`](./skills/figra/SKILL.md)), and public LLM Math & STEM Benchmark ([`benchmarks/`](./benchmarks/README.md)) covering 64 scenes and 38 numerical/geometric semantic assertions.
-  - Offline `integrations/obsidian-figra` plugin (community marketplace distribution planned post-preview) and VitePress / Astro / Web integration guides ([`docs/INTEGRATIONS.md`](./docs/INTEGRATIONS.md)).
-- **Roadmap**:
-  - **v0.3.0 (Public Preview)**: Stability, cross-browser compatibility, standalone distribution, and external developer onboarding.
-  - **v0.4.0**: Real-world user feedback fixes and AI diagramming workflow polish.
-  - **v0.5.0 – v0.9.0**: Demand-driven ecosystem capabilities and API convergence.
-  - **v1.0.0**: Frozen DSL specification and public API with backward-compatibility commitment.
+---
 
-See [`PRODUCT.md`](./PRODUCT.md) for full details.
+## Installation & Ecosystem
 
-## Local Development & Verification
+### Web SDK (`<figra-diagram>` & `figra/markdown`)
+
+Install the verified **v0.3.0** release package directly from [GitHub Releases](https://github.com/dongyu-will/figra/releases/tag/v0.3.0):
 
 ```bash
-# Run full quality gate (cargo fmt, clippy/-D warnings, workspace tests, wasm + sdk + playground + obsidian + knip)
-./scripts/check.sh
-
-# Run cross-browser E2E & renderer parity tests (Chromium, WebKit, Firefox)
-pnpm test:e2e
-
-# Verify standalone npm package install, Node ESM, tsc, Vite bundling & 3-browser rendering
-pnpm verify:pack
-
-# Run headless 64-scene benchmark & 38-scene semantic evaluation
-cargo run -p figra-cli -- eval fixtures/benchmark/calculus_26.jsonl --strict
-cargo run -p figra-cli -- eval fixtures/benchmark/math_suite_16.jsonl --strict
-cargo run -p figra-cli -- eval fixtures/benchmark/geometry_teaching_10.jsonl --strict
-cargo run -p figra-cli -- eval fixtures/benchmark/stem_showcase_8.jsonl --strict
-cargo run -p figra-cli -- eval fixtures/benchmark/stem_v03_4.jsonl --strict
-node benchmarks/run_benchmark.mjs --prompts benchmarks/prompts_stem_12.jsonl --mock-jsonl fixtures/benchmark/stem_showcase_8.jsonl --mock-jsonl fixtures/benchmark/stem_v03_4.jsonl
-node benchmarks/run_benchmark.mjs --perf
-
-# Audit a single .figra file from stdin
-cargo run -p figra-cli -- audit - --json < my_diagram.figra
-
-# Render a .figra or .json scene to headless SVG
-cargo run -p figra-cli -- render - -o diagram.svg --theme dark --strict < my_diagram.figra
-
-# Start local Playground & benchmark gallery
-pnpm dev
+npm install https://github.com/dongyu-will/figra/releases/download/v0.3.0/figra-0.3.0.tgz
 ```
 
-## License
+> [!NOTE]
+> `npm install figra` and CDN shortcuts (`esm.sh/figra`) will become active once `figra` is published to the npmjs.com registry. Until then, use the GitHub Release tarball above.
 
-Dual-licensed under either of:
+Register the `<figra-diagram>` Custom Element with zero manual WASM copying:
 
-- MIT License ([`LICENSE-MIT`](./LICENSE-MIT))
-- Apache License, Version 2.0 ([`LICENSE-APACHE`](./LICENSE-APACHE))
+```ts
+import 'katex/dist/katex.min.css';
+import { registerFigraElement } from 'figra';
+
+registerFigraElement();
+```
+
+```html
+<figra-diagram
+  dsl="range auto&#10;axes xy&#10;f(x) = x^2 on -2..2, color=primary_curve, label=&quot;y=x^2&quot;"
+  theme="auto"
+  responsive
+  lightbox
+  scroll-guard
+></figra-diagram>
+```
+
+See [`packages/figra/README.md`](./packages/figra/README.md) for the full SDK API (`exportSvg`, `exportPng`, `setStep`, `setHighlightedNodes`, runtime configuration).
+
+### Ecosystem Integrations
+
+- **Markdown & Static Sites (`figra/markdown`)**: `markdownItFigra`, `remarkFigra`, and streaming AI Markdown hydration for VitePress, Astro, React, Vue, and Svelte — see [`docs/INTEGRATIONS.md`](./docs/INTEGRATIONS.md).
+- **Prebuilt CLI & MCP Binaries**: Download `figra-cli` (batch audit, semantic eval, headless SVG render) and `figra-mcp` (stdio MCP server for AI agents) for Linux, macOS, and Windows from [GitHub Releases (v0.3.0)](https://github.com/dongyu-will/figra/releases/tag/v0.3.0).
+- **AI Agent Tooling**: Compact LLM cheat sheet in [`llms.txt`](./llms.txt), full syntax reference in [`docs/AI_DSL_SPEC.md`](./docs/AI_DSL_SPEC.md), and official compile-audit-retry workflow in [`skills/figra/SKILL.md`](./skills/figra/SKILL.md).
+- **Obsidian Plugin**: Offline vault rendering for ```` ```figra ```` blocks in [`integrations/obsidian-figra/README.md`](./integrations/obsidian-figra/README.md).
+
+---
+
+## Performance & Reliability
+
+Verified **v0.3.0** metrics (full reproduction steps in [`benchmarks/README.md`](./benchmarks/README.md)):
+
+- **Sub-2 ms CLI Audit & Render**: Measured across **64 scenes × 5 runs** (Apple M5 release CLI): `figra-cli audit` averages **1.63 ms** (**1.88 ms** P95); `figra-cli render` averages **1.72 ms** (**2.09 ms** P95).
+- **38/38 Semantic Reference Assertions Passing**: Covering `math_suite_16` (16), `geometry_teaching_10` (10), and `stem_12` (12) numerical & geometric checks.
+- **Single Self-Contained WASM Runtime**: `~483 KiB` gzipped (`wasm-release`), verified end-to-end across **Chromium, WebKit, and Firefox**.
+
+---
+
+## License & Contributing
+
+Figra is dual-licensed under either of:
+
+- **MIT License** ([`LICENSE-MIT`](./LICENSE-MIT))
+- **Apache License, Version 2.0** ([`LICENSE-APACHE`](./LICENSE-APACHE))
 
 at your option.
+
+### Local Development
+
+```bash
+./scripts/check.sh   # Full Rust + WASM + SDK + Playground + Obsidian + knip gate
+pnpm dev             # Start local Playground & benchmark gallery
+pnpm test:e2e        # Run 3-browser Playwright E2E & renderer parity suite
+```
+
+Maintainer & contributor reference docs: [`PRODUCT.md`](./PRODUCT.md) (scope & roadmap) · [`AGENTS.md`](./AGENTS.md) (architecture & engineering rules) · [`DESIGN.md`](./DESIGN.md) (visual tokens & layout design).

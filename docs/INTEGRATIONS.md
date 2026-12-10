@@ -1,6 +1,19 @@
 # Figra Ecosystem Integrations
 
-Complete recipes for embedding ```` ```figra ```` math diagrams across static site generators, web frameworks, Obsidian, and AI agents.
+Complete recipes for embedding ```` ```figra ```` math & STEM diagrams across static site generators, web frameworks, Obsidian, and AI agents.
+
+## 0. Installation
+
+Install the verified **v0.3.0** Web SDK tarball directly from [GitHub Releases](https://github.com/dongyu-will/figra/releases/tag/v0.3.0):
+
+```bash
+npm install https://github.com/dongyu-will/figra/releases/download/v0.3.0/figra-0.3.0.tgz
+```
+
+> [!NOTE]
+> `npm install figra` from the npmjs.com registry will be enabled after npm publication completes; use the GitHub Release tarball above in the meantime.
+
+For headless SVG generation or AI agent tooling, download prebuilt `figra-cli` and `figra-mcp` binaries for Linux, macOS, or Windows from [GitHub Releases (v0.3.0)](https://github.com/dongyu-will/figra/releases/tag/v0.3.0).
 
 ## 1. VitePress (`figra/markdown`)
 
