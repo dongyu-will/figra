@@ -18,7 +18,7 @@
     "check": "pnpm version:check && pnpm build:sdk && pnpm build:playground && pnpm build:obsidian && pnpm typecheck && pnpm audit:unused && pnpm test"
   },
   "devDependencies": {
-    "@playwright/test": "1.65.1",
+    "@playwright/test": "1.65.2",
     "knip": "^6.53.0",
     "typescript": "^5.7.3"
   }
