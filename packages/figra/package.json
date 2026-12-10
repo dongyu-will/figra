@@ -1,6 +1,6 @@
 {
   "name": "figra",
-  "version": "0.1.0",
+  "version": "0.3.0",
   "license": "MIT OR Apache-2.0",
   "description": "AI-native declarative math diagram language and pure Rust/WASM engine",
   "homepage": "https://github.com/dongyu-will/figra#readme",

@@ -1,6 +1,6 @@
 # figra
 
-> **AI-native declarative math diagram language & pure Rust/WASM engine — *"Mermaid for Math"*.**
+> **AI-native declarative math & STEM scientific diagram language & pure Rust/WASM engine — *"Mermaid for Math & STEM"*.**
 
 [GitHub Repository](https://github.com/dongyu-will/figra) · [Live Playground](https://dongyu-will.github.io/figra/) · [AI DSL Spec](https://github.com/dongyu-will/figra/blob/main/docs/AI_DSL_SPEC.md) · [Integrations](https://github.com/dongyu-will/figra/blob/main/docs/INTEGRATIONS.md)
 
@@ -31,7 +31,11 @@ registerFigraElement();
 ></figra-diagram>
 ```
 
-Use `configureFigraRuntime({ wasmUrl })` or `configureFigraRuntime({ wasmSource })` if you self-host `figra.wasm` at a custom path or load bytes manually.
+### Element Attributes & Methods
+
+- **Attributes**: `dsl`, `scene`, `theme="light|dark|auto"`, `width`, `height`, `wasm-url`, `interactive`, `label-draggable`, `pan-zoom-enabled`, `responsive`, `lightbox`, `scroll-guard`, `transparent`, `labels="all|axes|none"`, `step`, `highlight`, `step-controls="auto|true|false"`, `click-highlight`.
+- **Methods**: `exportSvg(opts?)`, `exportPng(opts?)`, `setParam(id, value)`, `setStep(step)`, `setHighlightedNodes(ids)`, `setNodeVisible(id, visible)`, `resetVisibility()`, `getTeachingState()`.
+- **Runtime config**: Use `configureFigraRuntime({ wasmUrl })` or `configureFigraRuntime({ wasmSource })` if you self-host `figra.wasm` at a custom path or load raw WASM bytes manually.
 
 ## CDN / No-Build HTML
 
@@ -54,7 +58,7 @@ f(x) = x^2 on -2..2, color=primary_curve, label=&quot;y=x^2&quot;"
 
 ## Markdown Integration (`figra/markdown`)
 
-Supports `markdown-it` (`markdownItFigra`), `remark` (`remarkFigra`), streaming LLM fences (`detectStreamingFigraFence`), and client hydration (`hydrateFigraMarkdown`). See the [Integrations Guide](https://github.com/dongyu-will/figra/blob/main/docs/INTEGRATIONS.md) for VitePress and Astro recipes.
+Exports `markdownItFigra`, `remarkFigra`, `renderFigraBlockHtml`, `detectStreamingFigraFence`, and `hydrateFigraMarkdown`. See the [Integrations Guide](https://github.com/dongyu-will/figra/blob/main/docs/INTEGRATIONS.md) for VitePress, Astro, and streaming AI Markdown recipes.
 
 ## License
 

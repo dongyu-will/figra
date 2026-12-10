@@ -8,7 +8,7 @@ Figra is an AI-native declarative math & STEM scientific diagram language and pu
 
 ## 2. Golden Rules for First-Pass Success
 1. Prefer `range auto` or `range x <lo>..<hi> y auto` — never hand-compute function ranges.
-2. For 3D scenes, write `axes off` + `camera auto yaw=-52 pitch=24 proj=persp(10) axes=true`.
+2. For 3D scenes, 3D nodes automatically enable `camera auto axes=true` and turn off 2D axes (override view with `camera auto yaw=-52 pitch=24 proj=persp(10) axes=true`, or opt back in with `axes on`).
 3. Add `aspect=lock` whenever circles, polar curves, vectors, or right-angle marks appear.
 4. Declare dependencies before references (topological order): curves/points first, then `intersect`, `foot`, `tangent`, `area`, `scan_arrow`, `projection3d`, `segment`.
 5. Keep calculus diagrams textbook-clean: only add `scan_arrow` or `slice` when explicitly illustrating sweep order or infinitesimal elements.
@@ -114,7 +114,7 @@ vector3d (0, 0, 1.4), "\\vec{n}"
 
 ## 5. Semantic Colors & Short Attributes
 - Colors (`color=` or `c=`): `primary` (`primary_curve`), `secondary` (`secondary_curve`), `tertiary` (`tertiary_curve`), `accent`, `aux` (`auxiliary`), `shaded` (`shaded_fill`), `axis`, `text` (`label_text`), `bg` (`canvas_bg`), or `#RRGGBB`.
-- Attribute aliases: `c=` (`color`), `f=` (`fill`), `op=` (`opacity`), `fop=` (`fill_opacity`), `w=` (`width`), `lbl=` (`label`), `step=<n>`, `visible=false`, bare `"text"` (`label="..."`), bare flags (`dashed`, `dotted`, `hollow`, `nomarker`, `hidden`, `arrow`, `interactive`, `caps`/`nocaps`, `wireframe`/`nowireframe`, `normalize`).
+- Attribute aliases: `c=` (`color`), `f=` (`fill`), `op=` (`opacity`), `fop=` (`fill_opacity`), `w=` (`width`), `lbl=` (`label`), `step=<n>`, `visible=false`, bare `"text"` (`label="..."`), bare flags (`dashed`, `dotted`, `hollow`, `nomarker`, `cross`, `plus`, `square`, `otimes`, `odot`, `hidden`, `arrow`, `interactive`, `caps`/`nocaps`, `wireframe`/`nowireframe`, `normalize`).
 - Label `pos`: `n`, `ne`, `e`, `se`, `s`, `sw`, `w`, `nw`.
 
 ## 6. Deterministic Audit & Self-Correction Loop

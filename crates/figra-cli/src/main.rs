@@ -27,6 +27,10 @@ fn main() -> ExitCode {
         print_usage();
         return ExitCode::SUCCESS;
     }
+    if args[0] == "-V" || args[0] == "--version" {
+        println!("figra-cli {}", env!("CARGO_PKG_VERSION"));
+        return ExitCode::SUCCESS;
+    }
 
     match args[0].as_str() {
         "audit" => cmd_audit(&args[1..]),

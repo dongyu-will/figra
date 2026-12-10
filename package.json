@@ -12,6 +12,7 @@
     "audit:unused": "knip",
     "test": "pnpm --filter figra test",
     "test:e2e": "playwright test",
+    "verify:pack": "node scripts/verify-pack.mjs",
     "check": "pnpm build:sdk && pnpm build:playground && pnpm build:obsidian && pnpm typecheck && pnpm audit:unused && pnpm test"
   },
   "devDependencies": {

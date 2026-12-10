@@ -1,0 +1,292 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Run full build & verification without publishing GitHub Release or npm'
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+      is_tag: ${{ steps.meta.outputs.is_tag }}
+      is_prerelease: ${{ steps.meta.outputs.is_prerelease }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve and validate unified version
+        id: meta
+        shell: bash
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const cargoToml = fs.readFileSync("Cargo.toml", "utf8");
+            const cargoMatch = cargoToml.match(/\[workspace\.package\][\s\S]*?^version\s*=\s*"([^"]+)"/m);
+            if (!cargoMatch) throw new Error("Failed to read workspace version from Cargo.toml");
+            const versions = {
+              "Cargo.toml": cargoMatch[1],
+              "packages/figra/package.json": JSON.parse(fs.readFileSync("packages/figra/package.json", "utf8")).version,
+              "apps/playground/package.json": JSON.parse(fs.readFileSync("apps/playground/package.json", "utf8")).version,
+              "integrations/obsidian-figra/package.json": JSON.parse(fs.readFileSync("integrations/obsidian-figra/package.json", "utf8")).version,
+              "integrations/obsidian-figra/manifest.json": JSON.parse(fs.readFileSync("integrations/obsidian-figra/manifest.json", "utf8")).version,
+            };
+            const unique = new Set(Object.values(versions));
+            if (unique.size !== 1) {
+              throw new Error("Version mismatch across workspace: " + JSON.stringify(versions, null, 2));
+            }
+            const ver = [...unique][0];
+            const ref = process.env.GITHUB_REF || "";
+            const isTag = ref.startsWith("refs/tags/v");
+            const tag = isTag ? ref.slice("refs/tags/".length) : `v${ver}`;
+            if (isTag && tag !== `v${ver}`) {
+              throw new Error(`Tag ${tag} does not match unified workspace version v${ver}`);
+            }
+            const out = process.env.GITHUB_OUTPUT;
+            fs.appendFileSync(out, `tag=${tag}\n`);
+            fs.appendFileSync(out, `version=${ver}\n`);
+            fs.appendFileSync(out, `is_tag=${isTag}\n`);
+            fs.appendFileSync(out, `is_prerelease=${ver.includes("-")}\n`);
+            console.log(`Validated unified version: ${ver} (tag=${tag}, is_tag=${isTag})`);
+          '
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install JS dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Run full verification gate
+        run: ./scripts/check.sh
+
+      - name: Install Playwright browsers (Chromium, WebKit, Firefox)
+        run: pnpm exec playwright install --with-deps chromium webkit firefox
+
+      - name: Run browser E2E & cross-renderer parity tests
+        run: pnpm test:e2e
+
+      - name: Run 64-scene benchmark & 38-scene semantic audits
+        run: |
+          cargo run --release -p figra-cli -- eval fixtures/benchmark/calculus_26.jsonl --strict
+          cargo run --release -p figra-cli -- eval fixtures/benchmark/math_suite_16.jsonl --strict
+          cargo run --release -p figra-cli -- eval fixtures/benchmark/geometry_teaching_10.jsonl --strict
+          cargo run --release -p figra-cli -- eval fixtures/benchmark/stem_showcase_8.jsonl --strict
+          cargo run --release -p figra-cli -- eval fixtures/benchmark/stem_v03_4.jsonl --strict
+          node benchmarks/run_benchmark.mjs --cli-bin target/release/figra-cli --mock-jsonl fixtures/benchmark/math_suite_16.jsonl
+          node benchmarks/run_benchmark.mjs --cli-bin target/release/figra-cli --prompts benchmarks/prompts_geometry_10.jsonl --mock-jsonl fixtures/benchmark/geometry_teaching_10.jsonl
+          node benchmarks/run_benchmark.mjs --cli-bin target/release/figra-cli --prompts benchmarks/prompts_stem_12.jsonl --mock-jsonl fixtures/benchmark/stem_showcase_8.jsonl --mock-jsonl fixtures/benchmark/stem_v03_4.jsonl
+
+      - name: Verify standalone npm package distribution
+        run: pnpm verify:pack
+
+  build-binaries:
+    needs: verify
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            archive: tar.gz
+            smoke: true
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            archive: tar.gz
+            smoke: true
+          - os: macos-14
+            target: aarch64-apple-darwin
+            archive: tar.gz
+            smoke: true
+          - os: macos-14
+            target: x86_64-apple-darwin
+            archive: tar.gz
+            smoke: false
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            archive: zip
+            smoke: true
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-${{ matrix.target }}
+
+      - name: Build figra-cli & figra-mcp (${{ matrix.target }})
+        run: cargo build --release --locked --target ${{ matrix.target }} -p figra-cli -p figra-mcp
+
+      - name: Smoke test binaries
+        if: ${{ matrix.smoke }}
+        shell: bash
+        run: |
+          BIN_DIR="target/${{ matrix.target }}/release"
+          EXT=""
+          if [ "${{ runner.os }}" = "Windows" ]; then EXT=".exe"; fi
+          "${BIN_DIR}/figra-cli${EXT}" --version
+          "${BIN_DIR}/figra-mcp${EXT}" --version
+          printf 'range auto\nf(x) = x^2 on -2..2\n' | "${BIN_DIR}/figra-cli${EXT}" audit - --json | grep -q '"compile_ok": true'
+
+      - name: Package release archive
+        shell: bash
+        env:
+          TAG: ${{ needs.verify.outputs.tag }}
+          TARGET: ${{ matrix.target }}
+          ARCHIVE: ${{ matrix.archive }}
+        run: |
+          STAGE="figra-${TAG}-${TARGET}"
+          mkdir -p "dist-release/${STAGE}"
+          EXT=""
+          if [ "${{ runner.os }}" = "Windows" ]; then EXT=".exe"; fi
+          cp "target/${TARGET}/release/figra-cli${EXT}" "dist-release/${STAGE}/"
+          cp "target/${TARGET}/release/figra-mcp${EXT}" "dist-release/${STAGE}/"
+          cp LICENSE-MIT LICENSE-APACHE README.md "dist-release/${STAGE}/"
+          if [ "${ARCHIVE}" = "zip" ]; then
+            (cd dist-release && 7z a -tzip "${STAGE}.zip" "${STAGE}")
+          else
+            tar -C dist-release -czf "dist-release/${STAGE}.tar.gz" "${STAGE}"
+          fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-bin-${{ matrix.target }}
+          path: |
+            dist-release/*.tar.gz
+            dist-release/*.zip
+
+  build-npm:
+    needs: verify
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-wasm
+
+      - name: Install wasm-opt (binaryen)
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends binaryen
+
+      - name: Install JS dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build optimized WASM & npm SDK
+        run: pnpm build:sdk
+
+      - name: Verify optimized npm package
+        run: pnpm verify:pack -- --no-browser
+
+      - name: Pack npm tarball
+        working-directory: packages/figra
+        run: |
+          mkdir -p ../../dist-npm
+          npm pack --pack-destination ../../dist-npm
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-npm-tarball
+          path: dist-npm/*.tgz
+
+  github-release:
+    needs: [verify, build-binaries, build-npm]
+    if: ${{ needs.verify.outputs.is_tag == 'true' && inputs.dry_run != true }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-artifacts
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt
+        working-directory: release-artifacts
+        run: sha256sum * > SHA256SUMS.txt
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.verify.outputs.tag }}
+          IS_PRE: ${{ needs.verify.outputs.is_prerelease }}
+        run: |
+          FLAGS=(--generate-notes --title "Figra ${TAG}")
+          if [ "${IS_PRE}" = "true" ]; then
+            FLAGS+=(--prerelease)
+          fi
+          gh release create "${TAG}" release-artifacts/* "${FLAGS[@]}"
+
+  publish-npm:
+    needs: [verify, build-npm, github-release]
+    if: ${{ needs.verify.outputs.is_tag == 'true' && inputs.dry_run != true }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          registry-url: 'https://registry.npmjs.org'
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-npm-tarball
+          path: dist-npm
+
+      - name: Publish figra to npm
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          IS_PRE: ${{ needs.verify.outputs.is_prerelease }}
+        run: |
+          if [ -z "${NODE_AUTH_TOKEN:-}" ]; then
+            echo "::warning::NPM_TOKEN secret is not configured; skipping npm publish."
+            exit 0
+          fi
+          TAG_FLAG=""
+          if [ "${IS_PRE}" = "true" ]; then
+            TAG_FLAG="--tag next"
+          fi
+          npm publish dist-npm/*.tgz --provenance --access public ${TAG_FLAG}

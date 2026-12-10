@@ -19,7 +19,7 @@ function parseArgs(argv) {
     baseUrl: process.env.OPENAI_BASE_URL || 'https://api.openai.com/v1',
     maxRetries: 2,
     cliBin: '',
-    mockJsonl: '',
+    mockJsonls: [],
     out: '',
     compare: [],
     perf: false,
@@ -33,7 +33,7 @@ function parseArgs(argv) {
     else if (arg === '--base-url') opts.baseUrl = argv[++i] ?? opts.baseUrl;
     else if (arg === '--max-retries') opts.maxRetries = Number(argv[++i] ?? 2);
     else if (arg === '--cli-bin') opts.cliBin = path.resolve(argv[++i]);
-    else if (arg === '--mock-jsonl') opts.mockJsonl = path.resolve(argv[++i]);
+    else if (arg === '--mock-jsonl') opts.mockJsonls.push(path.resolve(argv[++i]));
     else if (arg === '--out') opts.out = path.resolve(argv[++i]);
     else if (arg === '--perf') opts.perf = true;
     else if (arg === '--perf-runs') {
@@ -51,6 +51,7 @@ function parseArgs(argv) {
       console.log(`Usage:
   node benchmarks/run_benchmark.mjs --mock-jsonl fixtures/benchmark/math_suite_16.jsonl
   node benchmarks/run_benchmark.mjs --prompts benchmarks/prompts_geometry_10.jsonl --mock-jsonl fixtures/benchmark/geometry_teaching_10.jsonl
+  node benchmarks/run_benchmark.mjs --prompts benchmarks/prompts_stem_12.jsonl --mock-jsonl fixtures/benchmark/stem_showcase_8.jsonl --mock-jsonl fixtures/benchmark/stem_v03_4.jsonl
   node benchmarks/run_benchmark.mjs --perf [--perf-runs 5]
   node benchmarks/run_benchmark.mjs --compare results_a.jsonl results_b.jsonl ...
   OPENAI_API_KEY=... node benchmarks/run_benchmark.mjs --model gpt-4.1-mini [--max-retries 2] [--out results.jsonl]`);
@@ -244,15 +245,28 @@ function summarizeResults(modelLabel, results) {
         )
       : '—';
 
+  const apiTokenRows = results.filter(
+    (r) => typeof r.prompt_tokens === 'number' || typeof r.completion_tokens === 'number',
+  );
+  const avgApiTokens =
+    apiTokenRows.length > 0
+      ? Math.round(
+          apiTokenRows.reduce(
+            (acc, r) => acc + (r.prompt_tokens ?? 0) + (r.completion_tokens ?? 0),
+            0,
+          ) / apiTokenRows.length,
+        )
+      : '—';
+
   const pct = (n) => `${((n / Math.max(total, 1)) * 100).toFixed(1)}%`;
-  return `| ${modelLabel} | ${total} | ${p1Compile}/${total} (${pct(p1Compile)}) | ${p1Quality}/${total} (${pct(p1Quality)}) | ${p1Semantic}/${total} (${pct(p1Semantic)}) | ${finalPass}/${total} (${pct(finalPass)}) | ${avgRetries.toFixed(2)} | ${avgChars} | ${estTokens} | ${avgAuditMs} ms | ${avgLlmSec === '—' ? '—' : `${avgLlmSec} s`} |`;
+  return `| ${modelLabel} | ${total} | ${p1Compile}/${total} (${pct(p1Compile)}) | ${p1Quality}/${total} (${pct(p1Quality)}) | ${p1Semantic}/${total} (${pct(p1Semantic)}) | ${finalPass}/${total} (${pct(finalPass)}) | ${avgRetries.toFixed(2)} | ${avgChars} | ${estTokens} | ${avgApiTokens} | ${avgAuditMs} ms | ${avgLlmSec === '—' ? '—' : `${avgLlmSec} s`} |`;
 }
 
 function printSummaryTable(rows) {
   console.log(
-    '| Model | Total | Pass@1 Compile | Pass@1 Quality | Pass@1 Semantic | Self-Healed Pass | Avg Retries | Avg Chars | Avg Est Tokens | Avg Audit | Avg LLM |',
+    '| Model | Total | Pass@1 Compile | Pass@1 Quality | Pass@1 Semantic | Self-Healed Pass | Avg Retries | Avg Chars | Avg Est DSL Tok | Avg API Tok | Avg Audit | Avg LLM |',
   );
-  console.log('| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |');
+  console.log('| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |');
   for (const row of rows) {
     console.log(row);
   }
@@ -285,6 +299,7 @@ function runPerfBenchmark(opts) {
   for (const promptRel of [
     'benchmarks/prompts_16.jsonl',
     'benchmarks/prompts_geometry_10.jsonl',
+    'benchmarks/prompts_stem_12.jsonl',
   ]) {
     const full = path.join(REPO_ROOT, promptRel);
     if (!fs.existsSync(full)) continue;
@@ -299,6 +314,8 @@ function runPerfBenchmark(opts) {
     'fixtures/benchmark/calculus_26.jsonl',
     'fixtures/benchmark/math_suite_16.jsonl',
     'fixtures/benchmark/geometry_teaching_10.jsonl',
+    'fixtures/benchmark/stem_showcase_8.jsonl',
+    'fixtures/benchmark/stem_v03_4.jsonl',
   ];
   const items = [];
   for (const rel of fixtureFiles) {
@@ -418,16 +435,21 @@ async function main() {
   let modelLabel = opts.model;
   const results = [];
 
-  if (opts.mockJsonl) {
-    modelLabel = modelLabel || `mock:${path.basename(opts.mockJsonl)}`;
-    const mockRows = readJsonl(opts.mockJsonl);
-    const byId = new Map(mockRows.map((r) => [r.id, r]));
+  if (opts.mockJsonls.length > 0) {
+    modelLabel =
+      modelLabel || `mock:${opts.mockJsonls.map((p) => path.basename(p)).join('+')}`;
+    const byId = new Map();
+    for (const mockFile of opts.mockJsonls) {
+      for (const r of readJsonl(mockFile)) {
+        byId.set(r.id, r);
+      }
+    }
 
     for (const p of prompts) {
       const matched = byId.get(p.id);
       if (!matched || typeof matched.dsl !== 'string') {
         throw new Error(
-          `Missing mock DSL entry with id "${p.id}" in ${opts.mockJsonl} (IDs must match prompt IDs)`,
+          `Missing mock DSL entry with id "${p.id}" in ${opts.mockJsonls.join(', ')} (IDs must match prompt IDs)`,
         );
       }
       const checksRequested = Array.isArray(p.semantic_checks) && p.semantic_checks.length > 0;
@@ -576,7 +598,7 @@ async function main() {
   printSummaryTable([summarizeResults(modelLabel, results)]);
 
   const finalPass = results.filter((r) => r.final_pass).length;
-  if (finalPass < results.length && opts.mockJsonl) {
+  if (finalPass < results.length && opts.mockJsonls.length > 0) {
     process.exitCode = 1;
   }
 }

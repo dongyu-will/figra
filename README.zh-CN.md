@@ -70,7 +70,7 @@ projection3d Dxy of par onto xy, coord=0, drops=4, color=secondary_curve, fill=s
 
 | Crate / 目录 | 职责说明 |
 | --- | --- |
-| [`crates/figra-scene`](./crates/figra-scene) | `Scene` IR、38 种 `NodeKind` 图元定义、单一事实源遍历与边界校验 |
+| [`crates/figra-scene`](./crates/figra-scene) | `Scene` IR、39 种 `NodeKind` 图元定义、单一事实源遍历与边界校验 |
 | [`crates/figra-expr`](./crates/figra-expr) | LLM 容错表达式规范化、AST 求值、导数/积分与渐近线安全采样 |
 | [`crates/figra-core`](./crates/figra-core) | 拓扑 DAG 求值、自动视口、8 方向标注避让、3D 投影、`DisplayList` 与 `QualityReport` |
 | [`crates/figra-dsl`](./crates/figra-dsl) | 行级 DSL 编译器、语法糖脱糖、批量诊断与纠错建议 |
@@ -85,15 +85,18 @@ projection3d Dxy of par onto xy, coord=0, drops=4, color=secondary_curve, fill=s
 
 ## 分发形态与演进方向
 
-- **npm 包（`figra`）**：
-  - `figra` — `<figra-diagram>` 自定义元素（原生支持 `dsl`、`theme="light|dark|auto"`、`transparent`、`labels="all|axes|none"`、`responsive`、`lightbox`、`scroll-guard`、`exportSvg()`、`exportPng()`）、`FigraView`、`displayListToSvg` 与 `FigraWasm` / `configureFigraRuntime`。
+- **npm 包（`figra`，v0.3.0 公开预览）**：
+  - `figra` — `<figra-diagram>` 自定义元素（原生支持 `dsl`、`scene`、`theme="light|dark|auto"`、`transparent`、`labels="all|axes|none"`、`interactive`、`responsive`、`lightbox`、`scroll-guard`、`step`、`highlight`、`step-controls`、`click-highlight` 及 `exportSvg()`、`exportPng()`、`setStep()`、`setHighlightedNodes()`、`setNodeVisible()`、`getTeachingState()`）、`FigraView`、`displayListToSvg` 与 `FigraWasm` / `configureFigraRuntime`。
   - `figra/markdown` — `markdownItFigra`、`remarkFigra`、`renderFigraBlockHtml`、`detectStreamingFigraFence`、`hydrateFigraMarkdown`。
-  - `figra/wasm/figra.wasm` — 单一完整 Rust/WASM 运行时（gzip 约 `446 KiB`），通过 `import.meta.url` 自动定位，在 Vite / Astro / VitePress / Webpack 与 CDN 中零拷贝开箱即用。
-- **AI Agent 与笔记生态**：
-  - 纯 Rust `figra-mcp` Server、官方 Agent Skill（[`skills/figra/SKILL.md`](./skills/figra/SKILL.md)）与可复现 LLM 评测基准（[`benchmarks/`](./benchmarks/README.md)）；
-  - 离线 `integrations/obsidian-figra` 插件与 VitePress / Astro / Web 集成指南（[`docs/INTEGRATIONS.md`](./docs/INTEGRATIONS.md)）。
-- **后续演进（迈向 v1.0）**：
-  - 几何约束求解与 3D 遮挡消隐精细化、按需提供极薄节点 `id` 高亮/显隐运行时钩子（DSL 保持纯静态声明），以及 DSL Spec v1.0 锁定与公开多模型 API 实测对比发布（已内置 `semantic_checks` 数值/几何语义门禁与 52 场景性能基线，见 [`benchmarks/`](./benchmarks/README.md)）。
+  - `figra/wasm/figra.wasm` — 单一完整 Rust/WASM 运行时（`wasm-release` gzip 约 `483 KiB`，经 `wasm-opt` 后更小），通过 `import.meta.url` 自动定位，在 Vite / Astro / VitePress / Webpack 与 CDN 中零拷贝开箱即用，已通过 Chromium / WebKit / Firefox 三浏览器兼容验证。
+- **GitHub Release 与 AI Agent 生态**：
+  - 预编译 `figra-cli` 与 `figra-mcp` 二进制（Linux / macOS / Windows）、官方 Agent Skill（[`skills/figra/SKILL.md`](./skills/figra/SKILL.md)）与公开 LLM 评测基准（[`benchmarks/`](./benchmarks/README.md)，覆盖 64 个场景与 38 组数值/几何语义断言）；
+  - 离线 `integrations/obsidian-figra` 插件（插件市场上架列入后续阶段）与 VitePress / Astro / Web 集成指南（[`docs/INTEGRATIONS.md`](./docs/INTEGRATIONS.md)）。
+- **产品路线**：
+  - **v0.3.0 · 公开预览**：稳定性、跨浏览器兼容、独立分发与外部开发者接入；
+  - **v0.4.0 · 真实反馈驱动**：解决实际使用问题，完善 AI 绘图体验；
+  - **v0.5.0 – v0.9.0 · 生态成熟**：按真实需求扩展能力，收敛 API；
+  - **v1.0.0 · 稳定版本**：冻结 DSL 规范与公共 API，承诺向后兼容。
 
 完整规划见 [`PRODUCT.md`](./PRODUCT.md)。
 
@@ -103,11 +106,19 @@ projection3d Dxy of par onto xy, coord=0, drops=4, color=secondary_curve, fill=s
 # 运行完整质量门禁（cargo fmt、clippy/-D warnings、workspace 测试、wasm + sdk + playground + obsidian + knip）
 ./scripts/check.sh
 
-# 运行无头基准集评测与性能基线
+# 运行三浏览器（Chromium / WebKit / Firefox）E2E 与渲染一致性测试
+pnpm test:e2e
+
+# 运行独立消费者项目打包安装、Node ESM、TypeScript、Vite 与三浏览器分发验证
+pnpm verify:pack
+
+# 运行 64 场景无头基准集评测、38 组语义断言与性能基线
 cargo run -p figra-cli -- eval fixtures/benchmark/calculus_26.jsonl --strict
 cargo run -p figra-cli -- eval fixtures/benchmark/math_suite_16.jsonl --strict
 cargo run -p figra-cli -- eval fixtures/benchmark/geometry_teaching_10.jsonl --strict
 cargo run -p figra-cli -- eval fixtures/benchmark/stem_showcase_8.jsonl --strict
+cargo run -p figra-cli -- eval fixtures/benchmark/stem_v03_4.jsonl --strict
+node benchmarks/run_benchmark.mjs --prompts benchmarks/prompts_stem_12.jsonl --mock-jsonl fixtures/benchmark/stem_showcase_8.jsonl --mock-jsonl fixtures/benchmark/stem_v03_4.jsonl
 node benchmarks/run_benchmark.mjs --perf
 
 # 通过标准输入校验单份 DSL

@@ -139,11 +139,15 @@ test('Canvas and exported PNG match pixel-for-pixel across light, dark, and tran
       let mismatch = 0;
       const total = canvas.width * canvas.height;
       for (let i = 0; i < cData.length; i += 4) {
+        const ca = cData[i + 3];
+        const pa = pData[i + 3];
+        // Compare premultiplied RGB + alpha so 1-LSB PNG unpremultiply quantization
+        // on low-alpha anti-aliased edge pixels does not amplify by 255/alpha.
         const d = Math.max(
-          Math.abs(cData[i] - pData[i]),
-          Math.abs(cData[i + 1] - pData[i + 1]),
-          Math.abs(cData[i + 2] - pData[i + 2]),
-          Math.abs(cData[i + 3] - pData[i + 3]),
+          Math.abs((cData[i] * ca - pData[i] * pa) / 255),
+          Math.abs((cData[i + 1] * ca - pData[i + 1] * pa) / 255),
+          Math.abs((cData[i + 2] * ca - pData[i + 2] * pa) / 255),
+          Math.abs(ca - pa),
         );
         if (d > 4) mismatch += 1;
       }

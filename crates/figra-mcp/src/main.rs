@@ -15,6 +15,10 @@ fn main() -> ExitCode {
         );
         return ExitCode::SUCCESS;
     }
+    if args.iter().any(|a| a == "-V" || a == "--version") {
+        println!("figra-mcp {}", env!("CARGO_PKG_VERSION"));
+        return ExitCode::SUCCESS;
+    }
 
     let stdin = std::io::stdin();
     let stdout = std::io::stdout();

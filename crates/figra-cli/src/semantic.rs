@@ -1,7 +1,7 @@
 use figra_core::{EvaluatedNode, SceneSession};
 use figra_scene::{
-    AngleMarkKind, AxesMode, DashPattern, NodeKind, Plane3d, RiemannMode, ScanDirection, SceneNode,
-    TickSpec, WorldPoint,
+    AngleMarkKind, AxesMode, AxisScale, DashPattern, NodeKind, Plane3d, PointMarker, RiemannMode,
+    ScanDirection, SceneNode, TickSpec, WorldPoint,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -26,6 +26,8 @@ pub enum SemanticCheck {
     HasPointNear {
         x: f64,
         y: f64,
+        #[serde(default)]
+        marker: Option<String>,
         #[serde(default = "default_tol")]
         tol: f64,
     },
@@ -266,6 +268,36 @@ pub enum SemanticCheck {
         aspect_lock: Option<bool>,
         #[serde(default)]
         pi_xticks: Option<bool>,
+        #[serde(default)]
+        x_scale: Option<String>,
+        #[serde(default)]
+        y_scale: Option<String>,
+    },
+    ParametricMatches {
+        samples: Vec<[f64; 3]>,
+        #[serde(default = "default_tol")]
+        tol: f64,
+    },
+    PolygonMatches {
+        vertices: Vec<[f64; 2]>,
+        #[serde(default = "default_tol")]
+        tol: f64,
+    },
+    DataSeriesMatches {
+        #[serde(default)]
+        points: Vec<[f64; 2]>,
+        #[serde(default)]
+        y_errs: Vec<[f64; 3]>,
+        #[serde(default)]
+        endpoints: Option<[[f64; 2]; 2]>,
+        #[serde(default)]
+        connect: Option<bool>,
+        #[serde(default)]
+        marker: Option<String>,
+        #[serde(default)]
+        min_points: Option<usize>,
+        #[serde(default = "default_tol")]
+        tol: f64,
     },
 }
 
@@ -353,6 +385,29 @@ fn check_type_name(check: &SemanticCheck) -> &'static str {
         SemanticCheck::ScanArrowMatches { .. } => "scan_arrow_matches",
         SemanticCheck::CalloutExists { .. } => "callout_exists",
         SemanticCheck::AxesCheck { .. } => "axes_check",
+        SemanticCheck::ParametricMatches { .. } => "parametric_matches",
+        SemanticCheck::PolygonMatches { .. } => "polygon_matches",
+        SemanticCheck::DataSeriesMatches { .. } => "data_series_matches",
+    }
+}
+
+fn point_marker_name(marker: PointMarker) -> &'static str {
+    match marker {
+        PointMarker::Solid => "solid",
+        PointMarker::Hollow => "hollow",
+        PointMarker::None => "none",
+        PointMarker::Cross => "cross",
+        PointMarker::Plus => "plus",
+        PointMarker::Square => "square",
+        PointMarker::CircleCross => "circle_cross",
+        PointMarker::CircleDot => "circle_dot",
+    }
+}
+
+fn axis_scale_name(scale: AxisScale) -> &'static str {
+    match scale {
+        AxisScale::Linear => "linear",
+        AxisScale::Log10 => "log10",
     }
 }
 
@@ -683,17 +738,30 @@ fn run_single_check(
                 ))
             }
         }
-        SemanticCheck::HasPointNear { x, y, tol } => {
+        SemanticCheck::HasPointNear { x, y, marker, tol } => {
             let found = nodes.iter().any(|n| {
-                matches!(
-                    session.evaluated_node(&n.id),
-                    Some(EvaluatedNode::Point(p)) if dist2([p.x, p.y], [*x, *y]) <= *tol
-                )
+                let marker_ok = match marker {
+                    Some(req_marker) => matches!(
+                        &n.kind,
+                        NodeKind::Point {
+                            marker: actual_marker,
+                            ..
+                        } if point_marker_name(*actual_marker) == req_marker
+                    ),
+                    None => true,
+                };
+                marker_ok
+                    && matches!(
+                        session.evaluated_node(&n.id),
+                        Some(EvaluatedNode::Point(p)) if dist2([p.x, p.y], [*x, *y]) <= *tol
+                    )
             });
             if found {
                 Ok(())
             } else {
-                Err(format!("no evaluated 2D point within {tol} of ({x}, {y})"))
+                Err(format!(
+                    "no evaluated 2D point (marker={marker:?}) within {tol} of ({x}, {y})"
+                ))
             }
         }
         SemanticCheck::HasPoint3dNear { x, y, z, tol } => {
@@ -1778,6 +1846,8 @@ fn run_single_check(
             mode,
             aspect_lock,
             pi_xticks,
+            x_scale,
+            y_scale,
         } => {
             if let Some(req_aspect) = aspect_lock
                 && session.viewport().aspect_lock != *req_aspect
@@ -1808,7 +1878,159 @@ fn run_single_check(
                     return Err(format!("expected pi_xticks={req_pi}, got {is_pi}"));
                 }
             }
+            if let Some(req_xs) = x_scale {
+                let actual_xs = axis_scale_name(
+                    session
+                        .scene()
+                        .axes
+                        .as_ref()
+                        .map(|a| a.x_scale)
+                        .unwrap_or_default(),
+                );
+                if actual_xs != req_xs {
+                    return Err(format!("expected axes x_scale={req_xs}, got {actual_xs}"));
+                }
+            }
+            if let Some(req_ys) = y_scale {
+                let actual_ys = axis_scale_name(
+                    session
+                        .scene()
+                        .axes
+                        .as_ref()
+                        .map(|a| a.y_scale)
+                        .unwrap_or_default(),
+                );
+                if actual_ys != req_ys {
+                    return Err(format!("expected axes y_scale={req_ys}, got {actual_ys}"));
+                }
+            }
             Ok(())
+        }
+        SemanticCheck::ParametricMatches { samples, tol } => {
+            let matched = nodes.iter().any(|n| {
+                let Some(EvaluatedNode::Parametric {
+                    x_expr,
+                    y_expr,
+                    var,
+                    domain: [d0, d1],
+                }) = session.evaluated_node(&n.id)
+                else {
+                    return false;
+                };
+                let (lo, hi) = if d0 <= d1 { (*d0, *d1) } else { (*d1, *d0) };
+                samples.iter().all(|&[t, ex, ey]| {
+                    if t < lo - 1e-9 || t > hi + 1e-9 {
+                        return false;
+                    }
+                    let ax = x_expr.eval_with_var(params, var, t);
+                    let ay = y_expr.eval_with_var(params, var, t);
+                    ax.is_finite() && ay.is_finite() && dist2([ax, ay], [ex, ey]) <= *tol
+                })
+            });
+            if matched {
+                Ok(())
+            } else {
+                Err(format!(
+                    "no parametric_plot matches all {} (t, x, y) sample(s) within tol={tol}",
+                    samples.len()
+                ))
+            }
+        }
+        SemanticCheck::PolygonMatches { vertices, tol } => {
+            let matched = nodes.iter().any(|n| {
+                let Some(EvaluatedNode::Polygon(actual)) = session.evaluated_node(&n.id) else {
+                    return false;
+                };
+                point_set_matches_2d(actual, vertices, *tol)
+            });
+            if matched {
+                Ok(())
+            } else {
+                Err(format!(
+                    "no polygon matches expected {} 2D vertices within tol={tol}",
+                    vertices.len()
+                ))
+            }
+        }
+        SemanticCheck::DataSeriesMatches {
+            points,
+            y_errs,
+            endpoints,
+            connect,
+            marker,
+            min_points,
+            tol,
+        } => {
+            let matched = nodes.iter().any(|n| {
+                let NodeKind::DataSeries {
+                    connect: actual_connect,
+                    marker: actual_marker,
+                    ..
+                } = &n.kind
+                else {
+                    return false;
+                };
+                if let Some(req_conn) = connect
+                    && actual_connect != req_conn
+                {
+                    return false;
+                }
+                if let Some(req_m) = marker
+                    && point_marker_name(*actual_marker) != req_m
+                {
+                    return false;
+                }
+                let Some(EvaluatedNode::DataSeries { points: actual }) =
+                    session.evaluated_node(&n.id)
+                else {
+                    return false;
+                };
+                if let Some(mp) = min_points
+                    && actual.len() < *mp
+                {
+                    return false;
+                }
+                if !points.is_empty() {
+                    let actual_xy: Vec<WorldPoint> = actual.iter().map(|(p, _)| *p).collect();
+                    if !point_set_matches_2d(&actual_xy, points, *tol) {
+                        return false;
+                    }
+                }
+                if !y_errs.is_empty() {
+                    let all_errs_match = y_errs.iter().all(|&[ex, ey, e_err]| {
+                        actual.iter().any(|(p, err)| {
+                            dist2([p.x, p.y], [ex, ey]) <= *tol
+                                && err.is_some_and(|ae| (ae - e_err).abs() <= *tol)
+                        })
+                    });
+                    if !all_errs_match {
+                        return false;
+                    }
+                }
+                if let Some([e0, e1]) = endpoints {
+                    let (Some((first, _)), Some((last, _))) = (actual.first(), actual.last())
+                    else {
+                        return false;
+                    };
+                    let direct = dist2([first.x, first.y], *e0) <= *tol
+                        && dist2([last.x, last.y], *e1) <= *tol;
+                    let reversed = dist2([first.x, first.y], *e1) <= *tol
+                        && dist2([last.x, last.y], *e0) <= *tol;
+                    if !(direct || reversed) {
+                        return false;
+                    }
+                }
+                true
+            });
+            if matched {
+                Ok(())
+            } else {
+                Err(format!(
+                    "no data_series matches connect={connect:?} marker={marker:?} min_points={min_points:?} points={} y_errs={} endpoints={endpoints:?}",
+                    points.len(),
+                    y_errs.len()
+                ))
+            }
         }
     }
 }

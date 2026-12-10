@@ -68,10 +68,10 @@ Astro bundles `figra.wasm` automatically from `node_modules/figra/wasm/figra.was
 
 ### Option B: Zero-JS Build-Time Static SVG
 
-Use `figra-cli render` during build/content generation:
+Use the prebuilt `figra-cli` binary from [GitHub Releases](https://github.com/dongyu-will/figra/releases) (or build locally with `cargo run -p figra-cli --`) during build/content generation:
 
 ```bash
-cargo run -p figra-cli -- render diagram.figra -o public/diagrams/area.svg --theme light --strict
+figra-cli render diagram.figra -o public/diagrams/area.svg --theme light --strict
 ```
 
 ## 3. Web Frameworks & Streaming Markdown (`<figra-diagram>` + `hydrateFigraMarkdown`)
@@ -92,10 +92,12 @@ registerFigraElement();
   responsive
   lightbox
   scroll-guard
+  step-controls="auto"
+  click-highlight
 ></figra-diagram>
 ```
 
-For streaming AI Markdown replies, pair `markdownItFigra(md, { isStreaming: () => isStreaming(), theme: 'auto' })` with `hydrateFigraMarkdown(containerEl)` after DOM updates.
+For streaming AI Markdown replies, pair `markdownItFigra(md, { isStreaming: () => isStreaming(), theme: 'auto' })` with `hydrateFigraMarkdown(containerEl)` after DOM updates. For step-by-step teaching demos, drive playback declaratively via `step` / `highlight` attributes or imperatively via `el.setStep(n)`, `el.setHighlightedNodes(ids)`, and `el.setNodeVisible(id, visible)`.
 
 ## 4. Obsidian (`integrations/obsidian-figra`)
 
@@ -103,7 +105,7 @@ See [`integrations/obsidian-figra/README.md`](../integrations/obsidian-figra/REA
 
 ## 5. AI Agents: `figra-mcp` + Agent Skill
 
-Build the pure Rust stdio MCP server:
+Download prebuilt `figra-cli` and `figra-mcp` binaries from [GitHub Releases](https://github.com/dongyu-will/figra/releases), or build the pure Rust stdio MCP server from source:
 
 ```bash
 cargo build --release -p figra-mcp
@@ -115,7 +117,7 @@ Register in your MCP client config:
 {
   "mcpServers": {
     "figra": {
-      "command": "/path/to/figra/target/release/figra-mcp"
+      "command": "/path/to/figra-mcp"
     }
   }
 }

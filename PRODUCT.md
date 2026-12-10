@@ -16,35 +16,33 @@
 - **2D/3D 求值与确定性质检**：覆盖 39 类图元（显式/隐式/极坐标/参数/分段函数、微分切线/法线、定/二重/极坐标积分区域、黎曼和、2D 向量场、旋转体与空间曲面/投影、离散 PMF/阶梯 CDF/通用数据序列与误差棒、ODE 方向场与平面/立体几何构造，含圆弧/椭圆、垂足/重心/内心/垂心/外接圆/内切圆、对称/旋转、等长/平行/等角标记、3D 直角记号、引线 Callout、极坐标/π 刻度/对数坐标轴及扩展工程点标记），已通过 [`fixtures/benchmark/stem_showcase_8.jsonl`](./fixtures/benchmark/stem_showcase_8.jsonl)（8/8 `PASS`）与 [`fixtures/benchmark/stem_v03_4.jsonl`](./fixtures/benchmark/stem_v03_4.jsonl)（4/4 `PASS`）验证跨学科理工科出图，支持 `range auto` / `camera auto` 与 8 类几何/标注质检门禁（[`crates/figra-core/src/quality.rs`](./crates/figra-core/src/quality.rs)），并同步生成 `self_correction_prompt` 与数值/几何语义校验报告。
 - **轻量多形态分发**：提供 `<figra-diagram>` Web Component SDK、`markdown-it` / `remark` 插件（支持 AI 流式 Markdown 占位）、浏览器 SVG/PNG 导出、无头 `figra-cli render`、离线 Obsidian 插件与可分享在线 Playground。
 
-## 3. 演进路线图
+## 3. 演进路线图与分发策略
 
-### v0.2 · 产品稳定化阶段
+> Figra 现阶段已从 AI 驱动开发逐步转向**真实用户反馈驱动开发**。v0.3.0 起暂时冻结新图元与 DSL 关键字，优先聚焦稳定性、外部接入与真实分发体验。
 
-> 核心稳定性基座、教学交互（P1-2）与 v0.3 理工科增量已落地；剩余稳定化项聚焦 AI 多模型实测基线与正式多渠道分发：
+### 阶段规划
 
-- **P0 · 核心稳定性基座**
-  - **资源限制**：为 DSL、表达式 AST/求值、场景节点与浏览器导出建立确定性硬上限与错误诊断，防止异常 DSL 导致内存溢出、栈溢出或页面卡死。
-  - **浏览器 E2E**：覆盖桌面与移动端视口下的拖拽重算、滚轮/双指缩放、3D 轨道旋转、`light/dark` 主题切换与零 console error 门禁。
-  - **跨渲染器一致性**：建立覆盖全图元、填充图案与明暗主题的共享夹具，对齐 Canvas、TS SVG、Rust SVG 与 PNG 导出输出。
-- **P1 · AI 易用性与教学交互**
-  - **DSL 精简**：结合多模型评测基线，在不破坏向后兼容性的前提下压低高频语法的 token 消耗与出错率。
-  - **教学交互**：保持 DSL 纯静态声明，按节点 `id` 提供极薄的运行时高亮/显隐/分步演示接口。
-  - **多模型实测**：基于公开评测集运行多模型生成与自纠错闭环对比并发布实测基线。
-- **P2 · 正式分发**
-  - **多渠道发布**：完成 `0.2.0` 版本对齐、Cargo 元数据补齐与 npm / crates.io / GitHub Release 自动化发布流水线。
+- **v0.3.0 · 公开预览（当前收敛版本）**
+  - **稳定性与兼容性**：资源硬上限、三浏览器（Chromium / WebKit / Firefox）E2E 与跨渲染器一致性（Canvas / TS SVG / Rust `figra-svg` / PNG）、64 场景性能基线与 38 组数学/STEM 语义回归校验。
+  - **理工科与教学能力已落地**：对数/半对数坐标轴（`semilogx` / `semilogy` / `loglog`）、工程点标记扩展（`cross` / `plus` / `square` / `otimes` / `odot`）、通用离散数据序列（`DataSeries`：`scatter` / `polyline` + 误差棒）、物理工程语法糖（`spring` / `ground`）、紧凑 DSL 简写与渐进式教学交互（`step` / `highlight` / 显隐控制）。
+  - **首批分发与自动化流水线**：版本统一为 `0.3.0`，支持版本标签触发的 GitHub Actions 构建与发布（GitHub Release 预编译 `figra-cli` / `figra-mcp` 二进制、npm `figra` SDK + `figra/markdown` + WASM、GitHub Pages Playground 与官方 Agent Skill），并通过独立消费者项目验证安装、导入与 WASM 自动加载。
+- **v0.4.0 · 真实反馈驱动**
+  - 解决外部开发者与笔记用户的实际使用问题，完善 AI 绘图工作流与公开多模型实测基线（基于实测 API 数据，不宣称未经验证的模型成功率）。
+- **v0.5.0 – v0.9.0 · 生态成熟**
+  - 按真实需求扩展能力，逐步开放 crates.io Rust 原生开发库与 Obsidian 插件市场分发，并收敛公共 API。
+- **v1.0.0 · 稳定版本**
+  - 冻结 DSL 规范与公共 API，承诺向后兼容。
 
-### v0.3 · 理工科增强增量（已落地）
+### 分发渠道优先级
 
-> 严守“解析/定量科学绘图内核”定位，通过最小正交原语补齐高频工科与实验科学场景：
-
-- **P0 · 对数与半对数坐标轴（`semilogx` / `semilogy` / `loglog`）** — ✅ 已实现
-  - 在 `figra-scene`（[`axes.rs`](./crates/figra-scene/src/axes.rs)）引入 `AxisScale { Linear, Log10 }` 与 `AxesConfig::{x_scale, y_scale}`，在 `figra-core` 的视口映射（[`viewport.rs`](./crates/figra-core/src/viewport.rs)）、曲线采样器、Web 交互平移缩放与坐标轴生成中支持对数空间等距采样、$10^k$ 主刻度/对数次网格及边界正域校验（`range > 0`），直接解锁控制 Bode 图、电路频响、算法复杂度与材料 S-N 曲线。
-- **P1 · 工程与物理点标记扩展（`PointMarker`）** — ✅ 已实现
-  - 在 [`style.rs`](./crates/figra-scene/src/style.rs)、`figra-svg`、Canvas 2D 与 TS SVG 导出器中同步扩展 `PointMarker`（`Cross` `×`、`Plus` `+`、`Square`、`CircleCross` `⊗`、`CircleDot` `⊙`），并纳入渲染一致性测试，解锁控制零极点图（`○`/`×`）与电磁场穿入/穿出符号（`⊗`/`⊙`）。
-- **P1 · 通用离散数据序列（`NodeKind::DataSeries`）** — ✅ 已实现
-  - 新增单一 IR 节点 `DataSeries`（由 `scatter` / `polyline` DSL 关键字脱糖生成），支持 `points`、可选误差棒 `y_err`、`connect: bool` 与点标记样式，覆盖实验数据拟合对比、ROC 曲线与训练收敛曲线。
-- **P2 · 纯 DSL 层物理/工程语法糖（零 `NodeKind` 膨胀）** — ✅ 已实现
-  - 遵循 [`AGENTS.md`](./AGENTS.md) 单一事实源原则，在 `figra-dsl` 解析阶段将 `spring A -- B`（弹簧线圈路径）、`ground A -- B`（墙面/地面斜线支撑）等工程简写脱糖为 `DataSeries` / `Segment` 组合，支持静态与 `param` 动态端点，不增加底层内核复杂度。
+| 渠道 | 发布内容 | 优先级 |
+| --- | --- | --- |
+| GitHub Release | `figra-cli`、`figra-mcp` 预编译二进制 | 首批 |
+| npm（`figra`） | Web SDK、Markdown 插件、WASM | 首批 |
+| GitHub Pages | Playground、案例展示 | 已有 |
+| Agent Skill | [`skills/figra/SKILL.md`](./skills/figra/SKILL.md) AI 绘图能力 | 首批 |
+| crates.io | Rust 原生开发库 | 后续 |
+| Obsidian 插件市场 | 离线笔记绘图插件 | 后续 |
 
 ## 4. 明确非目标（Non-Goals）
 

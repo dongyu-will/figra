@@ -1,7 +1,7 @@
 {
   "id": "figra-math-diagrams",
   "name": "Figra Math Diagrams",
-  "version": "0.1.0",
+  "version": "0.3.0",
   "minAppVersion": "1.5.0",
   "description": "Render interactive 2D/3D mathematical diagrams from ```figra code blocks powered by Rust/WASM.",
   "author": "Figra Contributors",

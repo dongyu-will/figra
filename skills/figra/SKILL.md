@@ -37,16 +37,17 @@ Never emit unverified `figra` DSL when a Figra tool is available. Always run a c
    - Fix the root cause (switch to `range auto` / `camera auto`, fix typos from `suggestions`, declare missing IDs, or adjust `pos`), then re-run `figra_audit` / `figra_render_svg`.
 
 ### Option B: Via `figra-cli` (Shell)
+Use the prebuilt `figra-cli` binary from GitHub Releases (or `cargo run -q -p figra-cli --` inside the repo):
 ```bash
 # Audit DSL from stdin and inspect self_correction_prompt
-cargo run -q -p figra-cli -- audit - --json <<'EOF'
+figra-cli audit - --json <<'EOF'
 size 540 360
 range auto
 f(x) = x^2 on -2..2, color=primary_curve, label="y=x^2"
 EOF
 
 # Render verified standalone SVG (light or dark theme)
-cargo run -q -p figra-cli -- render - -o diagram.svg --theme light --strict < diagram.figra
+figra-cli render - -o diagram.svg --theme light --strict < diagram.figra
 ```
 
 ## 4. Embedding in Web / Markdown

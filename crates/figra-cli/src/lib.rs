@@ -658,6 +658,20 @@ mod tests {
     }
 
     #[test]
+    fn stem_12_passes_all_semantic_checks() {
+        verify_suite_semantics(
+            "benchmarks/prompts_stem_12.jsonl",
+            "fixtures/benchmark/stem_showcase_8.jsonl",
+            8,
+        );
+        verify_suite_semantics(
+            "benchmarks/prompts_stem_12.jsonl",
+            "fixtures/benchmark/stem_v03_4.jsonl",
+            4,
+        );
+    }
+
+    #[test]
     fn semantic_checks_reject_wrong_math_even_when_primitives_match() {
         let root = format!("{}/../..", env!("CARGO_MANIFEST_DIR"));
         let prompts_raw =
