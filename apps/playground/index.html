@@ -1,27 +1,66 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="en">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta
+      name="description"
+      content="Mermaid for Math &amp; STEM — An open-source, AI-native diagram language and Rust/WASM engine that turns declarative text into interactive, verifiable 2D and 3D scientific diagrams."
+    />
     <meta name="color-scheme" content="light dark" />
-    <title>Figra — Math Diagram Playground</title>
+    <script>
+      try {
+        var t = localStorage.getItem('figra.playground.theme');
+        if (t === 'light' || t === 'dark') {
+          document.querySelector('meta[name="color-scheme"]').content = t;
+          document.documentElement.classList.toggle('dark', t === 'dark');
+        } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) {
+          document.documentElement.classList.add('dark');
+        }
+      } catch {}
+    </script>
+    <title>Figra — Mermaid for Math &amp; STEM</title>
   </head>
   <body>
     <header class="topbar">
       <div class="brand">
         <h1>Figra</h1>
+        <span class="brand-tagline" id="brand-tagline">Mermaid for Math &amp; STEM</span>
       </div>
       <div class="controls">
-        <div class="btn-group" id="tab-controls" aria-label="视图切换">
-          <button type="button" data-tab="dsl" class="active">Playground</button>
-          <button type="button" data-tab="gallery">画廊</button>
+        <div class="btn-group" id="tab-controls" aria-label="View switch">
+          <button type="button" data-tab="dsl" class="active" aria-pressed="true">Playground</button>
+          <button type="button" data-tab="gallery" aria-pressed="false">Gallery</button>
         </div>
-        <div class="btn-group" id="width-controls" aria-label="画布宽度预设">
-          <button type="button" data-width="360">360px</button>
-          <button type="button" data-width="500">500px</button>
-          <button type="button" data-width="auto" class="active">自适应</button>
+        <div class="btn-group" id="width-controls" aria-label="Canvas width presets">
+          <button type="button" data-width="360" aria-pressed="false">360px</button>
+          <button type="button" data-width="500" aria-pressed="false">500px</button>
+          <button type="button" data-width="auto" class="active" aria-pressed="true">Auto</button>
         </div>
-        <button type="button" id="lang-toggle" class="icon-btn lang-btn">EN</button>
+        <a
+          id="docs-link"
+          class="topbar-link"
+          href="https://github.com/dongyu-will/figra#readme"
+          target="_blank"
+          rel="noopener noreferrer"
+          >Docs</a
+        >
+        <a
+          id="github-link"
+          class="topbar-link"
+          href="https://github.com/dongyu-will/figra"
+          target="_blank"
+          rel="noopener noreferrer"
+          aria-label="GitHub repository"
+        >
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <path
+              d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.57.1.78-.25.78-.55 0-.27-.01-1.17-.02-2.12-3.2.7-3.88-1.36-3.88-1.36-.52-1.33-1.28-1.68-1.28-1.68-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.7 1.26 3.36.96.1-.75.4-1.26.73-1.55-2.55-.29-5.24-1.28-5.24-5.68 0-1.25.45-2.28 1.18-3.08-.12-.29-.51-1.46.11-3.04 0 0 .97-.31 3.17 1.18a10.98 10.98 0 0 1 5.77 0c2.2-1.49 3.16-1.18 3.16-1.18.63 1.58.24 2.75.12 3.04.74.8 1.18 1.83 1.18 3.08 0 4.41-2.69 5.38-5.26 5.67.42.36.79 1.07.79 2.16 0 1.56-.01 2.81-.01 3.19 0 .31.21.66.79.55A11.5 11.5 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5Z"
+            />
+          </svg>
+          <span>GitHub</span>
+        </a>
+        <button type="button" id="lang-toggle" class="icon-btn lang-btn">中文</button>
         <button type="button" id="theme-toggle" class="icon-btn" aria-label="Switch to dark mode"></button>
       </div>
     </header>

@@ -5,13 +5,15 @@ import type {
   SceneJson,
   ThemeMode,
 } from 'figra';
-import type { DslPreset } from './gallery-data';
+import type { DslPreset, PresetCategory } from './gallery-data';
 import { getMessages, resolveText, type Locale } from './i18n';
 import { encodePlaygroundHash } from './share';
 
 export interface DslStudioHandle {
   setTheme: (theme: ThemeMode) => void;
 }
+
+const PRESET_CATEGORIES: PresetCategory[] = ['featured', 'stem', 'math', 'geometry'];
 
 export function renderDslStudio(options: {
   galleryEl: HTMLElement;
@@ -40,6 +42,35 @@ export function renderDslStudio(options: {
   galleryEl.innerHTML = '';
   galleryEl.className = 'dsl-studio-wrap';
 
+  const featuredPresets = presets.filter((p) => p.featured);
+  const featuredStrip = document.createElement('div');
+  featuredStrip.className = 'featured-strip';
+  const featuredLabel = document.createElement('span');
+  featuredLabel.className = 'featured-label';
+  featuredLabel.textContent = msg.featuredLabel;
+  featuredStrip.appendChild(featuredLabel);
+
+  const featuredScroller = document.createElement('div');
+  featuredScroller.className = 'featured-pills scroller';
+  featuredScroller.setAttribute('role', 'group');
+  featuredScroller.setAttribute('aria-label', msg.featuredLabel);
+  const featuredButtons = new Map<string, HTMLButtonElement>();
+
+  for (const preset of featuredPresets) {
+    const pill = document.createElement('button');
+    pill.type = 'button';
+    pill.className = 'featured-pill';
+    pill.dataset.presetId = preset.id;
+    pill.textContent = resolveText(preset.featuredLabel ?? preset.name, options.locale);
+    const active = preset.id === selectedPresetId;
+    pill.classList.toggle('active', active);
+    pill.setAttribute('aria-pressed', String(active));
+    featuredButtons.set(preset.id, pill);
+    featuredScroller.appendChild(pill);
+  }
+  featuredStrip.appendChild(featuredScroller);
+  galleryEl.appendChild(featuredStrip);
+
   const studio = document.createElement('section');
   studio.className = 'dsl-studio';
 
@@ -60,16 +91,24 @@ export function renderDslStudio(options: {
     customOpt.selected = true;
     presetSelect.appendChild(customOpt);
   }
-  for (const preset of presets) {
-    const opt = document.createElement('option');
-    opt.value = preset.id;
-    opt.textContent = resolveText(preset.name, options.locale);
-    if (hasMatchingPreset && preset.id === selectedPresetId) opt.selected = true;
-    presetSelect.appendChild(opt);
+
+  for (const category of PRESET_CATEGORIES) {
+    const groupPresets = presets.filter((p) => p.category === category);
+    if (groupPresets.length === 0) continue;
+    const optgroup = document.createElement('optgroup');
+    optgroup.label = msg.presetGroups[category];
+    for (const preset of groupPresets) {
+      const opt = document.createElement('option');
+      opt.value = preset.id;
+      opt.textContent = resolveText(preset.name, options.locale);
+      if (hasMatchingPreset && preset.id === selectedPresetId) opt.selected = true;
+      optgroup.appendChild(opt);
+    }
+    presetSelect.appendChild(optgroup);
   }
 
-  const actions = document.createElement('div');
-  actions.className = 'dsl-actions';
+  const editorActions = document.createElement('div');
+  editorActions.className = 'dsl-actions';
 
   const shareBtn = document.createElement('button');
   shareBtn.type = 'button';
@@ -81,44 +120,17 @@ export function renderDslStudio(options: {
   copyMdBtn.className = 'card-btn';
   copyMdBtn.textContent = msg.copyMd;
 
-  const copySvgBtn = document.createElement('button');
-  copySvgBtn.type = 'button';
-  copySvgBtn.className = 'card-btn';
-  copySvgBtn.textContent = msg.copySvg;
-
   const copyDslBtn = document.createElement('button');
   copyDslBtn.type = 'button';
   copyDslBtn.className = 'card-btn';
   copyDslBtn.textContent = msg.copyDsl;
 
-  const toggleJsonBtn = document.createElement('button');
-  toggleJsonBtn.type = 'button';
-  toggleJsonBtn.className = 'card-btn';
-  toggleJsonBtn.textContent = msg.json;
-
-  const exportSvgBtn = document.createElement('button');
-  exportSvgBtn.type = 'button';
-  exportSvgBtn.className = 'card-btn';
-  exportSvgBtn.textContent = msg.saveSvg;
-
-  const exportPngBtn = document.createElement('button');
-  exportPngBtn.type = 'button';
-  exportPngBtn.className = 'card-btn';
-  exportPngBtn.textContent = msg.savePng;
-
-  actions.append(
-    shareBtn,
-    copyMdBtn,
-    copySvgBtn,
-    copyDslBtn,
-    toggleJsonBtn,
-    exportSvgBtn,
-    exportPngBtn,
-  );
-  toolbar.append(presetSelect, actions);
+  editorActions.append(shareBtn, copyMdBtn, copyDslBtn);
+  toolbar.append(presetSelect, editorActions);
 
   const dslInput = document.createElement('textarea');
   dslInput.className = 'dsl-editor';
+  dslInput.setAttribute('aria-label', msg.editorAria);
   dslInput.spellcheck = false;
   dslInput.value = currentDslSource;
 
@@ -134,13 +146,42 @@ export function renderDslStudio(options: {
   const auditList = document.createElement('div');
   auditList.className = 'dsl-audit-list';
 
-  const jsonDrawer = document.createElement('pre');
-  jsonDrawer.className = 'dsl-json-drawer';
-
-  leftPane.append(toolbar, dslInput, auditBar, auditList, jsonDrawer);
+  leftPane.append(toolbar, dslInput, auditBar, auditList);
 
   const rightPane = document.createElement('div');
   rightPane.className = 'dsl-preview-pane';
+
+  const previewHeader = document.createElement('div');
+  previewHeader.className = 'preview-header';
+
+  const previewTitle = document.createElement('span');
+  previewTitle.className = 'preview-title';
+
+  const previewActions = document.createElement('div');
+  previewActions.className = 'dsl-actions';
+
+  const copySvgBtn = document.createElement('button');
+  copySvgBtn.type = 'button';
+  copySvgBtn.className = 'card-btn';
+  copySvgBtn.textContent = msg.copySvg;
+
+  const exportSvgBtn = document.createElement('button');
+  exportSvgBtn.type = 'button';
+  exportSvgBtn.className = 'card-btn';
+  exportSvgBtn.textContent = msg.saveSvg;
+
+  const exportPngBtn = document.createElement('button');
+  exportPngBtn.type = 'button';
+  exportPngBtn.className = 'card-btn';
+  exportPngBtn.textContent = msg.savePng;
+
+  const toggleJsonBtn = document.createElement('button');
+  toggleJsonBtn.type = 'button';
+  toggleJsonBtn.className = 'card-btn';
+  toggleJsonBtn.textContent = msg.json;
+
+  previewActions.append(copySvgBtn, exportSvgBtn, exportPngBtn, toggleJsonBtn);
+  previewHeader.append(previewTitle, previewActions);
 
   const stage = document.createElement('div');
   stage.className = 'stage';
@@ -154,10 +195,36 @@ export function renderDslStudio(options: {
   stage.appendChild(diagramEl);
   activeElements.push(diagramEl);
 
+  const jsonDrawer = document.createElement('pre');
+  jsonDrawer.className = 'dsl-json-drawer';
+
   const barSlot = document.createElement('div');
   const teachingSlot = document.createElement('div');
   teachingSlot.className = 'teaching-bar';
-  rightPane.append(stage, barSlot, teachingSlot);
+  rightPane.append(previewHeader, jsonDrawer, stage, barSlot, teachingSlot);
+
+  const syncPresetSelectionUi = (): void => {
+    const matched = presets.find((p) => p.id === selectedPresetId);
+    previewTitle.textContent = matched
+      ? resolveText(matched.name, options.locale)
+      : selectedPresetId
+        ? msg.galleryImport(selectedPresetId)
+        : msg.previewHeading;
+
+    if (matched) {
+      presetSelect.value = matched.id;
+    }
+
+    for (const [id, pill] of featuredButtons.entries()) {
+      const isSelected = id === selectedPresetId;
+      pill.classList.toggle('active', isSelected);
+      pill.setAttribute('aria-pressed', String(isSelected));
+      if (isSelected) {
+        pill.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      }
+    }
+  };
+  syncPresetSelectionUi();
 
   const syncTeachingBar = (): void => {
     const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -375,6 +442,17 @@ export function renderDslStudio(options: {
     statusEl.textContent = '';
   };
 
+  const selectPreset = (presetId: string): void => {
+    const next = presets.find((p) => p.id === presetId);
+    if (!next) return;
+    selectedPresetId = next.id;
+    currentDslSource = next.source;
+    options.onStateChange(selectedPresetId, currentDslSource);
+    dslInput.value = next.source;
+    syncPresetSelectionUi();
+    compileAndRender(next.source);
+  };
+
   diagramEl.addEventListener('figra-error', (ev) => {
     setExportControlsEnabled(false);
     const detail = (ev as CustomEvent<Error>).detail;
@@ -384,14 +462,15 @@ export function renderDslStudio(options: {
   });
 
   presetSelect.addEventListener('change', () => {
-    const next = presets.find((p) => p.id === presetSelect.value);
-    if (!next) return;
-    selectedPresetId = next.id;
-    currentDslSource = next.source;
-    options.onStateChange(selectedPresetId, currentDslSource);
-    dslInput.value = next.source;
-    compileAndRender(next.source);
+    selectPreset(presetSelect.value);
   });
+
+  for (const [id, pill] of featuredButtons.entries()) {
+    pill.addEventListener('click', () => {
+      if (id === selectedPresetId) return;
+      selectPreset(id);
+    });
+  }
 
   let dslTimer: number | undefined;
   dslInput.addEventListener('input', () => {

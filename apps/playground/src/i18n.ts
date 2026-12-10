@@ -27,7 +27,7 @@ export function detectInitialLocale(): Locale {
     }
   } catch {
   }
-  return navigator.language.toLowerCase().startsWith('zh') ? 'zh' : 'en';
+  return 'en';
 }
 
 export function saveLocale(locale: Locale): void {
@@ -111,6 +111,11 @@ export const BENCHMARK_TITLES_ZH: Record<string, string> = {
 
 export interface PlaygroundMessages {
   docTitle: string;
+  tagline: string;
+  docsLink: string;
+  featuredLabel: string;
+  editorHeading: string;
+  previewHeading: string;
   tabPlayground: string;
   tabGallery: string;
   tabAria: string;
@@ -127,6 +132,7 @@ export interface PlaygroundMessages {
   hint2d: string;
   edit: string;
   presetAria: string;
+  editorAria: string;
   share: string;
   copyMd: string;
   copySvg: string;
@@ -155,12 +161,18 @@ export interface PlaygroundMessages {
   showAllNodes: string;
   toggleVisibilityAria: (id: string) => string;
   highlightNodeAria: (id: string) => string;
+  presetGroups: Record<'featured' | 'stem' | 'math' | 'geometry', string>;
   groups: Record<GalleryGroupKey, string>;
 }
 
 const MESSAGES: Record<Locale, PlaygroundMessages> = {
   en: {
-    docTitle: 'Figra — Math Diagram Playground',
+    docTitle: 'Figra — Mermaid for Math & STEM',
+    tagline: 'Mermaid for Math & STEM',
+    docsLink: 'Docs',
+    featuredLabel: 'Try an example',
+    editorHeading: 'Figra DSL',
+    previewHeading: 'Live Preview',
     tabPlayground: 'Playground',
     tabGallery: 'Gallery',
     tabAria: 'View switch',
@@ -177,6 +189,7 @@ const MESSAGES: Record<Locale, PlaygroundMessages> = {
     hint2d: 'Drag · Scroll to zoom · Double-click to reset',
     edit: 'Edit',
     presetAria: 'DSL preset',
+    editorAria: 'Figra DSL editor',
     share: 'Share',
     copyMd: 'Copy MD',
     copySvg: 'Copy SVG',
@@ -206,19 +219,30 @@ const MESSAGES: Record<Locale, PlaygroundMessages> = {
     showAllNodes: 'Show all',
     toggleVisibilityAria: (id) => `Toggle visibility for ${id}`,
     highlightNodeAria: (id) => `Highlight ${id}`,
+    presetGroups: {
+      featured: 'Featured & Teaching',
+      stem: 'STEM Showcase',
+      math: 'Math Suite',
+      geometry: 'Geometry & Teaching',
+    },
     groups: {
-      calculus26: 'Calculus (26)',
+      stemShowcase8: 'STEM Showcase (12)',
       mathSuite16: 'Math Suite (16)',
       geometryTeaching10: 'Geometry & Teaching (10)',
-      stemShowcase8: 'STEM Showcase (12)',
-      calculus: 'Calculus Picks (5)',
-      subjects: '2D/3D Topics (6)',
       interactive: 'Interactive (5)',
+      calculus26: 'Calculus (26)',
+      subjects: '2D/3D Topics (6)',
+      calculus: 'Calculus Picks (5)',
       golden: 'Core Examples (6)',
     },
   },
   zh: {
-    docTitle: 'Figra — 数学配图演练场',
+    docTitle: 'Figra — 面向 AI 时代的数理与理工科版 Mermaid',
+    tagline: '数理与理工科版 Mermaid',
+    docsLink: '文档',
+    featuredLabel: '精选示例',
+    editorHeading: 'Figra DSL',
+    previewHeading: '实时预览',
     tabPlayground: '演练场',
     tabGallery: '画廊',
     tabAria: '视图切换',
@@ -235,6 +259,7 @@ const MESSAGES: Record<Locale, PlaygroundMessages> = {
     hint2d: '拖拽 · 滚轮缩放 · 双击复位',
     edit: '编辑',
     presetAria: 'DSL 模板选择',
+    editorAria: 'Figra DSL 编辑器',
     share: '分享',
     copyMd: '复制 MD',
     copySvg: '复制 SVG',
@@ -264,14 +289,20 @@ const MESSAGES: Record<Locale, PlaygroundMessages> = {
     showAllNodes: '全部显示',
     toggleVisibilityAria: (id) => `切换 ${id} 显隐`,
     highlightNodeAria: (id) => `高亮 ${id}`,
+    presetGroups: {
+      featured: '精选与分步教学',
+      stem: '理工科示范',
+      math: '综合数学',
+      geometry: '几何与教学专题',
+    },
     groups: {
-      calculus26: '微积分 (26)',
+      stemShowcase8: '理工科示范 (12)',
       mathSuite16: '综合数学 (16)',
       geometryTeaching10: '几何与教学专题 (10)',
-      stemShowcase8: '理工科示范 (12)',
-      calculus: '微积分精选 (5)',
-      subjects: '2D/3D 专题 (6)',
       interactive: '交互实验 (5)',
+      calculus26: '微积分 (26)',
+      subjects: '2D/3D 专题 (6)',
+      calculus: '微积分精选 (5)',
       golden: '基础示例 (6)',
     },
   },

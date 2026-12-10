@@ -28,11 +28,48 @@ import { decodePlaygroundHash } from './share';
 
 type TopTab = 'gallery' | 'dsl';
 
+const THEME_STORAGE_KEY = 'figra.playground.theme';
+
+function readStoredTheme(): 'light' | 'dark' | null {
+  try {
+    const saved = window.localStorage.getItem(THEME_STORAGE_KEY);
+    return saved === 'light' || saved === 'dark' ? saved : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeStoredTheme(theme: 'light' | 'dark' | null): void {
+  try {
+    if (theme === null) {
+      window.localStorage.removeItem(THEME_STORAGE_KEY);
+    } else {
+      window.localStorage.setItem(THEME_STORAGE_KEY, theme);
+    }
+  } catch {
+  }
+}
+
+function getSystemTheme(): 'light' | 'dark' {
+  return window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+}
+
+function syncDocumentTheme(theme: ThemeMode, hasOverride: boolean): void {
+  document.documentElement.classList.toggle('dark', theme === 'dark');
+  document.body.classList.toggle('dark', theme === 'dark');
+  const meta = document.querySelector<HTMLMetaElement>('meta[name="color-scheme"]');
+  if (meta) {
+    meta.content = hasOverride ? (theme === 'dark' ? 'dark' : 'light') : 'light dark';
+  }
+}
+
 async function bootstrap(): Promise<void> {
   registerFigraElement('figra-diagram');
 
   const statusEl = document.getElementById('status-banner')!;
   const galleryEl = document.getElementById('gallery')!;
+  const taglineEl = document.getElementById('brand-tagline');
+  const docsLink = document.getElementById('docs-link');
   const langBtn = document.getElementById('lang-toggle') as HTMLButtonElement;
   const themeBtn = document.getElementById('theme-toggle') as HTMLButtonElement;
   const widthGroup = document.getElementById('width-controls')!;
@@ -46,21 +83,27 @@ async function bootstrap(): Promise<void> {
     : queryTab === 'gallery' || queryTab === 'dsl'
       ? queryTab
       : 'dsl';
-  let currentGroup: GalleryGroupKey = 'calculus26';
-  let currentTheme: ThemeMode = shared?.theme ?? 'light';
+  let currentGroup: GalleryGroupKey = 'stemShowcase8';
+
+  const storedTheme = readStoredTheme();
+  const explicitSharedTheme = shared?.theme === 'light' || shared?.theme === 'dark' ? shared.theme : null;
+  let hasSharedThemeLock = Boolean(explicitSharedTheme);
+  let hasThemeOverride = Boolean(explicitSharedTheme ?? storedTheme);
+  let currentTheme: ThemeMode = explicitSharedTheme ?? storedTheme ?? getSystemTheme();
   let currentLocale: Locale = detectInitialLocale();
   let currentWidth: number | null = null;
   let activeElements: FigraDiagramElement[] = [];
   let activeDslStudio: DslStudioHandle | null = null;
 
   saveLocale(currentLocale);
-  if (currentTheme === 'dark') {
-    document.body.classList.add('dark');
-  }
+  syncDocumentTheme(currentTheme, hasThemeOverride);
 
   const syncHeaderChrome = (): void => {
     const msg = getMessages(currentLocale);
     document.title = msg.docTitle;
+    if (taglineEl) taglineEl.textContent = msg.tagline;
+    if (docsLink) docsLink.textContent = msg.docsLink;
+
     tabGroup.setAttribute('aria-label', msg.tabAria);
     widthGroup.setAttribute('aria-label', msg.widthAria);
     const dslTabBtn = tabGroup.querySelector('button[data-tab="dsl"]');
@@ -83,10 +126,23 @@ async function bootstrap(): Promise<void> {
 
   const syncTabButtons = (): void => {
     tabGroup.querySelectorAll('button[data-tab]').forEach((b) => {
-      b.classList.toggle('active', b.getAttribute('data-tab') === currentTab);
+      const active = b.getAttribute('data-tab') === currentTab;
+      b.classList.toggle('active', active);
+      b.setAttribute('aria-pressed', String(active));
     });
   };
   syncTabButtons();
+
+  const applyTheme = (nextTheme: ThemeMode, override: boolean): void => {
+    currentTheme = nextTheme;
+    hasThemeOverride = override;
+    syncDocumentTheme(currentTheme, hasThemeOverride);
+    syncHeaderChrome();
+    for (const el of activeElements) {
+      el.theme = currentTheme;
+    }
+    activeDslStudio?.setTheme(currentTheme);
+  };
 
   let runtime: Awaited<ReturnType<typeof getSharedFigraRuntime>>;
   try {
@@ -192,7 +248,7 @@ async function bootstrap(): Promise<void> {
     const toolbar = document.createElement('div');
     toolbar.className = 'gallery-toolbar';
     const groupBar = document.createElement('div');
-    groupBar.className = 'btn-group';
+    groupBar.className = 'btn-group gallery-tabs-scroll scroller';
     groupBar.setAttribute('aria-label', msg.galleryGroupAria);
 
     (Object.keys(msg.groups) as GalleryGroupKey[]).forEach((key) => {
@@ -200,7 +256,9 @@ async function bootstrap(): Promise<void> {
       btn.type = 'button';
       btn.dataset.group = key;
       btn.textContent = msg.groups[key];
-      if (key === currentGroup) btn.classList.add('active');
+      const active = key === currentGroup;
+      if (active) btn.classList.add('active');
+      btn.setAttribute('aria-pressed', String(active));
       btn.addEventListener('click', () => {
         if (currentGroup === key) return;
         currentGroup = key;
@@ -210,6 +268,9 @@ async function bootstrap(): Promise<void> {
     });
     toolbar.appendChild(groupBar);
     galleryEl.appendChild(toolbar);
+
+    const activeGroupBtn = groupBar.querySelector<HTMLButtonElement>('button.active');
+    activeGroupBtn?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
 
     const gridEl = document.createElement('div');
     gridEl.className = 'gallery';
@@ -364,8 +425,7 @@ async function bootstrap(): Promise<void> {
     const nextTab = btn.getAttribute('data-tab') as TopTab;
     if (nextTab === currentTab) return;
     currentTab = nextTab;
-    tabGroup.querySelectorAll('button').forEach((b) => b.classList.remove('active'));
-    btn.classList.add('active');
+    syncTabButtons();
     renderGallery();
   });
 
@@ -377,20 +437,38 @@ async function bootstrap(): Promise<void> {
   });
 
   themeBtn.addEventListener('click', () => {
-    currentTheme = currentTheme === 'light' ? 'dark' : 'light';
-    document.body.classList.toggle('dark', currentTheme === 'dark');
-    syncHeaderChrome();
-    for (const el of activeElements) {
-      el.theme = currentTheme;
+    hasSharedThemeLock = false;
+    const targetTheme: 'light' | 'dark' = currentTheme === 'light' ? 'dark' : 'light';
+    const systemTheme = getSystemTheme();
+    if (targetTheme === systemTheme) {
+      writeStoredTheme(null);
+      applyTheme(targetTheme, false);
+    } else {
+      writeStoredTheme(targetTheme);
+      applyTheme(targetTheme, true);
     }
-    activeDslStudio?.setTheme(currentTheme);
+  });
+
+  const mediaQuery = window.matchMedia?.('(prefers-color-scheme: dark)');
+  mediaQuery?.addEventListener('change', (ev) => {
+    if (hasSharedThemeLock || readStoredTheme() !== null) return;
+    applyTheme(ev.matches ? 'dark' : 'light', false);
+  });
+
+  window.addEventListener('storage', (ev) => {
+    if (hasSharedThemeLock || ev.key !== THEME_STORAGE_KEY) return;
+    const updated = ev.newValue === 'light' || ev.newValue === 'dark' ? ev.newValue : null;
+    applyTheme(updated ?? getSystemTheme(), updated !== null);
   });
 
   widthGroup.addEventListener('click', (ev) => {
     const btn = (ev.target as HTMLElement).closest('button[data-width]');
     if (!btn) return;
-    widthGroup.querySelectorAll('button').forEach((b) => b.classList.remove('active'));
-    btn.classList.add('active');
+    widthGroup.querySelectorAll('button').forEach((b) => {
+      const active = b === btn;
+      b.classList.toggle('active', active);
+      b.setAttribute('aria-pressed', String(active));
+    });
     const raw = btn.getAttribute('data-width');
     currentWidth = raw && raw !== 'auto' ? Number(raw) : null;
     for (const el of activeElements) {

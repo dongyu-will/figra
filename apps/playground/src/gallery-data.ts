@@ -52,10 +52,15 @@ interface CardMeta {
   scene: SceneJson;
 }
 
+export type PresetCategory = 'featured' | 'stem' | 'math' | 'geometry';
+
 export interface DslPreset {
   id: string;
   name: string | LocalizedText;
   source: string;
+  category: PresetCategory;
+  featured?: boolean;
+  featuredLabel?: LocalizedText;
 }
 
 export interface GalleryDataset {
@@ -280,6 +285,9 @@ function buildJsonlCards(runtime: FigraRuntime, raw: string): CardMeta[] {
 const TEACHING_PRESETS: DslPreset[] = [
   {
     id: 'step_tangent_demo',
+    category: 'featured',
+    featured: true,
+    featuredLabel: { en: 'Step-by-Step Teaching', zh: '分步教学' },
     name: {
       en: 'Teaching Steps · Derivative & Tangent',
       zh: '分步教学 · 导数与切线构造',
@@ -300,6 +308,22 @@ const TEACHING_PRESETS: DslPreset[] = [
   },
 ];
 
+const FEATURED_BADGES: Record<string, LocalizedText> = {
+  calc_15_damped_sine_area: { en: '2D Calculus', zh: '2D 微积分' },
+  ms_09_surface3d_projection: { en: '3D Surface', zh: '3D 曲面' },
+  stem_01_inclined_plane_fbd: { en: 'Physics · Mechanics', zh: '物理力学' },
+  stem_04_am_modulation: { en: 'Signal Processing', zh: '信号处理' },
+  stem_11_experimental_fit: { en: 'Experimental Data', zh: '实验数据' },
+};
+
+const FEATURED_ORDER = [
+  'calc_15_damped_sine_area',
+  'ms_09_surface3d_projection',
+  'stem_01_inclined_plane_fbd',
+  'stem_04_am_modulation',
+  'stem_11_experimental_fit',
+];
+
 export function buildGalleryDataset(runtime: FigraRuntime): GalleryDataset {
   const calculus26 = buildJsonlCards(runtime, calculus26Raw);
   const mathSuite16 = buildJsonlCards(runtime, mathSuite16Raw);
@@ -308,13 +332,41 @@ export function buildGalleryDataset(runtime: FigraRuntime): GalleryDataset {
     ...buildJsonlCards(runtime, stemShowcase8Raw),
     ...buildJsonlCards(runtime, stemV03Raw),
   ];
+
+  const cardById = new Map<string, CardMeta>();
+  for (const card of [...calculus26, ...stemShowcase8, ...mathSuite16, ...geometryTeaching10]) {
+    cardById.set(card.id, card);
+  }
+
+  const featuredCards: DslPreset[] = FEATURED_ORDER.flatMap((id) => {
+    const card = cardById.get(id);
+    if (!card?.dsl) return [];
+    return [
+      {
+        id: card.id,
+        name: card.title,
+        source: card.dsl,
+        category: 'featured' as const,
+        featured: true,
+        featuredLabel: FEATURED_BADGES[id],
+      },
+    ];
+  });
+
+  const seenIds = new Set<string>([...TEACHING_PRESETS, ...featuredCards].map((p) => p.id));
+  const mapGroup = (cards: CardMeta[], category: PresetCategory): DslPreset[] =>
+    cards.flatMap((card) => {
+      if (!card.dsl || seenIds.has(card.id)) return [];
+      seenIds.add(card.id);
+      return [{ id: card.id, name: card.title, source: card.dsl, category }];
+    });
+
   const presets: DslPreset[] = [
     ...TEACHING_PRESETS,
-    ...[...mathSuite16, ...geometryTeaching10, ...stemShowcase8].map((card) => ({
-      id: card.id,
-      name: card.title,
-      source: card.dsl ?? '',
-    })),
+    ...featuredCards,
+    ...mapGroup(stemShowcase8, 'stem'),
+    ...mapGroup(mathSuite16, 'math'),
+    ...mapGroup(geometryTeaching10, 'geometry'),
   ];
 
   return {
