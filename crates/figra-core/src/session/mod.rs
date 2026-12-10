@@ -10,6 +10,7 @@ use crate::dag::{
 };
 use crate::display::{
     DisplayItem, DisplayList, FillPaint, HitIndex, HitKind, HitResult, PathCommand, StrokePaint,
+    TeachingNodeInfo, TeachingState, TeachingStepInfo,
 };
 use crate::geometry::{
     CircleGeom, InfiniteLine, angle_arc_screen, centroid, circle_circle_intersections,
@@ -213,11 +214,17 @@ pub enum EvaluatedNode {
 pub struct SceneSession {
     pub(crate) compiled: CompiledScene,
     pub(crate) viewport: Viewport,
+    pub(super) auto_x_eligible: bool,
+    pub(super) auto_y_eligible: bool,
+    pub(super) auto_fit_3d_eligible: bool,
     pub(super) theme: ThemeMode,
     pub(crate) camera3d: Option<Camera3D>,
     pub(super) param_overrides: HashMap<NodeId, f64>,
     pub(super) free_point_overrides: HashMap<NodeId, WorldPoint>,
     pub(super) on_curve_overrides: HashMap<NodeId, f64>,
+    pub(super) visibility_overrides: HashMap<NodeId, bool>,
+    pub(super) highlighted_nodes: HashSet<NodeId>,
+    pub(super) active_step: Option<u32>,
     pub(crate) geo_cache: HashMap<NodeId, EvaluatedNode>,
     pub(super) dirty_nodes: HashSet<NodeId>,
     pub(crate) hit_index: HitIndex,
@@ -226,17 +233,26 @@ pub struct SceneSession {
 impl SceneSession {
     pub fn new(compiled: CompiledScene) -> Self {
         let viewport = compiled.scene.viewport.clone();
+        let auto_x_eligible = viewport.auto_x;
+        let auto_y_eligible = viewport.auto_y;
         let theme = compiled.scene.theme;
         let camera3d = compiled.scene.camera3d.clone();
+        let auto_fit_3d_eligible = camera3d.as_ref().is_some_and(|c| c.auto_fit);
         let dirty_nodes: HashSet<NodeId> = compiled.topo_order.iter().cloned().collect();
         let mut session = Self {
             compiled,
             viewport,
+            auto_x_eligible,
+            auto_y_eligible,
+            auto_fit_3d_eligible,
             theme,
             camera3d,
             param_overrides: HashMap::new(),
             free_point_overrides: HashMap::new(),
             on_curve_overrides: HashMap::new(),
+            visibility_overrides: HashMap::new(),
+            highlighted_nodes: HashSet::new(),
+            active_step: None,
             geo_cache: HashMap::new(),
             dirty_nodes,
             hit_index: HitIndex::default(),
@@ -266,6 +282,8 @@ impl SceneSession {
     }
 
     pub fn set_viewport(&mut self, viewport: Viewport) {
+        self.auto_x_eligible = viewport.auto_x;
+        self.auto_y_eligible = viewport.auto_y;
         self.viewport = viewport;
         self.mark_viewport_dependent_dirty();
         if self.viewport.auto_x || self.viewport.auto_y {
@@ -285,6 +303,7 @@ impl SceneSession {
                 reason: "camera3d yaw, pitch must be finite and zoom > 0".to_owned(),
             });
         }
+        self.auto_fit_3d_eligible = false;
         let mut cam = self.camera3d.clone().unwrap_or_default();
         cam.auto_fit = false;
         cam.yaw_deg = yaw_deg;
@@ -324,6 +343,586 @@ impl SceneSession {
 
     pub fn set_theme(&mut self, theme: ThemeMode) {
         self.theme = theme;
+    }
+
+    pub(crate) fn refresh_auto_framing_if_eligible(&mut self) {
+        if self.auto_x_eligible {
+            self.viewport.auto_x = true;
+        }
+        if self.auto_y_eligible {
+            self.viewport.auto_y = true;
+        }
+        if self.auto_fit_3d_eligible
+            && let Some(cam) = &mut self.camera3d
+        {
+            cam.auto_fit = true;
+        }
+        if self.viewport.auto_x
+            || self.viewport.auto_y
+            || self.camera3d.as_ref().is_some_and(|c| c.auto_fit)
+        {
+            self.resolve_auto_framing();
+        }
+    }
+
+    pub(crate) fn is_node_framable(&self, node: &SceneNode) -> bool {
+        if node.id.0.starts_with("_drop_") {
+            let owner = match &node.kind {
+                NodeKind::Point {
+                    def: PointDef::FootOfPerpendicular { point, .. },
+                    ..
+                } => Some(point),
+                NodeKind::Segment {
+                    a: VecEndpoint2d::Node(point),
+                    ..
+                } => Some(point),
+                _ => None,
+            };
+            if let Some(owner_id) = owner
+                && !owner_id.0.starts_with("_drop_")
+                && let Some(owner_node) = self.compiled.nodes_by_id.get(owner_id)
+            {
+                return self.is_node_framable(owner_node);
+            }
+        }
+        self.visibility_overrides
+            .get(&node.id)
+            .copied()
+            .unwrap_or(node.visible)
+            || node.step.is_some()
+    }
+
+    pub fn is_node_visible(&self, node: &SceneNode) -> bool {
+        if node.id.0.starts_with("_drop_") {
+            let owner = match &node.kind {
+                NodeKind::Point {
+                    def: PointDef::FootOfPerpendicular { point, .. },
+                    ..
+                } => Some(point),
+                NodeKind::Segment {
+                    a: VecEndpoint2d::Node(point),
+                    ..
+                } => Some(point),
+                _ => None,
+            };
+            if let Some(owner_id) = owner
+                && !owner_id.0.starts_with("_drop_")
+                && let Some(owner_node) = self.compiled.nodes_by_id.get(owner_id)
+            {
+                return self.is_node_visible(owner_node);
+            }
+        }
+        if let (Some(active), Some(node_step)) = (self.active_step, node.step)
+            && node_step > active
+        {
+            return false;
+        }
+        self.visibility_overrides
+            .get(&node.id)
+            .copied()
+            .unwrap_or(node.visible)
+    }
+
+    pub fn set_node_visible(&mut self, id: &NodeId, visible: bool) -> Result<(), CoreError> {
+        let Some(node) = self.compiled.nodes_by_id.get(id) else {
+            return Err(CoreError::Eval {
+                node: id.0.clone(),
+                reason: "unknown node".to_owned(),
+            });
+        };
+        if visible == node.visible {
+            self.visibility_overrides.remove(id);
+        } else {
+            self.visibility_overrides.insert(id.clone(), visible);
+        }
+        self.refresh_auto_framing_if_eligible();
+        Ok(())
+    }
+
+    pub fn reset_visibility(&mut self) {
+        self.visibility_overrides.clear();
+        self.refresh_auto_framing_if_eligible();
+    }
+
+    pub fn set_highlighted_nodes(&mut self, ids: Vec<NodeId>) -> Result<(), CoreError> {
+        let mut valid = HashSet::with_capacity(ids.len());
+        for id in ids {
+            if !self.compiled.nodes_by_id.contains_key(&id) {
+                return Err(CoreError::Eval {
+                    node: id.0,
+                    reason: "unknown node".to_owned(),
+                });
+            }
+            valid.insert(id);
+        }
+        self.highlighted_nodes = valid;
+        Ok(())
+    }
+
+    pub fn clear_highlights(&mut self) {
+        self.highlighted_nodes.clear();
+    }
+
+    pub fn max_step(&self) -> u32 {
+        let node_max = self
+            .compiled
+            .scene
+            .nodes
+            .iter()
+            .filter_map(|n| n.step)
+            .max()
+            .unwrap_or(0);
+        let spec_max = self
+            .compiled
+            .scene
+            .steps
+            .iter()
+            .map(|s| s.step)
+            .max()
+            .unwrap_or(0);
+        node_max.max(spec_max)
+    }
+
+    pub fn set_active_step(
+        &mut self,
+        step: Option<u32>,
+        auto_highlight: bool,
+    ) -> Result<(), CoreError> {
+        let max_s = self.max_step();
+        if let Some(s) = step
+            && s > max_s
+        {
+            return Err(CoreError::Eval {
+                node: format!("step {s}"),
+                reason: format!("step {s} exceeds max_step {max_s}"),
+            });
+        }
+        self.active_step = step;
+        if auto_highlight {
+            match step {
+                Some(k) if k >= 1 => {
+                    let focus_from_spec = self
+                        .compiled
+                        .scene
+                        .steps
+                        .iter()
+                        .find(|s| s.step == k && !s.focus.is_empty())
+                        .map(|s| s.focus.iter().cloned().collect::<HashSet<_>>());
+                    self.highlighted_nodes = focus_from_spec.unwrap_or_else(|| {
+                        self.compiled
+                            .scene
+                            .nodes
+                            .iter()
+                            .filter(|n| {
+                                n.step == Some(k)
+                                    && !matches!(n.kind, NodeKind::Param { .. })
+                                    && self.is_node_visible(n)
+                            })
+                            .map(|n| n.id.clone())
+                            .collect()
+                    });
+                }
+                _ => {
+                    self.highlighted_nodes.clear();
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub fn teaching_state(&self) -> TeachingState {
+        let max_step = self.max_step();
+        let is_listed_node = |n: &SceneNode| -> bool {
+            if matches!(n.kind, NodeKind::Param { .. }) {
+                return false;
+            }
+            let id = n.id.0.as_str();
+            if id.starts_with("_pt_") || id.starts_with("_drop_") {
+                return false;
+            }
+            if id.starts_with("_anon_") {
+                return n.step.is_some() || n.label.is_some();
+            }
+            true
+        };
+
+        let mut nodes = Vec::new();
+        for n in &self.compiled.scene.nodes {
+            if !is_listed_node(n) {
+                continue;
+            }
+            let base_visible = self
+                .visibility_overrides
+                .get(&n.id)
+                .copied()
+                .unwrap_or(n.visible);
+            let hidden_by_step =
+                matches!((self.active_step, n.step), (Some(active), Some(ns)) if ns > active);
+            let visible = base_visible && !hidden_by_step;
+            let label = n.label.as_ref().map(|l| l.latex.clone()).or_else(|| {
+                if let NodeKind::Label { latex, .. } = &n.kind {
+                    Some(latex.clone())
+                } else {
+                    None
+                }
+            });
+            nodes.push(TeachingNodeInfo {
+                id: n.id.0.clone(),
+                kind: node_kind_name(&n.kind).to_owned(),
+                label,
+                visible,
+                base_visible,
+                hidden_by_step,
+                interactive: n.interactive,
+                step: n.step,
+                highlighted: self.highlighted_nodes.contains(&n.id),
+            });
+        }
+
+        let mut steps = Vec::new();
+        for step_num in 1..=max_step {
+            let spec = self
+                .compiled
+                .scene
+                .steps
+                .iter()
+                .find(|s| s.step == step_num);
+            let node_ids: Vec<String> = self
+                .compiled
+                .scene
+                .nodes
+                .iter()
+                .filter(|n| is_listed_node(n) && n.step == Some(step_num))
+                .map(|n| n.id.0.clone())
+                .collect();
+            steps.push(TeachingStepInfo {
+                step: step_num,
+                title: spec.and_then(|s| s.title.clone()),
+                focus: spec
+                    .map(|s| s.focus.iter().map(|id| id.0.clone()).collect())
+                    .unwrap_or_default(),
+                node_ids,
+            });
+        }
+
+        let mut highlighted_nodes: Vec<String> = self
+            .compiled
+            .scene
+            .nodes
+            .iter()
+            .filter(|n| self.highlighted_nodes.contains(&n.id))
+            .map(|n| n.id.0.clone())
+            .collect();
+        if highlighted_nodes.len() != self.highlighted_nodes.len() {
+            let mut extra: Vec<String> = self
+                .highlighted_nodes
+                .iter()
+                .map(|id| id.0.clone())
+                .filter(|id| !highlighted_nodes.contains(id))
+                .collect();
+            extra.sort();
+            highlighted_nodes.extend(extra);
+        }
+
+        let visibility_overrides = self
+            .visibility_overrides
+            .iter()
+            .map(|(k, v)| (k.0.clone(), *v))
+            .collect();
+
+        TeachingState {
+            active_step: self.active_step,
+            max_step,
+            steps,
+            highlighted_nodes,
+            visibility_overrides,
+            nodes,
+        }
+    }
+
+    fn apply_highlight_emphasis(&self, items: Vec<DisplayItem>) -> Vec<DisplayItem> {
+        if self.highlighted_nodes.is_empty() {
+            return items;
+        }
+        let has_rendered_highlight = items.iter().any(|item| match item {
+            DisplayItem::Path { source, .. }
+            | DisplayItem::Fill { source, .. }
+            | DisplayItem::PointMarker { source, .. }
+            | DisplayItem::ArrowHead { source, .. }
+            | DisplayItem::MathLabel { source, .. } => source
+                .as_ref()
+                .is_some_and(|id| self.highlighted_nodes.contains(id)),
+        });
+        if !has_rendered_highlight {
+            return items;
+        }
+        let mut base_geom: Vec<DisplayItem> = Vec::with_capacity(items.len());
+        let mut hi_fills: Vec<DisplayItem> = Vec::new();
+        let mut hi_paths: Vec<DisplayItem> = Vec::new();
+        let mut hi_points: Vec<DisplayItem> = Vec::new();
+        let mut hi_arrows: Vec<DisplayItem> = Vec::new();
+        let mut base_labels: Vec<DisplayItem> = Vec::new();
+        let mut hi_labels: Vec<DisplayItem> = Vec::new();
+
+        for item in items {
+            let is_highlighted = match &item {
+                DisplayItem::Path { source, .. }
+                | DisplayItem::Fill { source, .. }
+                | DisplayItem::PointMarker { source, .. }
+                | DisplayItem::ArrowHead { source, .. }
+                | DisplayItem::MathLabel { source, .. } => source
+                    .as_ref()
+                    .is_some_and(|id| self.highlighted_nodes.contains(id)),
+            };
+
+            if is_highlighted {
+                match item {
+                    DisplayItem::Fill {
+                        source,
+                        commands,
+                        mut fill,
+                        clipped,
+                    } => {
+                        fill.opacity = (fill.opacity * 1.35).min(0.65);
+                        hi_fills.push(DisplayItem::Fill {
+                            source,
+                            commands,
+                            fill,
+                            clipped,
+                        });
+                    }
+                    DisplayItem::Path {
+                        source,
+                        commands,
+                        mut stroke,
+                        clipped,
+                        label_bound,
+                    } => {
+                        let mut halo_stroke = stroke.clone();
+                        halo_stroke.width = stroke.width + 5.0;
+                        halo_stroke.dash = DashPattern::Solid;
+                        halo_stroke.opacity = 0.22;
+                        hi_paths.push(DisplayItem::Path {
+                            source: source.clone(),
+                            commands: commands.clone(),
+                            stroke: halo_stroke,
+                            clipped,
+                            label_bound,
+                        });
+                        stroke.width = (stroke.width * 1.3).max(stroke.width + 0.6);
+                        stroke.opacity = stroke.opacity.max(0.95);
+                        hi_paths.push(DisplayItem::Path {
+                            source,
+                            commands,
+                            stroke,
+                            clipped,
+                            label_bound,
+                        });
+                    }
+                    DisplayItem::PointMarker {
+                        source,
+                        center,
+                        radius_px,
+                        shape,
+                        fill,
+                        stroke,
+                        ..
+                    } => {
+                        if shape != PointMarker::None {
+                            let halo_fill = if shape == PointMarker::Hollow {
+                                stroke
+                                    .as_ref()
+                                    .map(|s| s.color.clone())
+                                    .unwrap_or_else(|| fill.clone())
+                            } else {
+                                fill.clone()
+                            };
+                            hi_points.push(DisplayItem::PointMarker {
+                                source: source.clone(),
+                                center,
+                                radius_px: radius_px + 4.5,
+                                shape: PointMarker::Solid,
+                                fill: halo_fill,
+                                stroke: None,
+                                opacity: 0.24,
+                            });
+                            hi_points.push(DisplayItem::PointMarker {
+                                source,
+                                center,
+                                radius_px: radius_px + 1.2,
+                                shape,
+                                fill,
+                                stroke,
+                                opacity: 1.0,
+                            });
+                        }
+                    }
+                    DisplayItem::ArrowHead {
+                        source,
+                        tip,
+                        dir,
+                        size_px,
+                        color,
+                        opacity,
+                        label_bound,
+                    } => {
+                        hi_arrows.push(DisplayItem::ArrowHead {
+                            source,
+                            tip,
+                            dir,
+                            size_px: size_px * 1.15,
+                            color,
+                            opacity: opacity.max(0.95),
+                            label_bound,
+                        });
+                    }
+                    DisplayItem::MathLabel {
+                        source,
+                        box_rect,
+                        baseline_y,
+                        anchor,
+                        latex,
+                        font_size,
+                        color,
+                        ..
+                    } => {
+                        hi_labels.push(DisplayItem::MathLabel {
+                            source,
+                            box_rect,
+                            baseline_y,
+                            anchor,
+                            latex,
+                            font_size,
+                            color,
+                            opacity: 1.0,
+                        });
+                    }
+                }
+            } else {
+                match item {
+                    DisplayItem::MathLabel {
+                        source,
+                        box_rect,
+                        baseline_y,
+                        anchor,
+                        latex,
+                        font_size,
+                        color,
+                        opacity,
+                    } => {
+                        let next_op = if source.is_some() {
+                            (opacity * 0.28).clamp(0.05, 1.0)
+                        } else {
+                            opacity
+                        };
+                        base_labels.push(DisplayItem::MathLabel {
+                            source,
+                            box_rect,
+                            baseline_y,
+                            anchor,
+                            latex,
+                            font_size,
+                            color,
+                            opacity: next_op,
+                        });
+                    }
+                    DisplayItem::Path {
+                        source,
+                        commands,
+                        mut stroke,
+                        clipped,
+                        label_bound,
+                    } => {
+                        if source.is_some() {
+                            stroke.opacity = (stroke.opacity * 0.22).clamp(0.05, 1.0);
+                        }
+                        base_geom.push(DisplayItem::Path {
+                            source,
+                            commands,
+                            stroke,
+                            clipped,
+                            label_bound,
+                        });
+                    }
+                    DisplayItem::Fill {
+                        source,
+                        commands,
+                        mut fill,
+                        clipped,
+                    } => {
+                        if source.is_some() {
+                            fill.opacity *= 0.22;
+                            fill.background_opacity *= 0.22;
+                        }
+                        base_geom.push(DisplayItem::Fill {
+                            source,
+                            commands,
+                            fill,
+                            clipped,
+                        });
+                    }
+                    DisplayItem::PointMarker {
+                        source,
+                        center,
+                        radius_px,
+                        shape,
+                        fill,
+                        mut stroke,
+                        opacity,
+                    } => {
+                        let next_op = if source.is_some() {
+                            if let Some(s) = &mut stroke {
+                                s.opacity *= 0.25;
+                            }
+                            (opacity * 0.25).clamp(0.05, 1.0)
+                        } else {
+                            opacity
+                        };
+                        base_geom.push(DisplayItem::PointMarker {
+                            source,
+                            center,
+                            radius_px,
+                            shape,
+                            fill,
+                            stroke,
+                            opacity: next_op,
+                        });
+                    }
+                    DisplayItem::ArrowHead {
+                        source,
+                        tip,
+                        dir,
+                        size_px,
+                        color,
+                        opacity,
+                        label_bound,
+                    } => {
+                        let next_op = if source.is_some() {
+                            (opacity * 0.22).clamp(0.05, 1.0)
+                        } else {
+                            opacity
+                        };
+                        base_geom.push(DisplayItem::ArrowHead {
+                            source,
+                            tip,
+                            dir,
+                            size_px,
+                            color,
+                            opacity: next_op,
+                            label_bound,
+                        });
+                    }
+                }
+            }
+        }
+
+        base_geom.extend(hi_fills);
+        base_geom.extend(hi_paths);
+        base_geom.extend(hi_points);
+        base_geom.extend(hi_arrows);
+        base_geom.extend(base_labels);
+        base_geom.extend(hi_labels);
+        base_geom
     }
 
     pub fn set_param(&mut self, id: &NodeId, value: f64) -> Result<(), CoreError> {
@@ -567,7 +1166,7 @@ impl SceneSession {
 
         // Emit fills before strokes so curves and lines stay crisp on top.
         for (_, node) in &ordered_nodes {
-            if !node.visible {
+            if !self.is_node_visible(node) {
                 continue;
             }
             self.emit_node_fills(node, &tf, &mut items);
@@ -575,7 +1174,7 @@ impl SceneSession {
         }
 
         for (_, node) in &ordered_nodes {
-            if !node.visible {
+            if !self.is_node_visible(node) {
                 continue;
             }
             self.emit_node_strokes(
@@ -593,7 +1192,7 @@ impl SceneSession {
         }
 
         for (_, node) in &ordered_nodes {
-            if !node.visible {
+            if !self.is_node_visible(node) {
                 continue;
             }
             self.emit_node_points_and_labels(
@@ -716,8 +1315,10 @@ impl SceneSession {
                 latex: p.latex,
                 font_size: p.font_size,
                 color: p.color,
+                opacity: 1.0,
             });
         }
+        items = self.apply_highlight_emphasis(items);
         check_render_budget(&items)?;
         self.hit_index = hit_index;
 
@@ -915,5 +1516,48 @@ impl SceneSession {
             metrics,
         });
         Ok(())
+    }
+}
+
+fn node_kind_name(kind: &NodeKind) -> &'static str {
+    match kind {
+        NodeKind::Param { .. } => "param",
+        NodeKind::FunctionPlot { .. } => "function_plot",
+        NodeKind::ParametricPlot { .. } => "parametric_plot",
+        NodeKind::PolarPlot { .. } => "polar_plot",
+        NodeKind::AreaBetween { .. } => "area_between",
+        NodeKind::PolarArea { .. } => "polar_area",
+        NodeKind::TangentLine { .. } => "tangent_line",
+        NodeKind::ImplicitPlot { .. } => "implicit_plot",
+        NodeKind::Band { .. } => "band",
+        NodeKind::Asymptote { .. } => "asymptote",
+        NodeKind::Point { .. } => "point",
+        NodeKind::Segment { .. } => "segment",
+        NodeKind::Line { .. } => "line",
+        NodeKind::Polygon { .. } => "polygon",
+        NodeKind::Circle { .. } => "circle",
+        NodeKind::Arc { .. } => "arc",
+        NodeKind::Ellipse { .. } => "ellipse",
+        NodeKind::AngleMark { .. } => "angle_mark",
+        NodeKind::Label { .. } => "label",
+        NodeKind::Brace { .. } => "brace",
+        NodeKind::PiecewisePlot { .. } => "piecewise_plot",
+        NodeKind::Interval { .. } => "interval",
+        NodeKind::InequalityRegion { .. } => "inequality_region",
+        NodeKind::SlopeField { .. } => "slope_field",
+        NodeKind::RiemannSum { .. } => "riemann_sum",
+        NodeKind::VectorField { .. } => "vector_field",
+        NodeKind::RightAngle3d { .. } => "right_angle3d",
+        NodeKind::Point3d { .. } => "point3d",
+        NodeKind::Segment3d { .. } => "segment3d",
+        NodeKind::Polygon3d { .. } => "polygon3d",
+        NodeKind::Solid3d { .. } => "solid3d",
+        NodeKind::Surface3d { .. } => "surface3d",
+        NodeKind::Revolve3d { .. } => "revolve3d",
+        NodeKind::Curve3d { .. } => "curve3d",
+        NodeKind::Projection3d { .. } => "projection3d",
+        NodeKind::ScanArrow { .. } => "scan_arrow",
+        NodeKind::StemPlot { .. } => "stem_plot",
+        NodeKind::StepPlot { .. } => "step_plot",
     }
 }

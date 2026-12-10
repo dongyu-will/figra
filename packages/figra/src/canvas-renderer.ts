@@ -168,9 +168,11 @@ function paintCanvasItem(
         ctx.fill();
         ctx.globalAlpha = 1;
       }
+      const markerOpacity = item.opacity ?? 1;
       ctx.beginPath();
       ctx.arc(item.center.x, item.center.y, item.radius_px, 0, Math.PI * 2);
       if (item.shape === 'solid') {
+        ctx.globalAlpha = markerOpacity;
         ctx.fillStyle = resolveColor(item.fill, dl.theme);
         ctx.fill();
       } else if (options.transparent) {
@@ -188,6 +190,7 @@ function paintCanvasItem(
         ctx.lineWidth = item.stroke.width;
         ctx.stroke();
       } else if (item.shape === 'hollow') {
+        ctx.globalAlpha = markerOpacity;
         ctx.strokeStyle = resolveColor(item.fill, dl.theme);
         ctx.lineWidth = 1.8;
         ctx.stroke();

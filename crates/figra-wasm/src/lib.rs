@@ -49,6 +49,28 @@ pub struct SetCamera3dReq {
 }
 
 #[derive(Debug, Deserialize)]
+pub struct SetNodeVisibleReq {
+    pub id: String,
+    pub visible: bool,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SetHighlightedNodesReq {
+    pub ids: Vec<String>,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SetActiveStepReq {
+    pub step: Option<u32>,
+    #[serde(default = "default_true")]
+    pub auto_highlight: bool,
+}
+
+#[derive(Debug, Deserialize)]
 pub struct AuditDslReq {
     pub dsl: String,
     #[serde(default)]
@@ -313,6 +335,85 @@ pub fn session_set_camera3d_json(handle: u32, req_json: &str) -> String {
     }
 }
 
+pub fn session_set_node_visible_json(handle: u32, req_json: &str) -> String {
+    if let Err(e) = check_input_bytes(req_json) {
+        return serialize_err(e);
+    }
+    let req: SetNodeVisibleReq = match serde_json::from_str(req_json) {
+        Ok(r) => r,
+        Err(e) => return serialize_err(format!("invalid visibility JSON: {e}")),
+    };
+    let mut store = session_store().lock().unwrap();
+    let Some(entry) = store.entries.get_mut(&handle) else {
+        return serialize_err(format!("invalid session handle {handle}"));
+    };
+    match entry.session.set_node_visible(&NodeId(req.id), req.visible) {
+        Ok(()) => serialize_ok(true),
+        Err(e) => serialize_err(e.to_string()),
+    }
+}
+
+pub fn session_reset_visibility_json(handle: u32) -> String {
+    let mut store = session_store().lock().unwrap();
+    let Some(entry) = store.entries.get_mut(&handle) else {
+        return serialize_err(format!("invalid session handle {handle}"));
+    };
+    entry.session.reset_visibility();
+    serialize_ok(true)
+}
+
+pub fn session_set_highlighted_nodes_json(handle: u32, req_json: &str) -> String {
+    if let Err(e) = check_input_bytes(req_json) {
+        return serialize_err(e);
+    }
+    let req: SetHighlightedNodesReq = match serde_json::from_str(req_json) {
+        Ok(r) => r,
+        Err(e) => return serialize_err(format!("invalid highlight JSON: {e}")),
+    };
+    if req.ids.len() > figra_scene::MAX_NODES {
+        return serialize_err(format!(
+            "highlight node count {} exceeds limit ({})",
+            req.ids.len(),
+            figra_scene::MAX_NODES
+        ));
+    }
+    let mut store = session_store().lock().unwrap();
+    let Some(entry) = store.entries.get_mut(&handle) else {
+        return serialize_err(format!("invalid session handle {handle}"));
+    };
+    let ids = req.ids.into_iter().map(NodeId).collect();
+    match entry.session.set_highlighted_nodes(ids) {
+        Ok(()) => serialize_ok(true),
+        Err(e) => serialize_err(e.to_string()),
+    }
+}
+
+pub fn session_set_active_step_json(handle: u32, req_json: &str) -> String {
+    if let Err(e) = check_input_bytes(req_json) {
+        return serialize_err(e);
+    }
+    let req: SetActiveStepReq = match serde_json::from_str(req_json) {
+        Ok(r) => r,
+        Err(e) => return serialize_err(format!("invalid step JSON: {e}")),
+    };
+    let mut store = session_store().lock().unwrap();
+    let Some(entry) = store.entries.get_mut(&handle) else {
+        return serialize_err(format!("invalid session handle {handle}"));
+    };
+    match entry.session.set_active_step(req.step, req.auto_highlight) {
+        Ok(()) => serialize_ok(true),
+        Err(e) => serialize_err(e.to_string()),
+    }
+}
+
+pub fn session_get_teaching_state_json(handle: u32) -> String {
+    let store = session_store().lock().unwrap();
+    let Some(entry) = store.entries.get(&handle) else {
+        return serialize_err(format!("invalid session handle {handle}"));
+    };
+    serialize_ok(entry.session.teaching_state())
+}
+
 pub fn session_render_json(handle: u32) -> String {
     let mut store = session_store().lock().unwrap();
     let Some(entry) = store.entries.get_mut(&handle) else {
@@ -511,9 +612,22 @@ wasm_handle_str_export!(figra_session_set_viewport => session_set_viewport_json)
 wasm_handle_str_export!(figra_session_set_param => session_set_param_json);
 wasm_handle_str_export!(figra_session_set_free_point => session_set_free_point_json);
 wasm_handle_str_export!(figra_session_set_camera3d => session_set_camera3d_json);
+wasm_handle_str_export!(figra_session_set_node_visible => session_set_node_visible_json);
+wasm_handle_str_export!(figra_session_set_highlighted_nodes => session_set_highlighted_nodes_json);
+wasm_handle_str_export!(figra_session_set_active_step => session_set_active_step_json);
 
 wasm_str_export!(figra_compile_dsl => compile_dsl_json);
 wasm_str_export!(figra_audit_dsl => audit_dsl_json);
+
+#[unsafe(no_mangle)]
+pub extern "C" fn figra_session_reset_visibility(handle: u32) -> u64 {
+    pack_string(session_reset_visibility_json(handle))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn figra_session_get_teaching_state(handle: u32) -> u64 {
+    pack_string(session_get_teaching_state_json(handle))
+}
 
 #[unsafe(no_mangle)]
 pub extern "C" fn figra_session_set_theme(handle: u32, theme_code: u32) -> u32 {
@@ -756,5 +870,72 @@ mod tests {
             measurer: MapLabelMeasurer::new(),
         });
         assert!(overflow.is_err());
+    }
+
+    #[test]
+    fn wasm_teaching_endpoints_and_error_paths_work() {
+        let dsl = r#"
+            range x -3..3 y -2..4
+            step 1 "Curve" focus=f
+            step 2 "Point & tangent" focus=[P, T]
+            f(x) = 0.5*x^2, step=1
+            point P = on(f, 1.5), step=2, "P"
+            tangent T of f at P, step=2
+        "#;
+        let compiled_raw = compile_dsl_json(dsl);
+        let compiled: serde_json::Value = serde_json::from_str(&compiled_raw).unwrap();
+        let scene_json = serde_json::to_string(&compiled["ok"]).unwrap();
+        let created_raw = session_create_json(&format!(r#"{{"scene":{scene_json}}}"#));
+        let created: serde_json::Value = serde_json::from_str(&created_raw).unwrap();
+        let handle = created["ok"]["handle"].as_u64().unwrap() as u32;
+
+        // Initial teaching state has 2 steps and no active step
+        let state0: serde_json::Value =
+            serde_json::from_str(&session_get_teaching_state_json(handle)).unwrap();
+        assert_eq!(state0["ok"]["max_step"], 2);
+        assert!(state0["ok"]["active_step"].is_null());
+        assert!(state0["ok"]["highlighted_nodes"].is_array());
+        assert!(state0["ok"]["visibility_overrides"].is_object());
+
+        // Step 1 activates auto_highlight for f
+        assert!(session_set_active_step_json(handle, r#"{"step":1}"#).contains(r#""ok":true"#));
+        let state1: serde_json::Value =
+            serde_json::from_str(&session_get_teaching_state_json(handle)).unwrap();
+        assert_eq!(state1["ok"]["active_step"], 1);
+        assert_eq!(state1["ok"]["highlighted_nodes"], serde_json::json!(["f"]));
+
+        // Out-of-range step returns error
+        assert!(session_set_active_step_json(handle, r#"{"step":9}"#).contains(r#""error":"#));
+
+        // Reset back to full view and test explicit highlight + visibility
+        assert!(session_set_active_step_json(handle, r#"{"step":null}"#).contains(r#""ok":true"#));
+        assert!(
+            session_set_highlighted_nodes_json(handle, r#"{"ids":["P"]}"#).contains(r#""ok":true"#)
+        );
+        assert!(
+            session_set_highlighted_nodes_json(handle, r#"{"ids":["Missing"]}"#)
+                .contains(r#""error":"#)
+        );
+
+        assert!(
+            session_set_node_visible_json(handle, r#"{"id":"T","visible":false}"#)
+                .contains(r#""ok":true"#)
+        );
+        assert!(
+            session_set_node_visible_json(handle, r#"{"id":"Missing","visible":false}"#)
+                .contains(r#""error":"#)
+        );
+        let state_vis: serde_json::Value =
+            serde_json::from_str(&session_get_teaching_state_json(handle)).unwrap();
+        let t_node = state_vis["ok"]["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|n| n["id"] == "T")
+            .unwrap();
+        assert_eq!(t_node["visible"], false);
+
+        assert!(session_reset_visibility_json(handle).contains(r#""ok":true"#));
+        session_destroy(handle);
     }
 }

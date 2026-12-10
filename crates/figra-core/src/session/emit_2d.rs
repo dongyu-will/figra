@@ -1617,6 +1617,7 @@ impl SceneSession {
                                 shape: PointMarker::Solid,
                                 fill: style.color.clone(),
                                 stroke: None,
+                                opacity: 1.0,
                             });
                         }
                     }
@@ -1698,6 +1699,7 @@ impl SceneSession {
                         shape: PointMarker::Solid,
                         fill: style.color.clone(),
                         stroke: None,
+                        opacity: 1.0,
                     });
                     if wp.y > max_y_val {
                         max_y_val = wp.y;
@@ -1774,6 +1776,7 @@ impl SceneSession {
                             shape: PointMarker::Hollow,
                             fill: ColorSpec::Role(ColorRole::CanvasBg),
                             stroke: Some(StrokePaint::from(style)),
+                            opacity: 1.0,
                         });
                         items.push(DisplayItem::PointMarker {
                             source: Some(node.id.clone()),
@@ -1782,6 +1785,7 @@ impl SceneSession {
                             shape: PointMarker::Solid,
                             fill: style.color.clone(),
                             stroke: None,
+                            opacity: 1.0,
                         });
                     }
                     if in_domain_anchor.is_none() {
@@ -1952,6 +1956,7 @@ impl SceneSession {
                             dash: DashPattern::Solid,
                             opacity: 1.0,
                         }),
+                        opacity: 1.0,
                     });
                 }
                 if let Some(lbl) = &node.label {
@@ -2150,6 +2155,7 @@ pub(super) fn emit_piecewise_dot(
             dash: DashPattern::Solid,
             opacity: style.opacity,
         }),
+        opacity: 1.0,
     });
 }
 

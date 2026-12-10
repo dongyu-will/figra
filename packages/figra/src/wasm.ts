@@ -5,6 +5,7 @@ import type {
   LabelRequest,
   MeasuredLabelInput,
   SceneJson,
+  TeachingState,
   ThemeMode,
   ViewportConfig,
 } from './types.js';
@@ -30,6 +31,11 @@ interface FigraWasmExports {
   ): bigint;
   figra_session_destroy(handle: number): void;
   figra_session_set_camera3d(handle: number, ptr: number, len: number): bigint;
+  figra_session_set_node_visible?(handle: number, ptr: number, len: number): bigint;
+  figra_session_reset_visibility?(handle: number): bigint;
+  figra_session_set_highlighted_nodes?(handle: number, ptr: number, len: number): bigint;
+  figra_session_set_active_step?(handle: number, ptr: number, len: number): bigint;
+  figra_session_get_teaching_state?(handle: number): bigint;
   figra_compile_dsl?(ptr: number, len: number): bigint;
   figra_audit_dsl?(ptr: number, len: number): bigint;
   figra_free_result(packed: bigint): void;
@@ -105,6 +111,65 @@ export class FigraSession {
       (p, l) => this.wasm._exports.figra_session_set_camera3d(h, p, l),
       { yaw_deg: yawDeg, pitch_deg: pitchDeg, zoom },
     );
+  }
+
+  hasTeachingSupport(): boolean {
+    const e = this.wasm._exports;
+    return Boolean(
+      e.figra_session_get_teaching_state &&
+        e.figra_session_set_active_step &&
+        e.figra_session_set_highlighted_nodes &&
+        e.figra_session_set_node_visible &&
+        e.figra_session_reset_visibility,
+    );
+  }
+
+  setNodeVisible(id: string, visible: boolean): void {
+    const fn = this.wasm._exports.figra_session_set_node_visible;
+    if (!fn) {
+      throw new Error('This WASM build does not support `figra_session_set_node_visible`');
+    }
+    const h = this.ensureActive();
+    this.wasm._callJsonWithBytes<boolean>((p, l) => fn(h, p, l), { id, visible });
+  }
+
+  resetVisibility(): void {
+    const fn = this.wasm._exports.figra_session_reset_visibility;
+    if (!fn) {
+      throw new Error('This WASM build does not support `figra_session_reset_visibility`');
+    }
+    const h = this.ensureActive();
+    this.wasm._decodePacked<boolean>(fn(h));
+  }
+
+  setHighlightedNodes(ids: string[]): void {
+    const fn = this.wasm._exports.figra_session_set_highlighted_nodes;
+    if (!fn) {
+      throw new Error('This WASM build does not support `figra_session_set_highlighted_nodes`');
+    }
+    const h = this.ensureActive();
+    this.wasm._callJsonWithBytes<boolean>((p, l) => fn(h, p, l), { ids });
+  }
+
+  setActiveStep(step: number | null, autoHighlight = true): void {
+    const fn = this.wasm._exports.figra_session_set_active_step;
+    if (!fn) {
+      throw new Error('This WASM build does not support `figra_session_set_active_step`');
+    }
+    const h = this.ensureActive();
+    this.wasm._callJsonWithBytes<boolean>((p, l) => fn(h, p, l), {
+      step,
+      auto_highlight: autoHighlight,
+    });
+  }
+
+  getTeachingState(): TeachingState {
+    const fn = this.wasm._exports.figra_session_get_teaching_state;
+    if (!fn) {
+      throw new Error('This WASM build does not support `figra_session_get_teaching_state`');
+    }
+    const h = this.ensureActive();
+    return this.wasm._decodePacked<TeachingState>(fn(h));
   }
 
   render(): DisplayList {

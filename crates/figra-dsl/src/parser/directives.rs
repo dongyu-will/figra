@@ -3,7 +3,10 @@ use super::tokens::{
     split_space_tokens, split_top_level, strip_call, strip_parens, unquote,
 };
 use crate::error::DslError;
-use figra_scene::{AxesConfig, AxesMode, Camera3D, Projection3D, TickMark, TickSpec, Viewport};
+use figra_scene::{
+    AxesConfig, AxesMode, Camera3D, MAX_STEP_TITLE_BYTES, MAX_STEPS, NodeId, Projection3D,
+    StepSpec, TickMark, TickSpec, Viewport,
+};
 
 pub(super) fn parse_size(rest: &str, line: usize, vp: &mut Viewport) -> Result<(), DslError> {
     let tokens: Vec<&str> = if rest.contains('x') && !rest.contains(' ') {
@@ -346,4 +349,151 @@ pub(super) fn parse_camera3d(rest: &str, line: usize) -> Result<Camera3D, DslErr
         }
     }
     Ok(cam)
+}
+
+fn find_closing_quote(s: &str) -> Option<usize> {
+    let mut escaped = false;
+    for (i, ch) in s.char_indices() {
+        if i == 0 {
+            continue;
+        }
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if ch == '\\' {
+            escaped = true;
+            continue;
+        }
+        if ch == '"' {
+            return Some(i);
+        }
+    }
+    None
+}
+
+fn parse_focus_list(raw: &str, line: usize) -> Result<Vec<NodeId>, DslError> {
+    let inner = raw
+        .trim()
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(raw)
+        .trim();
+    if inner.is_empty() {
+        return Err(
+            DslError::new(line, 1, "`focus=` requires at least one node ID")
+                .with_code("E_INVALID_VALUE"),
+        );
+    }
+    let mut out = Vec::new();
+    for part in split_top_level(inner, ',') {
+        let id = part.trim();
+        if id.is_empty() || id.chars().any(char::is_whitespace) {
+            return Err(
+                DslError::new(line, 1, format!("invalid node ID `{id}` in `focus=`"))
+                    .with_code("E_INVALID_VALUE"),
+            );
+        }
+        out.push(NodeId(id.to_owned()));
+    }
+    Ok(out)
+}
+
+pub(super) fn parse_step_directive(rest: &str, line: usize) -> Result<StepSpec, DslError> {
+    let trimmed = rest.trim();
+    if trimmed.is_empty() {
+        return Err(
+            DslError::new(line, 1, "expected `step <n> [\"title\"] [focus=a,b]`")
+                .with_code("E_DSL_SYNTAX"),
+        );
+    }
+    let num_end = trimmed
+        .find(|c: char| c.is_whitespace() || c == ',')
+        .unwrap_or(trimmed.len());
+    let num_tok = &trimmed[..num_end];
+    let step = num_tok.parse::<u32>().map_err(|_| {
+        DslError::new(
+            line,
+            1,
+            format!("invalid step number `{num_tok}` (expected integer in 1..={MAX_STEPS})"),
+        )
+        .with_code("E_INVALID_VALUE")
+    })?;
+    if step == 0 || step > MAX_STEPS as u32 {
+        return Err(DslError::new(
+            line,
+            1,
+            format!("step `{step}` out of range (expected 1..={MAX_STEPS})"),
+        )
+        .with_code("E_INVALID_VALUE"));
+    }
+
+    let mut tail = trimmed[num_end..]
+        .trim_start_matches(|c: char| c.is_whitespace() || c == ',')
+        .trim();
+    let mut title: Option<String> = None;
+    let mut focus: Vec<NodeId> = Vec::new();
+
+    while !tail.is_empty() {
+        if tail.starts_with('"') {
+            if title.is_some() {
+                return Err(
+                    DslError::new(line, 1, "duplicate title in `step` directive")
+                        .with_code("E_DSL_SYNTAX"),
+                );
+            }
+            let close_idx = find_closing_quote(tail).ok_or_else(|| {
+                DslError::new(line, 1, "unterminated string literal in `step`")
+                    .with_code("E_DSL_SYNTAX")
+            })?;
+            let parsed_title = unquote(&tail[..=close_idx]);
+            if parsed_title.len() > MAX_STEP_TITLE_BYTES {
+                return Err(DslError::new(
+                    line,
+                    1,
+                    format!(
+                        "step title length {} bytes exceeds limit ({MAX_STEP_TITLE_BYTES})",
+                        parsed_title.len()
+                    ),
+                )
+                .with_code("E_RESOURCE_LIMIT"));
+            }
+            title = Some(parsed_title);
+            tail = tail[close_idx + 1..]
+                .trim_start_matches(|c: char| c.is_whitespace() || c == ',')
+                .trim();
+        } else if let Some(after_focus) = tail.strip_prefix("focus=") {
+            if !focus.is_empty() {
+                return Err(
+                    DslError::new(line, 1, "duplicate `focus=` in `step` directive")
+                        .with_code("E_DSL_SYNTAX"),
+                );
+            }
+            let after_focus = after_focus.trim_start();
+            let (raw_list, next_tail) = if after_focus.starts_with('[') {
+                let Some(close_br) = after_focus.find(']') else {
+                    return Err(DslError::new(line, 1, "unclosed `[` in `focus=`")
+                        .with_code("E_DSL_SYNTAX"));
+                };
+                (&after_focus[..=close_br], &after_focus[close_br + 1..])
+            } else if let Some(quote_idx) = after_focus.find('"') {
+                (&after_focus[..quote_idx], &after_focus[quote_idx..])
+            } else {
+                (after_focus, "")
+            };
+            let list_trimmed = raw_list.trim_end_matches(|c: char| c.is_whitespace() || c == ',');
+            focus = parse_focus_list(list_trimmed, line)?;
+            tail = next_tail
+                .trim_start_matches(|c: char| c.is_whitespace() || c == ',')
+                .trim();
+        } else {
+            return Err(
+                DslError::new(line, 1, format!("unexpected clause `{tail}` in `step`"))
+                    .with_code("E_UNKNOWN_OPTION")
+                    .with_hint("expected `step <n> [\"title\"] [focus=id1,id2]`"),
+            );
+        }
+    }
+
+    Ok(StepSpec { step, title, focus })
 }

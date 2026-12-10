@@ -186,9 +186,6 @@ impl CompiledScene {
         }
 
         for node in &self.scene.nodes {
-            if !node.visible {
-                continue;
-            }
             if let Some(lbl) = &node.label {
                 push_req(&lbl.latex, lbl.font_size.unwrap_or(14.0));
             }

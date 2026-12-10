@@ -468,6 +468,7 @@ mod tests {
             visible: true,
             interactive: false,
             z_index: 0,
+            step: None,
             label: Some(NodeLabel {
                 latex: "f".into(),
                 font_size: None,
@@ -491,6 +492,7 @@ mod tests {
             visible: true,
             interactive: false,
             z_index: 0,
+            step: None,
             label: None,
             kind: NodeKind::TangentLine {
                 curve: NodeId("f".into()),
@@ -509,6 +511,7 @@ mod tests {
             visible: true,
             interactive: false,
             z_index: 0,
+            step: None,
             label: None,
             kind: NodeKind::Point {
                 def: PointDef::Intersection {
@@ -530,6 +533,7 @@ mod tests {
             visible: true,
             interactive: false,
             z_index: 0,
+            step: None,
             label: None,
             kind: NodeKind::Ellipse {
                 center: NodeId("O".into()),

@@ -449,3 +449,173 @@ test('switching from tall 100x1000 scene to 800x200 in 600px container uses new 
 
   assertNoErrors();
 });
+
+test('teaching step playback, node visibility toggle, and click-highlight sync across Canvas and SVG', async ({
+  page,
+}) => {
+  const assertNoErrors = attachErrorGuards(page);
+  await openHarness(page);
+
+  const dsl = [
+    'size 520 360',
+    'range x -3..3 y -2..5',
+    'axes xy',
+    'step 1 "Base parabola" focus=f',
+    'step 2 "Point on curve" focus=P',
+    'step 3 "Tangent line" focus=P,T',
+    'f(x) = 0.5*x^2, c=primary, "f", step=1',
+    'point P = on(f, 1.5), c=accent, "P", pos=nw, step=2',
+    'tangent T of f at P, span=1.0, c=secondary, "T", step=3',
+  ].join('\n');
+
+  await mountDiagram(page, dsl, { 'step-controls': 'auto', 'click-highlight': true });
+
+  const stepBar = page.locator('#diagram .figra-step-bar');
+  await expect(stepBar).toBeVisible();
+  const caption = stepBar.locator('[data-figra-step="caption"]');
+  await expect(caption).toHaveText('All (3 steps)');
+
+  const baseRanges = await page.evaluate(() => ({
+    x: window.__lastDl!.world_x_range,
+    y: window.__lastDl!.world_y_range,
+  }));
+
+  // Click Next -> Step 1
+  await stepBar.locator('[data-figra-step="next"]').click();
+  await expect(caption).toHaveText('Step 1 / 3 · Base parabola');
+  const dl1 = await page.evaluate(() => window.__lastDl!);
+  expect(dl1.world_x_range).toEqual(baseRanges.x);
+  expect(dl1.world_y_range).toEqual(baseRanges.y);
+  expect(dl1.items.some((it) => it.source === 'f')).toBe(true);
+  expect(dl1.items.some((it) => it.source === 'P')).toBe(false);
+  expect(dl1.items.some((it) => it.source === 'T')).toBe(false);
+
+  // Focus diagram root & press ArrowRight -> Step 2 (P highlighted, f dimmed)
+  await page.locator('#diagram .figra-view').focus();
+  await page.keyboard.press('ArrowRight');
+  await expect(caption).toHaveText('Step 2 / 3 · Point on curve');
+  const step2Info = await page.evaluate(() => {
+    const fLabel = document.querySelector('#diagram .figra-label[data-source="f"]') as HTMLElement | null;
+    const pLabel = document.querySelector('#diagram .figra-label[data-source="P"]') as HTMLElement | null;
+    return {
+      fOpacity: fLabel ? Number(fLabel.style.opacity || '1') : 1,
+      pOpacity: pLabel ? Number(pLabel.style.opacity || '1') : 1,
+      hasT: window.__lastDl!.items.some((it) => it.source === 'T'),
+    };
+  });
+  expect(step2Info.fOpacity).toBeLessThan(0.5);
+  expect(step2Info.pOpacity).toBe(1);
+  expect(step2Info.hasT).toBe(false);
+
+  // Click All -> reveals everything and clears highlight
+  await stepBar.locator('[data-figra-step="all"]').click();
+  await expect(caption).toHaveText('All (3 steps)');
+  const allOpacity = await page.evaluate(() => {
+    const fLabel = document.querySelector('#diagram .figra-label[data-source="f"]') as HTMLElement | null;
+    return fLabel ? Number(fLabel.style.opacity || '1') : 1;
+  });
+  expect(allOpacity).toBe(1);
+
+  // Visibility toggle hides and restores node T
+  await page.evaluate(() => {
+    const el = document.getElementById('diagram') as HTMLElement & {
+      setNodeVisible: (id: string, visible: boolean) => void;
+    };
+    el.setNodeVisible('T', false);
+  });
+  const hasTWhileHidden = await page.evaluate(() =>
+    window.__lastDl!.items.some((it) => it.source === 'T'),
+  );
+  expect(hasTWhileHidden).toBe(false);
+  await page.evaluate(() => {
+    const el = document.getElementById('diagram') as HTMLElement & {
+      setNodeVisible: (id: string, visible: boolean) => void;
+    };
+    el.setNodeVisible('T', true);
+  });
+  const hasTAfterRestore = await page.evaluate(() =>
+    window.__lastDl!.items.some((it) => it.source === 'T'),
+  );
+  expect(hasTAfterRestore).toBe(true);
+
+  // Click point P on canvas via click-highlight -> dims f and exports dimmed SVG opacity
+  const pScreen = await page.evaluate(() => {
+    const pt = window.__lastDl!.items.find(
+      (it): it is DisplayPointItem => it.kind === 'point_marker' && it.source === 'P',
+    );
+    return pt ? pt.center : null;
+  });
+  expect(pScreen).not.toBeNull();
+  const canvasBox = (await page.locator('#diagram canvas').boundingBox())!;
+  await page.mouse.click(canvasBox.x + pScreen!.x, canvasBox.y + pScreen!.y);
+  await page.waitForFunction(() =>
+    window.__interactions?.some(
+      (e) => e.type === 'highlight' && Array.isArray((e as { nodeIds?: string[] }).nodeIds),
+    ),
+  );
+
+  const highlightExport = await page.evaluate(() => {
+    const el = document.getElementById('diagram') as HTMLElement & {
+      exportSvg: (opts?: { labelMode?: 'text' | 'foreignObject' }) => string | null;
+    };
+    const fLabel = document.querySelector('#diagram .figra-label[data-source="f"]') as HTMLElement | null;
+    return {
+      fOpacity: fLabel ? Number(fLabel.style.opacity || '1') : 1,
+      svg: el.exportSvg({ labelMode: 'text' }) ?? '',
+    };
+  });
+  expect(highlightExport.fOpacity).toBeLessThan(0.5);
+  expect(highlightExport.svg).toContain('opacity="0.28"');
+
+  // Keyboard Enter on Next button preserves focus inside step bar, and switching to a simpler scene clears stale step/highlight
+  await page.locator('#diagram .figra-step-btn[data-figra-step="next"]').focus();
+  await page.keyboard.press('Enter');
+  const focusAfterNext1 = await page.evaluate(() => {
+    const active = document.activeElement as HTMLElement | null;
+    return {
+      step: active?.dataset.figraStep ?? null,
+      caption: document.querySelector('#diagram .figra-step-caption')?.textContent ?? null,
+    };
+  });
+  expect(focusAfterNext1.step).toBe('next');
+  expect(focusAfterNext1.caption).toContain('Step 1 / 3');
+
+  await page.keyboard.press('Enter');
+  await page.keyboard.press('Enter');
+  const focusAtMax = await page.evaluate(() => {
+    const active = document.activeElement as HTMLElement | null;
+    return {
+      step: active?.dataset.figraStep ?? null,
+      inStepBar: Boolean(active?.closest('.figra-step-bar')),
+      caption: document.querySelector('#diagram .figra-step-caption')?.textContent ?? null,
+    };
+  });
+  expect(focusAtMax.inStepBar).toBe(true);
+  expect(focusAtMax.step).toBe('prev');
+  expect(focusAtMax.caption).toContain('Step 3 / 3');
+
+  await page.evaluate(() => {
+    const el = document.getElementById('diagram') as HTMLElement & {
+      dsl: string | null;
+      getTeachingState: () => { active_step?: number | null; highlighted_nodes: string[] } | null;
+    };
+    el.dsl = 'range x -2..2 y -2..2\ng(x) = x';
+  });
+  await page.waitForFunction(() =>
+    window.__lastDl?.items.some((it) => it.source === 'g'),
+  );
+  const afterSwitch = await page.evaluate(() => {
+    const el = document.getElementById('diagram') as HTMLElement & {
+      getTeachingState: () => { active_step?: number | null; highlighted_nodes: string[] } | null;
+    };
+    return {
+      state: el.getTeachingState(),
+      hasStepBar: Boolean(document.querySelector('#diagram .figra-step-bar')),
+    };
+  });
+  expect(afterSwitch.state?.active_step ?? null).toBeNull();
+  expect(afterSwitch.state?.highlighted_nodes).toEqual([]);
+  expect(afterSwitch.hasStepBar).toBe(false);
+
+  assertNoErrors();
+});

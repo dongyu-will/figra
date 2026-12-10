@@ -833,4 +833,64 @@ mod tests {
             rep_fbd.quality
         );
     }
+
+    #[test]
+    fn teaching_step_directives_visibility_and_diagnostics() {
+        let dsl = r#"
+            range x -3..3 y -2..4
+            step 1 "Draw base parabola" focus=f
+            step 2 "Highlight point & drops" focus=[P]
+            step 3 "Tangent line", focus=T
+            param k = 1 in 0..5 step 0.2, step=2
+            f(x) = k*x^2, step=1
+            point P = (1, k), drops=xy, step=2, hidden
+            tangent T of f at P, step=3, visible=false
+        "#;
+        let scene = compile_dsl(dsl).expect("teaching step DSL compiles cleanly");
+        assert_eq!(scene.steps.len(), 3);
+        assert_eq!(scene.steps[0].title.as_deref(), Some("Draw base parabola"));
+        assert_eq!(scene.steps[0].focus, vec![figra_scene::NodeId("f".into())]);
+        assert_eq!(scene.steps[1].focus, vec![figra_scene::NodeId("P".into())]);
+        assert_eq!(scene.steps[2].focus, vec![figra_scene::NodeId("T".into())]);
+
+        let p = scene.nodes.iter().find(|n| n.id.0 == "P").unwrap();
+        assert!(!p.visible);
+        assert_eq!(p.step, Some(2));
+        // Drop segments inherit P's visible and step
+        let drops: Vec<_> = scene
+            .nodes
+            .iter()
+            .filter(|n| n.id.0.starts_with("_drop_"))
+            .collect();
+        assert!(!drops.is_empty());
+        assert!(drops.iter().all(|d| !d.visible && d.step == Some(2)));
+
+        let t = scene.nodes.iter().find(|n| n.id.0 == "T").unwrap();
+        assert!(!t.visible);
+        assert_eq!(t.step, Some(3));
+
+        // Invalid step 0 & duplicate step 1 report structured errors
+        let rep0 = compile_dsl_with_diagnostics("f(x) = x, step=0");
+        assert!(!rep0.ok);
+        assert_eq!(rep0.errors[0].code, "E_INVALID_VALUE");
+
+        let rep_dup = compile_dsl_with_diagnostics("step 1 \"A\"\nstep 1 \"B\"\nf(x) = x");
+        assert!(!rep_dup.ok);
+        assert!(rep_dup.errors.iter().any(|e| e.code == "E_DUPLICATE_STEP"));
+
+        // Function literally named `step` parses as function_plot, not a step directive
+        let fn_step = compile_dsl("step (x) = x\nstep2(x) = 2*x").unwrap();
+        assert!(fn_step.steps.is_empty());
+        assert_eq!(fn_step.nodes[0].id.0, "step");
+
+        // Unknown node in `step` focus reports the step directive line and node hint
+        let rep_focus = compile_dsl_with_diagnostics("f(x) = x\nstep 1 \"Intro\" focus=Missng");
+        assert!(!rep_focus.ok);
+        assert_eq!(rep_focus.errors[0].code, "E_UNKNOWN_NODE");
+        assert_eq!(rep_focus.errors[0].line, 2);
+        assert_eq!(
+            rep_focus.errors[0].hint.as_deref(),
+            Some("declare node `Missng` in this diagram")
+        );
+    }
 }

@@ -493,3 +493,63 @@ body {
   background: var(--diag-warn-bg);
   color: var(--diag-warn-fg);
 }
+
+.teaching-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--stem-bg);
+  font-size: 12px;
+}
+
+.teaching-bar[hidden] {
+  display: none;
+}
+
+.teaching-bar-label {
+  font-weight: 600;
+  color: var(--muted);
+  margin-right: 2px;
+}
+
+.node-chip {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--bg);
+  overflow: hidden;
+}
+
+.node-chip.step-hidden {
+  opacity: 0.55;
+}
+
+.node-chip-vis,
+.node-chip-id {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--text);
+  cursor: pointer;
+  padding: 3px 7px;
+  font: 500 11.5px/1.2 ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.node-chip-vis {
+  padding-right: 4px;
+  color: var(--accent);
+}
+
+.node-chip-vis.hidden {
+  color: var(--muted);
+  opacity: 0.6;
+}
+
+.node-chip-id.highlighted {
+  background: var(--accent);
+  color: #ffffff;
+}

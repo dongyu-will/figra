@@ -105,6 +105,7 @@ export type DisplayItem =
       shape: 'solid' | 'hollow' | 'none';
       fill: ColorSpec;
       stroke: StrokePaint | null;
+      opacity?: number;
     }
   | {
       kind: 'arrow_head';
@@ -125,6 +126,7 @@ export type DisplayItem =
       latex: string;
       font_size: number;
       color: ColorSpec;
+      opacity?: number;
     };
 
 export interface DisplayList {
@@ -254,12 +256,47 @@ export interface AuditDslResult {
   runtime_error?: string;
 }
 
+export interface StepSpec {
+  step: number;
+  title?: string;
+  focus?: string[];
+}
+
+export interface TeachingNodeInfo {
+  id: string;
+  kind: string;
+  label?: string;
+  visible: boolean;
+  base_visible: boolean;
+  hidden_by_step: boolean;
+  interactive: boolean;
+  step?: number;
+  highlighted: boolean;
+}
+
+export interface TeachingStepInfo {
+  step: number;
+  title?: string;
+  focus: string[];
+  node_ids: string[];
+}
+
+export interface TeachingState {
+  active_step?: number | null;
+  max_step: number;
+  steps: TeachingStepInfo[];
+  highlighted_nodes: string[];
+  visibility_overrides: Record<string, boolean>;
+  nodes: TeachingNodeInfo[];
+}
+
 export interface SceneJson {
   schema_version?: number;
   viewport: ViewportConfig;
   theme?: ThemeMode;
   axes?: unknown;
   camera3d?: Camera3DConfig | null;
+  steps?: StepSpec[];
   nodes: unknown[];
 }
 
@@ -302,6 +339,25 @@ export type FigraInteractionDetail =
   | {
       type: 'select';
       nodeId: string;
+      committed: true;
+      dl: DisplayList;
+    }
+  | {
+      type: 'step';
+      step: number | null;
+      committed: true;
+      dl: DisplayList;
+    }
+  | {
+      type: 'highlight';
+      nodeIds: string[];
+      committed: true;
+      dl: DisplayList;
+    }
+  | {
+      type: 'visibility';
+      nodeId: string;
+      visible: boolean;
       committed: true;
       dl: DisplayList;
     };

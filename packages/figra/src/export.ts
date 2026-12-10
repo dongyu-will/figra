@@ -166,14 +166,17 @@ function renderSvgLabel(
   const color = resolveColor(item.color, dl.theme);
   const bg = resolveColor(dl.background, dl.theme);
   const haloOpacity = hasBackground ? '0.9' : '0.78';
+  const labelOpacity = item.opacity ?? 1;
+  const hasOpacity = Math.abs(labelOpacity - 1) > 1e-6;
   if (labelMode === 'text') {
     const txt = latexToReadableUnicode(item.latex);
+    const opAttr = hasOpacity ? ` opacity="${fmtNum(labelOpacity)}"` : '';
     return (
       `<text x="${fmtNum(item.box_rect.x)}" y="${fmtNum(item.baseline_y)}" ` +
       `fill="${escapeXml(color)}" paint-order="stroke fill" stroke="${escapeXml(bg)}" ` +
       `stroke-width="3.2" stroke-linejoin="round" stroke-opacity="${haloOpacity}" ` +
       `font-size="${fmtNum(item.font_size)}" ` +
-      `font-family="KaTeX_Main, 'Times New Roman', Georgia, serif" data-latex="${escapeXml(item.latex)}">${escapeXml(txt)}</text>`
+      `font-family="KaTeX_Main, 'Times New Roman', Georgia, serif"${opAttr} data-latex="${escapeXml(item.latex)}">${escapeXml(txt)}</text>`
     );
   }
 
@@ -188,10 +191,11 @@ function renderSvgLabel(
   });
   const escBg = escapeXml(bg);
   const haloShadow = `0 0 3px ${escBg}, 0 0 3px ${escBg}, 1px 0 1px ${escBg}, -1px 0 1px ${escBg}, 0 1px 1px ${escBg}, 0 -1px 1px ${escBg}`;
+  const opCss = hasOpacity ? `opacity:${fmtNum(labelOpacity)};` : '';
   return (
     `<foreignObject x="${fmtNum(item.box_rect.x - 2)}" y="${fmtNum(item.box_rect.y - 2)}" ` +
     `width="${fmtNum(w)}" height="${fmtNum(h)}">` +
-    `<div xmlns="http://www.w3.org/1999/xhtml" style="display:inline-block;padding:2px;color:${escapeXml(color)};text-shadow:${haloShadow};font-size:${fmtNum(item.font_size)}px;line-height:1;white-space:nowrap;font-family:KaTeX_Main,Times New Roman,serif;">` +
+    `<div xmlns="http://www.w3.org/1999/xhtml" style="display:inline-block;padding:2px;color:${escapeXml(color)};text-shadow:${haloShadow};font-size:${fmtNum(item.font_size)}px;line-height:1;white-space:nowrap;${opCss}font-family:KaTeX_Main,Times New Roman,serif;">` +
     mathHtml +
     `</div></foreignObject>`
   );
@@ -281,21 +285,28 @@ export function displayListToSvg(dl: DisplayList, options?: ExportSvgOptions): s
           body.length = 0;
           body.push(`<g mask="url(#${maskId})">${prior}</g>`);
         }
+        const markerOpacity = item.opacity ?? 1;
         const fill =
           item.shape === 'solid'
             ? resolveColor(item.fill, dl.theme)
             : hasBackground
               ? resolveColor(dl.background, dl.theme)
               : 'none';
+        const fillOpAttr =
+          item.shape === 'solid' && Math.abs(markerOpacity - 1) > 1e-6
+            ? ` fill-opacity="${fmtNum(markerOpacity)}"`
+            : '';
         let strokeAttr = '';
         if (item.stroke) {
           const sColor = resolveColor(item.stroke.color, dl.theme);
           strokeAttr = ` stroke="${escapeXml(sColor)}" stroke-width="${fmtNum(item.stroke.width)}" stroke-opacity="${fmtNum(item.stroke.opacity)}"`;
         } else if (item.shape === 'hollow') {
-          strokeAttr = ` stroke="${escapeXml(resolveColor(item.fill, dl.theme))}" stroke-width="1.8"`;
+          const sOp =
+            Math.abs(markerOpacity - 1) > 1e-6 ? ` stroke-opacity="${fmtNum(markerOpacity)}"` : '';
+          strokeAttr = ` stroke="${escapeXml(resolveColor(item.fill, dl.theme))}" stroke-width="1.8"${sOp}`;
         }
         body.push(
-          `<circle cx="${fmtNum(item.center.x)}" cy="${fmtNum(item.center.y)}" r="${fmtNum(item.radius_px)}" fill="${escapeXml(fill)}"${strokeAttr} />`,
+          `<circle cx="${fmtNum(item.center.x)}" cy="${fmtNum(item.center.y)}" r="${fmtNum(item.radius_px)}" fill="${escapeXml(fill)}"${fillOpAttr}${strokeAttr} />`,
         );
         break;
       }
@@ -354,6 +365,7 @@ function drawFallbackCanvasLabels(
     if (item.kind !== 'math_label' || !shouldRenderLabel(item.source, labels)) continue;
     const text = latexToReadableUnicode(item.latex);
     ctx.save();
+    ctx.globalAlpha = item.opacity ?? 1;
     ctx.font = `${item.font_size}px "Times New Roman", serif`;
     ctx.textBaseline = 'alphabetic';
     ctx.strokeStyle = bg;

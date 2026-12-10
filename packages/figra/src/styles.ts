@@ -250,6 +250,59 @@ dialog.figra-lightbox::backdrop {
   font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace;
   overflow-x: auto;
 }
+
+.figra-step-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+  padding: 5px 8px;
+  border-radius: 8px;
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  background: rgba(248, 250, 252, 0.9);
+  color: #0f172a;
+  font: 500 12px/1.3 system-ui, -apple-system, sans-serif;
+}
+
+.figra-step-bar[data-figra-theme="dark"] {
+  background: rgba(39, 39, 42, 0.88);
+  border-color: rgba(255, 255, 255, 0.14);
+  color: #f1f5f9;
+}
+
+.figra-step-btn {
+  appearance: none;
+  border: 1px solid rgba(148, 163, 184, 0.42);
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  padding: 2px 8px;
+  font: 500 12px/1.3 system-ui, -apple-system, sans-serif;
+  cursor: pointer;
+}
+
+.figra-step-btn:hover:not(:disabled) {
+  border-color: #2563eb;
+}
+
+.figra-step-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.figra-step-btn.active {
+  background: #2563eb;
+  border-color: #2563eb;
+  color: #ffffff;
+}
+
+.figra-step-caption {
+  flex: 1 1 auto;
+  min-width: 120px;
+  font-size: 12px;
+  opacity: 0.88;
+}
 `.trim();
 
 export function ensureFigraBaseStyles(): void {

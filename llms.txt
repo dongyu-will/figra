@@ -23,6 +23,7 @@ range auto                       # or: range x=-3..3 y=auto lock (omit `size` to
 axes xy ticks                    # opt-in preset (`x="x" y="y" origin="O" ticks=auto`); omit `axes` for 0 text; supports `nogrid`/`noticks`/`noarrows`, `xticks=pi`, `axes polar`, `axes numberline [xy]`
 camera auto yaw=-52 pitch=24     # optional for 3D (auto-enabled when 3D nodes appear, and 2D axes auto-off unless `axes` is set); supports `ortho`/`persp`, `axes`/`noaxes`
 param a = 1.0 in -2..2 step 0.05
+step 1 "Caption" focus=f,P       # optional step metadata for progressive teaching playback (pair with node `step=<n>` / `hidden`)
 ```
 
 ### 2D Curves, Regions & Calculus
@@ -109,7 +110,7 @@ vector3d (0, 0, 1.4), "\\vec{n}"
 
 ## 5. Semantic Colors & Short Attributes
 - Colors (`color=` or `c=`): `primary` (`primary_curve`), `secondary` (`secondary_curve`), `tertiary` (`tertiary_curve`), `accent`, `aux` (`auxiliary`), `shaded` (`shaded_fill`), `axis`, `text` (`label_text`), `bg` (`canvas_bg`), or `#RRGGBB`.
-- Attribute aliases: `c=` (`color`), `f=` (`fill`), `op=` (`opacity`), `fop=` (`fill_opacity`), `w=` (`width`), `lbl=` (`label`), bare `"text"` (`label="..."`), bare flags (`dashed`, `dotted`, `hollow`, `nomarker`, `arrow`, `interactive`, `caps`/`nocaps`, `wireframe`/`nowireframe`, `normalize`).
+- Attribute aliases: `c=` (`color`), `f=` (`fill`), `op=` (`opacity`), `fop=` (`fill_opacity`), `w=` (`width`), `lbl=` (`label`), `step=<n>`, `visible=false`, bare `"text"` (`label="..."`), bare flags (`dashed`, `dotted`, `hollow`, `nomarker`, `hidden`, `arrow`, `interactive`, `caps`/`nocaps`, `wireframe`/`nowireframe`, `normalize`).
 - Label `pos`: `n`, `ne`, `e`, `se`, `s`, `sw`, `w`, `nw`.
 
 ## 6. Deterministic Audit & Self-Correction Loop

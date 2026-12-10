@@ -7,9 +7,11 @@ import type {
   DisplayList,
   ExportPngOptions,
   ExportSvgOptions,
+  FigraInteractionDetail,
   LabelVisibility,
   ParamDef,
   SceneJson,
+  TeachingState,
   ThemeMode,
   ThemePreference,
 } from './types.js';
@@ -20,6 +22,29 @@ function normalizeLabelVisibility(raw: string | null | undefined): LabelVisibili
   if (val === 'none' || val === 'off' || val === 'false') return 'none';
   if (val === 'axes') return 'axes';
   return 'all';
+}
+
+function parseStepAttr(raw: string | null): number | null {
+  if (raw === null) return null;
+  const trimmed = raw.trim().toLowerCase();
+  if (trimmed === '' || trimmed === 'all') return null;
+  const n = Number.parseInt(trimmed, 10);
+  return Number.isFinite(n) && n >= 0 ? n : null;
+}
+
+function parseHighlightAttr(raw: string | null): string[] {
+  if (!raw) return [];
+  return raw
+    .split(',')
+    .map((s) => s.trim())
+    .filter((s) => s.length > 0);
+}
+
+function parseStepControlsAttr(raw: string | null): 'auto' | boolean {
+  if (raw === null) return 'auto';
+  const trimmed = raw.trim().toLowerCase();
+  if (trimmed === 'auto') return 'auto';
+  return trimmed !== 'false';
 }
 
 export interface FigraRuntime {
@@ -115,6 +140,10 @@ export class FigraDiagramElement extends BaseHTMLElement {
       'scroll-guard',
       'transparent',
       'labels',
+      'step',
+      'highlight',
+      'step-controls',
+      'click-highlight',
     ];
   }
 
@@ -140,6 +169,12 @@ export class FigraDiagramElement extends BaseHTMLElement {
   private _transparent = false;
   private _labels: LabelVisibility = 'all';
   private _selectedNode: string | null = null;
+  private _step: number | null = null;
+  private _highlight: string[] = [];
+  private _declarativeStep: number | null = null;
+  private _declarativeHighlight: string[] = [];
+  private _stepControls: 'auto' | boolean = 'auto';
+  private _clickHighlight = false;
 
   private renderSeq = 0;
   private containerMeasuredWidth: number | null = null;
@@ -148,6 +183,14 @@ export class FigraDiagramElement extends BaseHTMLElement {
   private stopThemeObserver: (() => void) | null = null;
   private stopFontListener: (() => void) | null = null;
   private expandBtn: HTMLButtonElement | null = null;
+  private stepBar: HTMLDivElement | null = null;
+  private stepBarRefs: {
+    prevBtn: HTMLButtonElement;
+    caption: HTMLSpanElement;
+    nextBtn: HTMLButtonElement;
+    allBtn: HTMLButtonElement;
+  } | null = null;
+  private interactionListenerAttached = false;
   private activeLightbox: FigraLightboxHandle | null = null;
 
   get scene(): SceneJson | null {
@@ -155,18 +198,25 @@ export class FigraDiagramElement extends BaseHTMLElement {
   }
 
   set scene(value: SceneJson | string | null) {
+    let nextScene: SceneJson | null;
     if (typeof value === 'string') {
       try {
-        this._scene = JSON.parse(value) as SceneJson;
+        nextScene = JSON.parse(value) as SceneJson;
       } catch (err) {
         this.emitError(err);
         return;
       }
     } else {
-      this._scene = value;
+      nextScene = value;
     }
+    const changed = nextScene !== this._scene;
+    this._scene = nextScene;
     if (this._scene !== null) {
       this._dsl = null;
+    }
+    if (changed) {
+      this._step = this._declarativeStep;
+      this._highlight = [...this._declarativeHighlight];
     }
     void this.scheduleRender();
   }
@@ -178,6 +228,10 @@ export class FigraDiagramElement extends BaseHTMLElement {
   set dsl(value: string | null) {
     const next = value === null ? null : String(value);
     if (this._dsl === next && this._scene === null) return;
+    if (this._dsl !== next) {
+      this._step = this._declarativeStep;
+      this._highlight = [...this._declarativeHighlight];
+    }
     this._dsl = next;
     if (next !== null) {
       this._scene = null;
@@ -330,6 +384,71 @@ export class FigraDiagramElement extends BaseHTMLElement {
     this.view?.setSelectedNode(nodeId);
   }
 
+  get step(): number | null {
+    return this._step;
+  }
+
+  set step(value: number | null) {
+    const next = value !== null && Number.isFinite(value) && value >= 0 ? Math.trunc(value) : null;
+    if (this._declarativeStep === next && this._step === next) return;
+    this._declarativeStep = next;
+    this._step = next;
+    if (this.view) {
+      const state = this.view.getTeachingState();
+      if (!state) return;
+      const effectiveStep = next !== null && next <= state.max_step ? next : null;
+      this._step = effectiveStep;
+      const dl = this.view.setStep(effectiveStep, this._highlight.length === 0);
+      if (this._highlight.length === 0 && dl) {
+        this._highlight = this.view.getTeachingState()?.highlighted_nodes ?? [];
+      }
+      this.emitRenderedAndSync(dl);
+    }
+  }
+
+  get highlight(): string[] {
+    return [...this._highlight];
+  }
+
+  set highlight(ids: string[]) {
+    const next = ids.map((s) => s.trim()).filter((s) => s.length > 0);
+    this._declarativeHighlight = [...next];
+    this._highlight = next;
+    if (this.view) {
+      const state = this.view.getTeachingState();
+      if (!state) return;
+      const validIds = new Set(state.nodes.map((n) => n.id));
+      const filtered = next.filter((id) => validIds.has(id));
+      this._highlight = filtered;
+      const dl = this.view.setHighlightedNodes(filtered);
+      this.emitRenderedAndSync(dl);
+    }
+  }
+
+  get stepControls(): 'auto' | boolean {
+    return this._stepControls;
+  }
+
+  set stepControls(value: 'auto' | boolean) {
+    const next: 'auto' | boolean = value === 'auto' ? 'auto' : Boolean(value);
+    if (this._stepControls !== next) {
+      this._stepControls = next;
+      this.syncStepBar();
+    }
+  }
+
+  get clickHighlight(): boolean {
+    return this._clickHighlight;
+  }
+
+  set clickHighlight(value: boolean) {
+    const next = Boolean(value);
+    if (this._clickHighlight !== next) {
+      this._clickHighlight = next;
+      this.view?.setClickHighlight(next);
+    }
+  }
+
   get wasmUrl(): string {
     return this._wasmUrl ?? defaultWasmUrl;
   }
@@ -387,6 +506,94 @@ export class FigraDiagramElement extends BaseHTMLElement {
     return this.view?.getParamDefs() ?? [];
   }
 
+  getTeachingState(): TeachingState | null {
+    return this.view?.getTeachingState() ?? null;
+  }
+
+  setStep(step: number | null, autoHighlight = true): DisplayList | null {
+    if (!this.view) return null;
+    this._step = step;
+    const dl = this.view.setStep(step, autoHighlight);
+    if (autoHighlight && dl) {
+      this._highlight = this.view.getTeachingState()?.highlighted_nodes ?? [];
+    }
+    return this.emitRenderedAndSync(dl);
+  }
+
+  nextStep(): DisplayList | null {
+    if (!this.view) return null;
+    const dl = this.view.nextStep();
+    if (dl) {
+      const st = this.view.getTeachingState();
+      this._step = st?.active_step ?? null;
+      this._highlight = st?.highlighted_nodes ?? [];
+    }
+    return this.emitRenderedAndSync(dl);
+  }
+
+  prevStep(): DisplayList | null {
+    if (!this.view) return null;
+    const dl = this.view.prevStep();
+    if (dl) {
+      const st = this.view.getTeachingState();
+      this._step = st?.active_step ?? null;
+      this._highlight = st?.highlighted_nodes ?? [];
+    }
+    return this.emitRenderedAndSync(dl);
+  }
+
+  setHighlightedNodes(ids: string[]): DisplayList | null {
+    if (!this.view) return null;
+    this._highlight = [...ids];
+    const dl = this.view.setHighlightedNodes(ids);
+    return this.emitRenderedAndSync(dl);
+  }
+
+  clearHighlight(): DisplayList | null {
+    if (!this.view) return null;
+    this._highlight = [];
+    const dl = this.view.clearHighlight();
+    return this.emitRenderedAndSync(dl);
+  }
+
+  setNodeVisible(id: string, visible: boolean): DisplayList | null {
+    if (!this.view) return null;
+    const dl = this.view.setNodeVisible(id, visible);
+    return this.emitRenderedAndSync(dl);
+  }
+
+  toggleNodeVisible(id: string): DisplayList | null {
+    if (!this.view) return null;
+    const dl = this.view.toggleNodeVisible(id);
+    return this.emitRenderedAndSync(dl);
+  }
+
+  resetVisibility(): DisplayList | null {
+    if (!this.view) return null;
+    const dl = this.view.resetVisibility();
+    return this.emitRenderedAndSync(dl);
+  }
+
+  showAllNodes(): DisplayList | null {
+    if (!this.view) return null;
+    const dl = this.view.showAllNodes();
+    return this.emitRenderedAndSync(dl);
+  }
+
+  private emitRenderedAndSync(dl: DisplayList | null): DisplayList | null {
+    if (dl) {
+      this.syncStepBar();
+      this.dispatchEvent(
+        new CustomEvent<DisplayList>('figra-rendered', {
+          detail: dl,
+          bubbles: true,
+          composed: true,
+        }),
+      );
+    }
+    return dl;
+  }
+
   openLightbox(): void {
     if (!this.activeRuntime || !this.resolvedScene) return;
     this.activeLightbox?.close();
@@ -429,6 +636,23 @@ export class FigraDiagramElement extends BaseHTMLElement {
   connectedCallback(): void {
     this.style.display = 'inline-block';
     this.style.maxWidth = '100%';
+    if (!this.interactionListenerAttached && typeof this.addEventListener === 'function') {
+      this.interactionListenerAttached = true;
+      this.addEventListener('figra-interaction', (ev) => {
+        const detail = (ev as CustomEvent<FigraInteractionDetail>).detail;
+        if (!detail) return;
+        if (detail.type === 'step') {
+          this._step = detail.step;
+          this._highlight = this.view?.getTeachingState()?.highlighted_nodes ?? [];
+          this.syncStepBar();
+        } else if (detail.type === 'highlight') {
+          this._highlight = [...detail.nodeIds];
+          this.syncStepBar();
+        } else if (detail.type === 'visibility') {
+          this.syncStepBar();
+        }
+      });
+    }
     this.syncThemeObserver();
     this.syncResizeObserver();
     void this.scheduleRender();
@@ -499,12 +723,27 @@ export class FigraDiagramElement extends BaseHTMLElement {
       case 'labels':
         this.labels = normalizeLabelVisibility(newVal);
         break;
+      case 'step':
+        this.step = parseStepAttr(newVal);
+        break;
+      case 'highlight':
+        this.highlight = parseHighlightAttr(newVal);
+        break;
+      case 'step-controls':
+        this.stepControls = parseStepControlsAttr(newVal);
+        break;
+      case 'click-highlight':
+        this.clickHighlight = newVal !== null && newVal !== 'false';
+        break;
     }
   }
 
   private resetViewDom(): void {
     this.expandBtn?.remove();
     this.expandBtn = null;
+    this.stepBar?.remove();
+    this.stepBar = null;
+    this.stepBarRefs = null;
     this.view?.dispose();
     this.view = null;
     this.viewRuntime = null;
@@ -522,11 +761,12 @@ export class FigraDiagramElement extends BaseHTMLElement {
   private syncThemeObserver(): void {
     this.stopThemeObserver?.();
     this.stopThemeObserver = null;
-    if (this._theme === 'auto' && this.isConnected) {
+      if (this._theme === 'auto' && this.isConnected) {
       this.stopThemeObserver = observeHostTheme(this, (resolved) => {
         if (!this.view) return;
         const dl = this.view.setTheme(resolved);
         if (dl) {
+          this.syncStepBar();
           this.dispatchEvent(
             new CustomEvent<DisplayList>('figra-rendered', {
               detail: dl,
@@ -632,6 +872,160 @@ export class FigraDiagramElement extends BaseHTMLElement {
     }
   }
 
+  private syncStepBar(): void {
+    const state = this.view?.getTeachingState() ?? null;
+    const shouldShow =
+      Boolean(state) &&
+      (this._stepControls === true || (this._stepControls === 'auto' && (state?.max_step ?? 0) > 0));
+    if (!shouldShow || !state) {
+      this.stepBar?.remove();
+      this.stepBar = null;
+      this.stepBarRefs = null;
+      return;
+    }
+    if (!this.stepBar || !this.stepBarRefs) {
+      const bar = document.createElement('div');
+      bar.className = 'figra-step-bar';
+
+      const prevBtn = document.createElement('button');
+      prevBtn.type = 'button';
+      prevBtn.className = 'figra-step-btn';
+      prevBtn.dataset.figraStep = 'prev';
+      prevBtn.textContent = '‹';
+      prevBtn.title = 'Previous step';
+      prevBtn.addEventListener('click', () => {
+        const dl = this.prevStep();
+        if (dl) {
+          this.dispatchEvent(
+            new CustomEvent<FigraInteractionDetail>('figra-interaction', {
+              bubbles: true,
+              composed: true,
+              detail: {
+                type: 'step',
+                step: this._step,
+                committed: true,
+                dl,
+              },
+            }),
+          );
+        }
+      });
+
+      const caption = document.createElement('span');
+      caption.className = 'figra-step-caption';
+      caption.dataset.figraStep = 'caption';
+
+      const nextBtn = document.createElement('button');
+      nextBtn.type = 'button';
+      nextBtn.className = 'figra-step-btn';
+      nextBtn.dataset.figraStep = 'next';
+      nextBtn.textContent = '›';
+      nextBtn.title = 'Next step';
+      nextBtn.addEventListener('click', () => {
+        const dl = this.nextStep();
+        if (dl) {
+          this.dispatchEvent(
+            new CustomEvent<FigraInteractionDetail>('figra-interaction', {
+              bubbles: true,
+              composed: true,
+              detail: {
+                type: 'step',
+                step: this._step,
+                committed: true,
+                dl,
+              },
+            }),
+          );
+        }
+      });
+
+      const allBtn = document.createElement('button');
+      allBtn.type = 'button';
+      allBtn.className = 'figra-step-btn';
+      allBtn.dataset.figraStep = 'all';
+      allBtn.textContent = 'All';
+      allBtn.addEventListener('click', () => {
+        const dl = this.setStep(null, true);
+        if (dl) {
+          this.dispatchEvent(
+            new CustomEvent<FigraInteractionDetail>('figra-interaction', {
+              bubbles: true,
+              composed: true,
+              detail: {
+                type: 'step',
+                step: null,
+                committed: true,
+                dl,
+              },
+            }),
+          );
+        }
+      });
+
+      bar.append(prevBtn, caption, nextBtn, allBtn);
+      this.stepBar = bar;
+      this.stepBarRefs = { prevBtn, caption, nextBtn, allBtn };
+    }
+
+    const { prevBtn, caption, nextBtn, allBtn } = this.stepBarRefs;
+    const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
+    this.stepBar.dataset.figraTheme = this.getResolvedTheme();
+
+    const prevDisabled = state.max_step === 0 || state.active_step === 0;
+    const nextDisabled = state.max_step === 0 || state.active_step === state.max_step;
+
+    if (activeEl === prevBtn && prevDisabled) {
+      (!nextDisabled ? nextBtn : allBtn).focus({ preventScroll: true });
+    } else if (activeEl === nextBtn && nextDisabled) {
+      (!prevDisabled ? prevBtn : allBtn).focus({ preventScroll: true });
+    }
+
+    prevBtn.disabled = prevDisabled;
+    nextBtn.disabled = nextDisabled;
+    allBtn.classList.toggle('active', state.active_step === null || state.active_step === undefined);
+
+    if (state.max_step === 0) {
+      caption.textContent = '0 steps';
+    } else if (state.active_step === null || state.active_step === undefined) {
+      caption.textContent = `All (${state.max_step} steps)`;
+    } else {
+      const info = state.steps.find((s) => s.step === state.active_step);
+      const titleSuffix = info?.title ? ` · ${info.title}` : '';
+      caption.textContent = `Step ${state.active_step} / ${state.max_step}${titleSuffix}`;
+    }
+
+    if (this.stepBar.parentElement !== this) {
+      this.appendChild(this.stepBar);
+    }
+  }
+
+  private applyInitialTeachingState(dl: DisplayList): DisplayList {
+    const state = this.view?.getTeachingState() ?? null;
+    if (!state || !this.view) {
+      this._step = null;
+      this._highlight = [];
+      return dl;
+    }
+    let nextDl = dl;
+    const targetStep = this._step !== null && this._step <= state.max_step ? this._step : null;
+    this._step = targetStep;
+
+    const validIds = new Set(state.nodes.map((n) => n.id));
+    const targetHighlight = this._highlight.filter((id) => validIds.has(id));
+    this._highlight = targetHighlight;
+
+    if (targetStep !== null) {
+      nextDl = this.view.setStep(targetStep, targetHighlight.length === 0) ?? nextDl;
+      if (targetHighlight.length === 0) {
+        this._highlight = this.view.getTeachingState()?.highlighted_nodes ?? [];
+      }
+    }
+    if (targetHighlight.length > 0) {
+      nextDl = this.view.setHighlightedNodes(targetHighlight) ?? nextDl;
+    }
+    return nextDl;
+  }
+
   private async scheduleRender(): Promise<void> {
     if (!this._scene && this._dsl === null) {
       this.renderSeq += 1;
@@ -714,10 +1108,12 @@ export class FigraDiagramElement extends BaseHTMLElement {
           scrollGuard: this._scrollGuard,
           transparent: this._transparent,
           labels: this._labels,
+          clickHighlight: this._clickHighlight,
         });
         this.viewRuntime = runtime;
         this.view.setSelectedNode(this._selectedNode);
         dl = this.view.setScene(scene);
+        dl = this.applyInitialTeachingState(dl);
       } else {
         this.view.setInteractive(this._interactive);
         this.view.setLabelDraggable(this._labelDraggable);
@@ -725,6 +1121,7 @@ export class FigraDiagramElement extends BaseHTMLElement {
         this.view.setScrollGuard(this._scrollGuard);
         this.view.setTransparent(this._transparent);
         this.view.setLabels(this._labels);
+        this.view.setClickHighlight(this._clickHighlight);
         this.view.setSelectedNode(this._selectedNode);
         const sceneChanged = this.viewScene !== scene;
         if (sceneChanged) {
@@ -733,6 +1130,7 @@ export class FigraDiagramElement extends BaseHTMLElement {
             width: effectiveWidth,
             height: this._height,
           });
+          dl = this.applyInitialTeachingState(dl);
         } else {
           const dlTheme = this.view.setTheme(resolvedTheme);
           const dlSize = this.view.setSize(effectiveWidth, this._height);
@@ -741,6 +1139,7 @@ export class FigraDiagramElement extends BaseHTMLElement {
       }
       this.viewScene = scene;
       this.syncLightboxButton();
+      this.syncStepBar();
 
       this.dispatchEvent(
         new CustomEvent<DisplayList>('figra-rendered', {

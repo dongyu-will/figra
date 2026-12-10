@@ -13,10 +13,25 @@ pub struct SceneNode {
     pub interactive: bool,
     #[serde(default)]
     pub z_index: i32,
+    #[serde(
+        default,
+        rename = "reveal_step",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub step: Option<u32>,
     #[serde(default)]
     pub label: Option<NodeLabel>,
     #[serde(flatten)]
     pub kind: NodeKind,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StepSpec {
+    pub step: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub focus: Vec<NodeId>,
 }
 
 fn default_true() -> bool {

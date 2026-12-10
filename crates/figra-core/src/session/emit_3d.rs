@@ -13,7 +13,7 @@ impl SceneSession {
         pending_labels: &mut Vec<PendingLabel>,
     ) -> Result<(), CoreError> {
         let has_3d_nodes = ordered_nodes.iter().any(|(_, n)| {
-            n.visible
+            self.is_node_visible(n)
                 && matches!(
                     n.kind,
                     NodeKind::Point3d { .. }
@@ -38,7 +38,7 @@ impl SceneSession {
         let mut face_batches: Vec<(f64, Vec<DisplayItem>)> = Vec::new();
 
         for (_, node) in ordered_nodes {
-            if !node.visible {
+            if !self.is_node_visible(node) {
                 continue;
             }
             let Some(eval) = self.geo_cache.get(&node.id) else {
@@ -363,7 +363,7 @@ impl SceneSession {
         };
 
         for (_, node) in ordered_nodes {
-            if !node.visible {
+            if !self.is_node_visible(node) {
                 continue;
             }
             let Some(eval) = self.geo_cache.get(&node.id) else {
@@ -541,6 +541,7 @@ impl SceneSession {
                                 dash: DashPattern::Solid,
                                 opacity: 1.0,
                             }),
+                            opacity: 1.0,
                         });
                     }
                     if let Some(lbl) = &node.label {
@@ -739,6 +740,7 @@ impl SceneSession {
                             shape: PointMarker::Solid,
                             fill: stroke.color.clone(),
                             stroke: None,
+                            opacity: 1.0,
                         });
                     }
                     if let Some(lbl) = &node.label {

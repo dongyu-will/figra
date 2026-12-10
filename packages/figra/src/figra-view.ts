@@ -17,6 +17,7 @@ import type {
   ParamDef,
   PathCommand,
   SceneJson,
+  TeachingState,
   ThemeMode,
   ViewportConfig,
 } from './types.js';
@@ -34,6 +35,7 @@ export interface FigraViewOptions {
   scrollGuard?: boolean;
   transparent?: boolean;
   labels?: LabelVisibility;
+  clickHighlight?: boolean;
 }
 
 function labelKey(latex: string, fontSize: number): string {
@@ -80,6 +82,7 @@ export class FigraView {
   private _scrollGuard: boolean;
   private _transparent: boolean;
   private _labels: LabelVisibility;
+  private _clickHighlight: boolean;
   private hudTimer = 0;
   private selectedNodeId: string | null = null;
   private labelMeta = new WeakMap<
@@ -144,6 +147,7 @@ export class FigraView {
     this._scrollGuard = options.scrollGuard ?? false;
     this._transparent = options.transparent ?? false;
     this._labels = options.labels ?? 'all';
+    this._clickHighlight = options.clickHighlight ?? false;
 
     this.root = document.createElement('div');
     this.root.className = 'figra-view';
@@ -153,9 +157,7 @@ export class FigraView {
     this.root.style.display = 'inline-block';
     this.root.style.overflow = 'hidden';
     this.root.style.userSelect = 'none';
-    if (this._interactive) {
-      this.root.tabIndex = 0;
-    }
+    this.syncTabIndex();
 
     this.canvas = document.createElement('canvas');
     this.canvas.style.display = 'block';
@@ -189,6 +191,15 @@ export class FigraView {
     );
   }
 
+  private syncTabIndex(): void {
+    const hasSteps = (this.getTeachingState()?.max_step ?? 0) > 0;
+    if (this._interactive || this._clickHighlight || hasSteps) {
+      this.root.tabIndex = 0;
+    } else {
+      this.root.removeAttribute('tabindex');
+    }
+  }
+
   private syncTouchAction(): void {
     if (!this._interactive) {
       this.canvas.style.touchAction = 'auto';
@@ -202,18 +213,22 @@ export class FigraView {
   setInteractive(interactive: boolean): void {
     if (this._interactive === interactive) return;
     this._interactive = interactive;
-    if (interactive) {
-      this.root.tabIndex = 0;
-    } else {
-      this.root.removeAttribute('tabindex');
+    if (!interactive) {
       this.hoveredNodeId = null;
       this.dragState = null;
       this.canvas.style.cursor = 'default';
     }
+    this.syncTabIndex();
     this.syncTouchAction();
     if (this.lastDisplayList) {
       this.paintDisplayList(this.lastDisplayList);
     }
+  }
+
+  setClickHighlight(enabled: boolean): void {
+    if (this._clickHighlight === enabled) return;
+    this._clickHighlight = enabled;
+    this.syncTabIndex();
   }
 
   setLabelDraggable(enabled: boolean): void {
@@ -322,10 +337,13 @@ export class FigraView {
     };
 
     this.canvas.addEventListener('pointerdown', (e) => {
-      if (!this._interactive || !this.session || !this.lastDisplayList) return;
+      if ((!this._interactive && !this._clickHighlight) || !this.session || !this.lastDisplayList) {
+        return;
+      }
       if (e.button !== 0) return;
       this.root.focus({ preventScroll: true });
       this.dragMoved = false;
+      if (!this._interactive) return;
       const { sx, sy } = localCoords(e);
       const hit = this.session.hitTest(sx, sy, 14, this._labels === 'all');
       if (hit?.interactive && hit.kind === 'point') {
@@ -462,10 +480,16 @@ export class FigraView {
       if (this.dragState) {
         endDrag(e, false);
       }
-      if (!moved && this._interactive && this.session && this.lastDisplayList && e.button === 0) {
+      if (
+        !moved &&
+        (this._interactive || this._clickHighlight) &&
+        this.session &&
+        this.lastDisplayList &&
+        e.button === 0
+      ) {
         const { sx, sy } = localCoords(e);
         const hit = this.session.hitTest(sx, sy, 14, this._labels === 'all');
-        if (hit?.node_id) {
+        if (this._interactive && hit?.node_id) {
           this.root.dispatchEvent(
             new CustomEvent('figra-interaction', {
               bubbles: true,
@@ -478,9 +502,92 @@ export class FigraView {
             }),
           );
         }
+        if (this._clickHighlight && this.session.hasTeachingSupport()) {
+          const prevIds = this.session.getTeachingState().highlighted_nodes;
+          const hitId = hit?.node_id ?? null;
+          const nextIds = hitId
+            ? prevIds.length === 1 && prevIds[0] === hitId
+              ? []
+              : [hitId]
+            : [];
+          const changed =
+            nextIds.length !== prevIds.length ||
+            nextIds.some((id, idx) => id !== prevIds[idx]);
+          if (changed) {
+            const dl = this.setHighlightedNodes(nextIds);
+            if (dl) {
+              this.root.dispatchEvent(
+                new CustomEvent('figra-interaction', {
+                  bubbles: true,
+                  detail: {
+                    type: 'highlight',
+                    nodeIds: nextIds,
+                    committed: true,
+                    dl,
+                  },
+                }),
+              );
+            }
+          }
+        }
       }
     });
     this.canvas.addEventListener('pointercancel', (e) => endDrag(e, true));
+
+    this.root.addEventListener('keydown', (e) => {
+      const state = this.getTeachingState();
+      if (!state) return;
+      if (e.key === 'ArrowRight' && state.max_step > 0) {
+        e.preventDefault();
+        const dl = this.nextStep();
+        const nextState = this.getTeachingState();
+        if (dl && nextState) {
+          this.root.dispatchEvent(
+            new CustomEvent('figra-interaction', {
+              bubbles: true,
+              detail: {
+                type: 'step',
+                step: nextState.active_step ?? null,
+                committed: true,
+                dl,
+              },
+            }),
+          );
+        }
+      } else if (e.key === 'ArrowLeft' && state.max_step > 0) {
+        e.preventDefault();
+        const dl = this.prevStep();
+        const nextState = this.getTeachingState();
+        if (dl && nextState) {
+          this.root.dispatchEvent(
+            new CustomEvent('figra-interaction', {
+              bubbles: true,
+              detail: {
+                type: 'step',
+                step: nextState.active_step ?? null,
+                committed: true,
+                dl,
+              },
+            }),
+          );
+        }
+      } else if (e.key === 'Escape' && state.highlighted_nodes.length > 0) {
+        const dl = this.clearHighlight();
+        if (dl) {
+          this.root.dispatchEvent(
+            new CustomEvent('figra-interaction', {
+              bubbles: true,
+              detail: {
+                type: 'highlight',
+                nodeIds: [],
+                committed: true,
+                dl,
+              },
+            }),
+          );
+        }
+      }
+    });
 
     this.canvas.addEventListener(
       'wheel',
@@ -916,6 +1023,7 @@ export class FigraView {
     this.uploadMissingMetrics(labels);
 
     const dl = this.session.render();
+    this.syncTabIndex();
     if (dl.resolved_camera3d) {
       this.camera3dInitial = {
         yaw_deg: dl.resolved_camera3d.yaw_deg ?? this.camera3dInitial?.yaw_deg ?? -55,
@@ -974,6 +1082,85 @@ export class FigraView {
     const dl = this.session.render();
     this.paintDisplayList(dl);
     return dl;
+  }
+
+  getTeachingState(): TeachingState | null {
+    if (!this.session || !this.session.hasTeachingSupport()) return null;
+    return this.session.getTeachingState();
+  }
+
+  setNodeVisible(id: string, visible: boolean): DisplayList | null {
+    if (!this.session || !this.session.hasTeachingSupport()) return null;
+    this.session.setNodeVisible(id, visible);
+    const dl = this.session.render();
+    this.paintDisplayList(dl);
+    return dl;
+  }
+
+  toggleNodeVisible(id: string): DisplayList | null {
+    const state = this.getTeachingState();
+    const node = state?.nodes.find((n) => n.id === id);
+    if (!node) return null;
+    return this.setNodeVisible(id, !node.base_visible);
+  }
+
+  resetVisibility(): DisplayList | null {
+    if (!this.session || !this.session.hasTeachingSupport()) return null;
+    this.session.resetVisibility();
+    const dl = this.session.render();
+    this.paintDisplayList(dl);
+    return dl;
+  }
+
+  showAllNodes(): DisplayList | null {
+    const state = this.getTeachingState();
+    if (!this.session || !state) return null;
+    for (const node of state.nodes) {
+      if (!node.base_visible) {
+        this.session.setNodeVisible(node.id, true);
+      }
+    }
+    const dl = this.session.render();
+    this.paintDisplayList(dl);
+    return dl;
+  }
+
+  setHighlightedNodes(ids: string[]): DisplayList | null {
+    if (!this.session || !this.session.hasTeachingSupport()) return null;
+    this.session.setHighlightedNodes(ids);
+    const dl = this.session.render();
+    this.paintDisplayList(dl);
+    return dl;
+  }
+
+  clearHighlight(): DisplayList | null {
+    return this.setHighlightedNodes([]);
+  }
+
+  setStep(step: number | null, autoHighlight = true): DisplayList | null {
+    if (!this.session || !this.session.hasTeachingSupport()) return null;
+    this.session.setActiveStep(step, autoHighlight);
+    const dl = this.session.render();
+    this.paintDisplayList(dl);
+    return dl;
+  }
+
+  nextStep(): DisplayList | null {
+    const state = this.getTeachingState();
+    if (!state || state.max_step === 0) return null;
+    const cur = state.active_step ?? null;
+    if (cur !== null && cur >= state.max_step) return null;
+    const next = cur === null ? 1 : cur + 1;
+    return this.setStep(next, true);
+  }
+
+  prevStep(): DisplayList | null {
+    const state = this.getTeachingState();
+    if (!state || state.max_step === 0) return null;
+    const cur = state.active_step ?? null;
+    if (cur === 0) return null;
+    const next = cur === null ? state.max_step : cur - 1;
+    return this.setStep(next, true);
   }
 
   hitTest(x: number, y: number, radiusPx = 10): HitResult | null {
@@ -1128,6 +1315,10 @@ export class FigraView {
       const nextColor = resolveColor(item.color, dl.theme);
       if (el.style.color !== nextColor) {
         el.style.color = nextColor;
+      }
+      const nextOpacity = String(item.opacity ?? 1);
+      if (el.style.opacity !== nextOpacity) {
+        el.style.opacity = nextOpacity;
       }
       if (item.source) {
         if (el.dataset.source !== item.source) el.dataset.source = item.source;

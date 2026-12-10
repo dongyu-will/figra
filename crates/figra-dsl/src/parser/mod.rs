@@ -5,7 +5,9 @@ mod stmt_3d;
 mod tokens;
 
 use attrs::{ParsedAttrs, split_body_and_attrs, split_surface3d_body_and_attrs};
-use directives::{dsl_default_axes, parse_axes, parse_camera3d, parse_range, parse_size};
+use directives::{
+    dsl_default_axes, parse_axes, parse_camera3d, parse_range, parse_size, parse_step_directive,
+};
 use stmt_2d::{
     parse_angle_stmt, parse_arc_stmt, parse_area_stmt, parse_asymptote_stmt, parse_band_stmt,
     parse_brace_stmt, parse_callout_stmt, parse_cdf_stmt, parse_circle_stmt, parse_ellipse_stmt,
@@ -59,6 +61,7 @@ const DSL_KEYWORDS: &[&str] = &[
     "theme",
     "axes",
     "camera",
+    "step",
     "param",
     "parametric",
     "polar",
@@ -183,6 +186,7 @@ impl DesugarCtx {
                 visible: true,
                 interactive: false,
                 z_index: 0,
+                step: None,
                 label: None,
                 kind: NodeKind::Point {
                     def: PointDef::Free {
@@ -235,6 +239,7 @@ fn extract_explicit_id(stmt: &str, line: usize) -> Option<String> {
         || strip_kw(trimmed, "theme").is_some()
         || strip_kw(trimmed, "axes").is_some()
         || strip_kw(trimmed, "camera").is_some()
+        || strip_step_directive(trimmed).is_some()
     {
         return None;
     }
@@ -536,11 +541,14 @@ pub fn compile_dsl_with_diagnostics(source: &str) -> DslCompileReport {
         theme: ThemeMode::Light,
         axes: Some(dsl_default_axes()),
         camera3d: None,
+        steps: Vec::new(),
         nodes: Vec::new(),
     };
     let mut range_count = 0usize;
     let mut axes_explicit = false;
     let mut axes_line = 1usize;
+    let mut seen_steps: HashSet<u32> = HashSet::new();
+    let mut step_lines: std::collections::HashMap<u32, usize> = std::collections::HashMap::new();
     let mut declared_ids: HashSet<String> = HashSet::new();
     let mut reserved_ids: HashSet<String> = HashSet::new();
     for (line, stmt) in &stmts {
@@ -602,6 +610,27 @@ pub fn compile_dsl_with_diagnostics(source: &str) -> DslCompileReport {
                 Ok(c) => scene.camera3d = Some(c),
                 Err(e) => push_err(&mut errors, &mut errors_truncated, e),
             }
+        } else if let Some(rest) = strip_step_directive(trimmed) {
+            match parse_step_directive(rest, line) {
+                Ok(spec) => {
+                    if !seen_steps.insert(spec.step) {
+                        push_err(
+                            &mut errors,
+                            &mut errors_truncated,
+                            DslError::new(
+                                line,
+                                1,
+                                format!("duplicate `step {}` directive", spec.step),
+                            )
+                            .with_code("E_DUPLICATE_STEP"),
+                        );
+                    } else {
+                        step_lines.insert(spec.step, line);
+                        scene.steps.push(spec);
+                    }
+                }
+                Err(e) => push_err(&mut errors, &mut errors_truncated, e),
+            }
         } else {
             match parse_node_stmt(trimmed, line, &declared_ids, &mut desugar) {
                 Ok(nodes) => {
@@ -648,7 +677,7 @@ pub fn compile_dsl_with_diagnostics(source: &str) -> DslCompileReport {
         push_err(
             &mut errors,
             &mut errors_truncated,
-            map_scene_error(scene_err, &node_lines, &id_refs),
+            map_scene_error(scene_err, &node_lines, &step_lines, &id_refs),
         );
     }
 
@@ -740,8 +769,29 @@ pub fn compile_dsl_with_diagnostics(source: &str) -> DslCompileReport {
     }
 }
 
-fn map_scene_error(err: SceneError, node_lines: &[(String, usize)], all_ids: &[&str]) -> DslError {
+fn strip_step_directive(trimmed: &str) -> Option<&str> {
+    let rest = strip_kw(trimmed, "step")?;
+    if rest.trim_start().starts_with('(') {
+        None
+    } else {
+        Some(rest)
+    }
+}
+
+fn map_scene_error(
+    err: SceneError,
+    node_lines: &[(String, usize)],
+    step_lines: &std::collections::HashMap<u32, usize>,
+    all_ids: &[&str],
+) -> DslError {
     let find_line = |node: &str| -> usize {
+        if let Some(step_num) = node
+            .strip_prefix("step ")
+            .and_then(|s| s.parse::<u32>().ok())
+            && let Some(&l) = step_lines.get(&step_num)
+        {
+            return l;
+        }
         node_lines
             .iter()
             .rev()
@@ -756,14 +806,23 @@ fn map_scene_error(err: SceneError, node_lines: &[(String, usize)], all_ids: &[&
         SceneError::InvalidNodeId(id) | SceneError::ReservedParamName(id) => {
             DslError::new(find_line(id), 1, err.to_string()).with_code("E_INVALID_ID")
         }
-        SceneError::UnknownNodeRef { node, target } => DslError::new(
-            find_line(node),
-            1,
-            format!("node `{node}` references unknown node `{target}`"),
-        )
-        .with_code("E_UNKNOWN_NODE")
-        .with_hint(format!("declare `{target}` before `{node}`"))
-        .with_suggestions(suggest_closest(target, all_ids, 3)),
+        SceneError::UnknownNodeRef { node, target } => {
+            let is_step = node.starts_with("step ");
+            let msg = if is_step {
+                format!("{node} focus references unknown node `{target}`")
+            } else {
+                format!("node `{node}` references unknown node `{target}`")
+            };
+            let hint = if is_step {
+                format!("declare node `{target}` in this diagram")
+            } else {
+                format!("declare `{target}` before `{node}`")
+            };
+            DslError::new(find_line(node), 1, msg)
+                .with_code("E_UNKNOWN_NODE")
+                .with_hint(hint)
+                .with_suggestions(suggest_closest(target, all_ids, 3))
+        }
         SceneError::SelfReference { node } | SceneError::CyclicDependency(node) => {
             DslError::new(find_line(node), 1, err.to_string()).with_code("E_CYCLE")
         }
@@ -958,9 +1017,10 @@ fn parse_node_stmt(
 fn make_node(id: &str, kind: NodeKind, attrs: ParsedAttrs) -> SceneNode {
     SceneNode {
         id: NodeId(id.to_owned()),
-        visible: true,
+        visible: attrs.visible.unwrap_or(true),
         interactive: attrs.interactive,
         z_index: attrs.z_index,
+        step: attrs.step,
         label: attrs.to_node_label(),
         kind,
     }
