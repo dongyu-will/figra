@@ -24,7 +24,7 @@ Pure Rust math & STEM scientific diagram kernel + Web WASM `<figra-diagram>` SDK
 
 ## Project Docs (Read On Demand)
 
-- [`PRODUCT.md`](PRODUCT.md) — Read before changing product positioning, roadmap scope, or non-goals.
+- [`PRODUCT.md`](PRODUCT.md) — Read before changing product positioning or core capability scope.
 - [`DESIGN.md`](DESIGN.md) — Read before modifying semantic `ColorRole` tokens, Canvas/KaTeX overlay surfaces, layout/z-index, or visual quality floors.
 - [`docs/AI_DSL_SPEC.md`](docs/AI_DSL_SPEC.md) — Compact LLM DSL syntax, auto-viewport conventions, and diagram decision rules.
 
@@ -34,7 +34,6 @@ Pure Rust math & STEM scientific diagram kernel + Web WASM `<figra-diagram>` SDK
 - **JS/TS Unused Code Gate**: Run `pnpm audit:unused` (`knip`, configured in [`knip.json`](knip.json)) to forbid orphaned files, dead exports, and unused dependencies across `packages/figra`, `apps/playground`, and `integrations/obsidian-figra`.
 - **Zero-Regression Benchmark & Fixture Floors**: All 26 items in [`fixtures/benchmark/calculus_26.jsonl`](fixtures/benchmark/calculus_26.jsonl), all 16 items in [`fixtures/benchmark/math_suite_16.jsonl`](fixtures/benchmark/math_suite_16.jsonl), all 10 items in [`fixtures/benchmark/geometry_teaching_10.jsonl`](fixtures/benchmark/geometry_teaching_10.jsonl), all 8 items in [`fixtures/benchmark/stem_showcase_8.jsonl`](fixtures/benchmark/stem_showcase_8.jsonl), all 4 items in [`fixtures/benchmark/stem_v03_4.jsonl`](fixtures/benchmark/stem_v03_4.jsonl), and all JSON fixtures under `fixtures/{golden,calculus,interactive,subjects}/` must compile and pass quality audit with zero `fail` statuses.
 - **Anti-Bloat**: Keep plans in Issues/PRs rather than scratch docs; delete dead code and stale fixtures immediately; update docs only when architecture invariants or commands change.
-- **Collaboration**: Communicate in concise Chinese with clickable file links and state only verified tool outputs.
 
 ## Verification & Local Dev Workflow
 

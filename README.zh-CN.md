@@ -199,4 +199,4 @@ pnpm dev             # 启动本地 Playground 与基准画廊
 pnpm test:e2e        # 运行三浏览器 Playwright E2E 与渲染一致性测试
 ```
 
-维护者与贡献者参考文档：[`PRODUCT.md`](./PRODUCT.md)（产品边界与路线图） · [`AGENTS.md`](./AGENTS.md)（架构约束与工程规范） · [`DESIGN.md`](./DESIGN.md)（视觉语义 Token 与排版设计）。
+维护者与贡献者参考文档：[`PRODUCT.md`](./PRODUCT.md)（产品定位与核心能力） · [`AGENTS.md`](./AGENTS.md)（架构约束与工程规范） · [`DESIGN.md`](./DESIGN.md)（视觉语义 Token 与排版设计）。

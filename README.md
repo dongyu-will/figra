@@ -201,4 +201,4 @@ pnpm dev             # Start local Playground & benchmark gallery
 pnpm test:e2e        # Run 3-browser Playwright E2E & renderer parity suite
 ```
 
-Maintainer & contributor reference docs: [`PRODUCT.md`](./PRODUCT.md) (scope & roadmap) · [`AGENTS.md`](./AGENTS.md) (architecture & engineering rules) · [`DESIGN.md`](./DESIGN.md) (visual tokens & layout design).
+Maintainer & contributor reference docs: [`PRODUCT.md`](./PRODUCT.md) (product positioning & capabilities) · [`AGENTS.md`](./AGENTS.md) (architecture & engineering rules) · [`DESIGN.md`](./DESIGN.md) (visual tokens & layout design).
