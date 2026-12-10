@@ -166,14 +166,17 @@ function renderSvgLabel(
   const color = resolveColor(item.color, dl.theme);
   const bg = resolveColor(dl.background, dl.theme);
   const haloOpacity = hasBackground ? '0.9' : '0.78';
+  const labelOpacity = item.opacity ?? 1;
+  const hasOpacity = Math.abs(labelOpacity - 1) > 1e-6;
   if (labelMode === 'text') {
     const txt = latexToReadableUnicode(item.latex);
+    const opAttr = hasOpacity ? ` opacity="${fmtNum(labelOpacity)}"` : '';
     return (
       `<text x="${fmtNum(item.box_rect.x)}" y="${fmtNum(item.baseline_y)}" ` +
       `fill="${escapeXml(color)}" paint-order="stroke fill" stroke="${escapeXml(bg)}" ` +
       `stroke-width="3.2" stroke-linejoin="round" stroke-opacity="${haloOpacity}" ` +
       `font-size="${fmtNum(item.font_size)}" ` +
-      `font-family="KaTeX_Main, 'Times New Roman', Georgia, serif" data-latex="${escapeXml(item.latex)}">${escapeXml(txt)}</text>`
+      `font-family="KaTeX_Main, 'Times New Roman', Georgia, serif"${opAttr} data-latex="${escapeXml(item.latex)}">${escapeXml(txt)}</text>`
     );
   }
 
@@ -188,10 +191,11 @@ function renderSvgLabel(
   });
   const escBg = escapeXml(bg);
   const haloShadow = `0 0 3px ${escBg}, 0 0 3px ${escBg}, 1px 0 1px ${escBg}, -1px 0 1px ${escBg}, 0 1px 1px ${escBg}, 0 -1px 1px ${escBg}`;
+  const opCss = hasOpacity ? `opacity:${fmtNum(labelOpacity)};` : '';
   return (
     `<foreignObject x="${fmtNum(item.box_rect.x - 2)}" y="${fmtNum(item.box_rect.y - 2)}" ` +
     `width="${fmtNum(w)}" height="${fmtNum(h)}">` +
-    `<div xmlns="http://www.w3.org/1999/xhtml" style="display:inline-block;padding:2px;color:${escapeXml(color)};text-shadow:${haloShadow};font-size:${fmtNum(item.font_size)}px;line-height:1;white-space:nowrap;font-family:KaTeX_Main,Times New Roman,serif;">` +
+    `<div xmlns="http://www.w3.org/1999/xhtml" style="display:inline-block;padding:2px;color:${escapeXml(color)};text-shadow:${haloShadow};font-size:${fmtNum(item.font_size)}px;line-height:1;white-space:nowrap;${opCss}font-family:KaTeX_Main,Times New Roman,serif;">` +
     mathHtml +
     `</div></foreignObject>`
   );
@@ -285,19 +289,24 @@ export function displayListToSvg(dl: DisplayList, options?: ExportSvgOptions): s
         }
         const symColor = resolveColor(item.stroke ? item.stroke.color : item.fill, dl.theme);
         const bgFill = hasBackground ? resolveColor(dl.background, dl.theme) : 'none';
+        const markerOpacity = item.opacity ?? 1;
+        const hasOp = Math.abs(markerOpacity - 1) > 1e-6;
+        const fillOpAttr = hasOp ? ` fill-opacity="${fmtNum(markerOpacity)}"` : '';
+        const strokeOpAttr = hasOp ? ` stroke-opacity="${fmtNum(markerOpacity)}"` : '';
         let strokeAttr = '';
         if (item.stroke) {
           const sColor = resolveColor(item.stroke.color, dl.theme);
-          strokeAttr = ` stroke="${escapeXml(sColor)}" stroke-width="${fmtNum(item.stroke.width)}" stroke-opacity="${fmtNum(item.stroke.opacity)}"`;
+          const effOp = Math.max(0, Math.min(1, item.stroke.opacity * markerOpacity));
+          strokeAttr = ` stroke="${escapeXml(sColor)}" stroke-width="${fmtNum(item.stroke.width)}" stroke-opacity="${fmtNum(effOp)}"`;
         } else if (isHollowRing) {
-          strokeAttr = ` stroke="${escapeXml(resolveColor(item.fill, dl.theme))}" stroke-width="1.8"`;
+          strokeAttr = ` stroke="${escapeXml(resolveColor(item.fill, dl.theme))}" stroke-width="1.8"${strokeOpAttr}`;
         }
         const cx = item.center.x;
         const cy = item.center.y;
         const r = item.radius_px;
         if (item.shape === 'solid') {
           body.push(
-            `<circle cx="${fmtNum(cx)}" cy="${fmtNum(cy)}" r="${fmtNum(r)}" fill="${escapeXml(resolveColor(item.fill, dl.theme))}"${strokeAttr} />`,
+            `<circle cx="${fmtNum(cx)}" cy="${fmtNum(cy)}" r="${fmtNum(r)}" fill="${escapeXml(resolveColor(item.fill, dl.theme))}"${fillOpAttr}${strokeAttr} />`,
           );
         } else if (item.shape === 'hollow') {
           body.push(
@@ -306,30 +315,30 @@ export function displayListToSvg(dl: DisplayList, options?: ExportSvgOptions): s
         } else if (item.shape === 'square') {
           const half = r * 0.88;
           body.push(
-            `<rect x="${fmtNum(cx - half)}" y="${fmtNum(cy - half)}" width="${fmtNum(half * 2)}" height="${fmtNum(half * 2)}" fill="${escapeXml(resolveColor(item.fill, dl.theme))}"${strokeAttr} />`,
+            `<rect x="${fmtNum(cx - half)}" y="${fmtNum(cy - half)}" width="${fmtNum(half * 2)}" height="${fmtNum(half * 2)}" fill="${escapeXml(resolveColor(item.fill, dl.theme))}"${fillOpAttr}${strokeAttr} />`,
           );
         } else if (item.shape === 'cross') {
           const d = r * 0.85;
           const sw = Math.max(1.6, Math.min(2.6, r * 0.42));
           body.push(
-            `<path d="M ${fmtNum(cx - d)} ${fmtNum(cy - d)} L ${fmtNum(cx + d)} ${fmtNum(cy + d)} M ${fmtNum(cx - d)} ${fmtNum(cy + d)} L ${fmtNum(cx + d)} ${fmtNum(cy - d)}" fill="none" stroke="${escapeXml(symColor)}" stroke-width="${fmtNum(sw)}" stroke-linecap="round" />`,
+            `<path d="M ${fmtNum(cx - d)} ${fmtNum(cy - d)} L ${fmtNum(cx + d)} ${fmtNum(cy + d)} M ${fmtNum(cx - d)} ${fmtNum(cy + d)} L ${fmtNum(cx + d)} ${fmtNum(cy - d)}" fill="none" stroke="${escapeXml(symColor)}" stroke-width="${fmtNum(sw)}" stroke-linecap="round"${strokeOpAttr} />`,
           );
         } else if (item.shape === 'plus') {
           const sw = Math.max(1.6, Math.min(2.6, r * 0.42));
           body.push(
-            `<path d="M ${fmtNum(cx - r)} ${fmtNum(cy)} L ${fmtNum(cx + r)} ${fmtNum(cy)} M ${fmtNum(cx)} ${fmtNum(cy - r)} L ${fmtNum(cx)} ${fmtNum(cy + r)}" fill="none" stroke="${escapeXml(symColor)}" stroke-width="${fmtNum(sw)}" stroke-linecap="round" />`,
+            `<path d="M ${fmtNum(cx - r)} ${fmtNum(cy)} L ${fmtNum(cx + r)} ${fmtNum(cy)} M ${fmtNum(cx)} ${fmtNum(cy - r)} L ${fmtNum(cx)} ${fmtNum(cy + r)}" fill="none" stroke="${escapeXml(symColor)}" stroke-width="${fmtNum(sw)}" stroke-linecap="round"${strokeOpAttr} />`,
           );
         } else if (item.shape === 'circle_cross') {
           const d = r * 0.68;
           body.push(
-            `<circle cx="${fmtNum(cx)}" cy="${fmtNum(cy)}" r="${fmtNum(r)}" fill="${escapeXml(bgFill)}" stroke="${escapeXml(symColor)}" stroke-width="1.6" />` +
-              `<path d="M ${fmtNum(cx - d)} ${fmtNum(cy - d)} L ${fmtNum(cx + d)} ${fmtNum(cy + d)} M ${fmtNum(cx - d)} ${fmtNum(cy + d)} L ${fmtNum(cx + d)} ${fmtNum(cy - d)}" fill="none" stroke="${escapeXml(symColor)}" stroke-width="1.5" stroke-linecap="round" />`,
+            `<circle cx="${fmtNum(cx)}" cy="${fmtNum(cy)}" r="${fmtNum(r)}" fill="${escapeXml(bgFill)}" stroke="${escapeXml(symColor)}" stroke-width="1.6"${strokeOpAttr} />` +
+              `<path d="M ${fmtNum(cx - d)} ${fmtNum(cy - d)} L ${fmtNum(cx + d)} ${fmtNum(cy + d)} M ${fmtNum(cx - d)} ${fmtNum(cy + d)} L ${fmtNum(cx + d)} ${fmtNum(cy - d)}" fill="none" stroke="${escapeXml(symColor)}" stroke-width="1.5" stroke-linecap="round"${strokeOpAttr} />`,
           );
         } else if (item.shape === 'circle_dot') {
           const innerR = Math.max(1.4, r * 0.34);
           body.push(
-            `<circle cx="${fmtNum(cx)}" cy="${fmtNum(cy)}" r="${fmtNum(r)}" fill="${escapeXml(bgFill)}" stroke="${escapeXml(symColor)}" stroke-width="1.6" />` +
-              `<circle cx="${fmtNum(cx)}" cy="${fmtNum(cy)}" r="${fmtNum(innerR)}" fill="${escapeXml(symColor)}" />`,
+            `<circle cx="${fmtNum(cx)}" cy="${fmtNum(cy)}" r="${fmtNum(r)}" fill="${escapeXml(bgFill)}" stroke="${escapeXml(symColor)}" stroke-width="1.6"${strokeOpAttr} />` +
+              `<circle cx="${fmtNum(cx)}" cy="${fmtNum(cy)}" r="${fmtNum(innerR)}" fill="${escapeXml(symColor)}"${fillOpAttr} />`,
           );
         }
         break;
@@ -389,6 +398,7 @@ function drawFallbackCanvasLabels(
     if (item.kind !== 'math_label' || !shouldRenderLabel(item.source, labels)) continue;
     const text = latexToReadableUnicode(item.latex);
     ctx.save();
+    ctx.globalAlpha = item.opacity ?? 1;
     ctx.font = `${item.font_size}px "Times New Roman", serif`;
     ctx.textBaseline = 'alphabetic';
     ctx.strokeStyle = bg;

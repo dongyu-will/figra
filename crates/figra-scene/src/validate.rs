@@ -7,8 +7,8 @@ use crate::{
         MAX_PIECEWISE_BRANCHES, MAX_POLYGON_VERTICES, MAX_POLYGON3D_VERTICES,
         MAX_POLYHEDRON_FACE_VERTICES, MAX_POLYHEDRON_FACES, MAX_POLYHEDRON_VERTICES,
         MAX_PROJECTION_DROP_LINES, MAX_SCENE_WORK_UNITS, MAX_SOLID3D_BASE_VERTICES,
-        MAX_VIEWPORT_HEIGHT, MAX_VIEWPORT_PIXELS, MAX_VIEWPORT_WIDTH, estimate_node_3d_triangles,
-        estimate_node_work_units,
+        MAX_STEP_TITLE_BYTES, MAX_STEPS, MAX_VIEWPORT_HEIGHT, MAX_VIEWPORT_PIXELS,
+        MAX_VIEWPORT_WIDTH, estimate_node_3d_triangles, estimate_node_work_units,
     },
 };
 use std::collections::HashSet;
@@ -180,6 +180,14 @@ pub fn validate_scene_all(scene: &Scene) -> Vec<SceneError> {
         {
             errors.push(SceneError::ReservedParamName(node.id.0.clone()));
         }
+        if let Some(s) = node.step
+            && (s == 0 || s > MAX_STEPS as u32)
+        {
+            errors.push(SceneError::InvalidNode {
+                node: node.id.0.clone(),
+                reason: format!("node step {s} must be in 1..={MAX_STEPS}"),
+            });
+        }
         if let Err(e) = validate_node_fields(node) {
             errors.push(e);
         }
@@ -195,6 +203,45 @@ pub fn validate_scene_all(scene: &Scene) -> Vec<SceneError> {
         errors.push(SceneError::LimitExceeded(format!(
             "scene cumulative 3D mesh triangles {total_3d_tris} exceeds limit ({MAX_3D_MESH_TRIANGLES})"
         )));
+    }
+
+    if scene.steps.len() > MAX_STEPS {
+        errors.push(SceneError::LimitExceeded(format!(
+            "scene step count {} exceeds limit ({MAX_STEPS})",
+            scene.steps.len()
+        )));
+    } else {
+        let mut seen_steps = HashSet::with_capacity(scene.steps.len());
+        for spec in &scene.steps {
+            let step_label = format!("step {}", spec.step);
+            if spec.step == 0 || spec.step > MAX_STEPS as u32 {
+                errors.push(SceneError::InvalidNode {
+                    node: step_label.clone(),
+                    reason: format!("step number {} must be in 1..={MAX_STEPS}", spec.step),
+                });
+            } else if !seen_steps.insert(spec.step) {
+                errors.push(SceneError::InvalidNode {
+                    node: step_label.clone(),
+                    reason: format!("duplicate step {}", spec.step),
+                });
+            }
+            if let Some(title) = &spec.title
+                && title.len() > MAX_STEP_TITLE_BYTES
+            {
+                errors.push(SceneError::LimitExceeded(format!(
+                    "{step_label} title length {} bytes exceeds limit ({MAX_STEP_TITLE_BYTES})",
+                    title.len()
+                )));
+            }
+            for target in &spec.focus {
+                if !seen_ids.contains(target.as_str()) {
+                    errors.push(SceneError::UnknownNodeRef {
+                        node: step_label.clone(),
+                        target: target.0.clone(),
+                    });
+                }
+            }
+        }
     }
 
     for node in &scene.nodes {

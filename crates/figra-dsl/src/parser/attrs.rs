@@ -6,8 +6,8 @@ use super::tokens::{
 use crate::error::{DslError, suggest_closest};
 use figra_scene::{
     BraceSide, ColorRole, ColorSpec, DashPattern, Direction8, ExprOrNum, FillPattern, FillStyle,
-    LabelPlacement, LineSpan, LineSpanKeyword, NodeLabel, Plane3d, PointMarker, RiemannMode,
-    ScanDirection, StrokeStyle, is_valid_hex_color,
+    LabelPlacement, LineSpan, LineSpanKeyword, MAX_STEPS, NodeLabel, Plane3d, PointMarker,
+    RiemannMode, ScanDirection, StrokeStyle, is_valid_hex_color,
 };
 
 pub(super) const ATTR_KEYS: &[&str] = &[
@@ -68,6 +68,8 @@ pub(super) const ATTR_KEYS: &[&str] = &[
     "mode",
     "from",
     "coils",
+    "visible",
+    "step",
 ];
 
 const ATTR_KEY_ALIASES: &[&str] = &["c", "f", "op", "fop", "w", "lbl"];
@@ -82,6 +84,7 @@ const BARE_ATTR_FLAGS: &[&str] = &[
     "square",
     "otimes",
     "odot",
+    "hidden",
     "interactive",
     "arrow",
     "caps",
@@ -134,6 +137,8 @@ pub(super) struct ParsedAttrs {
     pub(super) label_pos: Option<LabelPlacement>,
     pub(super) label_param: Option<ExprOrNum>,
     pub(super) font_size: Option<f64>,
+    pub(super) visible: Option<bool>,
+    pub(super) step: Option<u32>,
     pub(super) interactive: bool,
     pub(super) marker: Option<PointMarker>,
     pub(super) hidden_dash: Option<DashPattern>,
@@ -359,6 +364,10 @@ pub(super) fn parse_attrs(segs: &[&str], line: usize) -> Result<ParsedAttrs, Dsl
             }
             "odot" => {
                 out.marker = Some(PointMarker::CircleDot);
+                continue;
+            }
+            "hidden" => {
+                out.visible = Some(false);
                 continue;
             }
             "interactive" => {
@@ -649,6 +658,26 @@ pub(super) fn parse_attrs(segs: &[&str], line: usize) -> Result<ParsedAttrs, Dsl
                     ));
                 }
                 out.coils = Some(c);
+            }
+            "visible" => out.visible = Some(parse_bool(val, line, "visible")?),
+            "step" => {
+                let s = val.parse::<u32>().map_err(|_| {
+                    DslError::new(
+                        line,
+                        1,
+                        format!("invalid step `{val}` (expected integer in 1..={MAX_STEPS})"),
+                    )
+                    .with_code("E_INVALID_VALUE")
+                })?;
+                if s == 0 || s > MAX_STEPS as u32 {
+                    return Err(DslError::new(
+                        line,
+                        1,
+                        format!("step `{s}` out of range (expected 1..={MAX_STEPS})"),
+                    )
+                    .with_code("E_INVALID_VALUE"));
+                }
+                out.step = Some(s);
             }
             _ => {
                 return Err(DslError::new(line, 1, format!("unknown attribute `{key}`"))

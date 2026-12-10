@@ -76,7 +76,7 @@ fn is_false(b: &bool) -> bool {
     !*b
 }
 
-fn default_arrow_opacity() -> f64 {
+fn default_opaque() -> f64 {
     1.0
 }
 
@@ -108,6 +108,8 @@ pub enum DisplayItem {
         shape: PointMarker,
         fill: ColorSpec,
         stroke: Option<StrokePaint>,
+        #[serde(default = "default_opaque", skip_serializing_if = "is_opaque")]
+        opacity: f64,
     },
     ArrowHead {
         source: Option<NodeId>,
@@ -115,7 +117,7 @@ pub enum DisplayItem {
         dir: [f64; 2],
         size_px: f64,
         color: ColorSpec,
-        #[serde(default = "default_arrow_opacity", skip_serializing_if = "is_opaque")]
+        #[serde(default = "default_opaque", skip_serializing_if = "is_opaque")]
         opacity: f64,
         #[serde(default, skip_serializing_if = "is_false")]
         label_bound: bool,
@@ -128,7 +130,50 @@ pub enum DisplayItem {
         latex: String,
         font_size: f64,
         color: ColorSpec,
+        #[serde(default = "default_opaque", skip_serializing_if = "is_opaque")]
+        opacity: f64,
     },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TeachingNodeInfo {
+    pub id: String,
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    pub visible: bool,
+    pub base_visible: bool,
+    pub hidden_by_step: bool,
+    pub interactive: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step: Option<u32>,
+    pub highlighted: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TeachingStepInfo {
+    pub step: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub focus: Vec<String>,
+    #[serde(default)]
+    pub node_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TeachingState {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_step: Option<u32>,
+    pub max_step: u32,
+    #[serde(default)]
+    pub steps: Vec<TeachingStepInfo>,
+    #[serde(default)]
+    pub highlighted_nodes: Vec<String>,
+    #[serde(default)]
+    pub visibility_overrides: std::collections::HashMap<String, bool>,
+    #[serde(default)]
+    pub nodes: Vec<TeachingNodeInfo>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

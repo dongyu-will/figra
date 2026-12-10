@@ -20,6 +20,8 @@ pub const MAX_PROJECTION_DROP_LINES: usize = 64;
 pub const MAX_DISCRETE_POINTS: usize = 512;
 pub const MAX_SCENE_WORK_UNITS: usize = 500_000;
 pub const MAX_3D_MESH_TRIANGLES: usize = 12_000;
+pub const MAX_STEPS: usize = 64;
+pub const MAX_STEP_TITLE_BYTES: usize = 256;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SceneLimits {

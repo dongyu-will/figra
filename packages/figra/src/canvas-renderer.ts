@@ -168,6 +168,7 @@ function paintCanvasItem(
         ctx.fill();
         ctx.globalAlpha = 1;
       }
+      const markerOpacity = item.opacity ?? 1;
       const r = item.radius_px;
       const cx = item.center.x;
       const cy = item.center.y;
@@ -175,33 +176,39 @@ function paintCanvasItem(
       const fillHollowBg = () => {
         if (options.transparent) {
           ctx.save();
+          ctx.globalAlpha = 1;
           ctx.globalCompositeOperation = 'destination-out';
           ctx.fill();
           ctx.restore();
         } else {
+          ctx.globalAlpha = 1;
           ctx.fillStyle = resolveColor(dl.background, dl.theme);
           ctx.fill();
         }
       };
       const strokeOutline = () => {
         if (item.stroke) {
-          ctx.globalAlpha = item.stroke.opacity;
+          ctx.globalAlpha = item.stroke.opacity * markerOpacity;
           ctx.strokeStyle = resolveColor(item.stroke.color, dl.theme);
           ctx.lineWidth = item.stroke.width;
           ctx.stroke();
           ctx.globalAlpha = 1;
         } else if (item.shape === 'hollow') {
+          ctx.globalAlpha = markerOpacity;
           ctx.strokeStyle = resolveColor(item.fill, dl.theme);
           ctx.lineWidth = 1.8;
           ctx.stroke();
+          ctx.globalAlpha = 1;
         }
       };
 
       if (item.shape === 'solid') {
         ctx.beginPath();
         ctx.arc(cx, cy, r, 0, Math.PI * 2);
+        ctx.globalAlpha = markerOpacity;
         ctx.fillStyle = resolveColor(item.fill, dl.theme);
         ctx.fill();
+        ctx.globalAlpha = 1;
         strokeOutline();
       } else if (item.shape === 'hollow') {
         ctx.beginPath();
@@ -212,8 +219,10 @@ function paintCanvasItem(
         const half = r * 0.88;
         ctx.beginPath();
         ctx.rect(cx - half, cy - half, half * 2, half * 2);
+        ctx.globalAlpha = markerOpacity;
         ctx.fillStyle = resolveColor(item.fill, dl.theme);
         ctx.fill();
+        ctx.globalAlpha = 1;
         strokeOutline();
       } else if (item.shape === 'cross') {
         const d = r * 0.85;
@@ -222,10 +231,12 @@ function paintCanvasItem(
         ctx.lineTo(cx + d, cy + d);
         ctx.moveTo(cx - d, cy + d);
         ctx.lineTo(cx + d, cy - d);
+        ctx.globalAlpha = markerOpacity;
         ctx.strokeStyle = symColor;
         ctx.lineWidth = Math.max(1.6, Math.min(2.6, r * 0.42));
         ctx.lineCap = 'round';
         ctx.stroke();
+        ctx.globalAlpha = 1;
         ctx.lineCap = 'butt';
       } else if (item.shape === 'plus') {
         ctx.beginPath();
@@ -233,15 +244,18 @@ function paintCanvasItem(
         ctx.lineTo(cx + r, cy);
         ctx.moveTo(cx, cy - r);
         ctx.lineTo(cx, cy + r);
+        ctx.globalAlpha = markerOpacity;
         ctx.strokeStyle = symColor;
         ctx.lineWidth = Math.max(1.6, Math.min(2.6, r * 0.42));
         ctx.lineCap = 'round';
         ctx.stroke();
+        ctx.globalAlpha = 1;
         ctx.lineCap = 'butt';
       } else if (item.shape === 'circle_cross') {
         ctx.beginPath();
         ctx.arc(cx, cy, r, 0, Math.PI * 2);
         fillHollowBg();
+        ctx.globalAlpha = markerOpacity;
         ctx.strokeStyle = symColor;
         ctx.lineWidth = 1.6;
         ctx.stroke();
@@ -254,11 +268,13 @@ function paintCanvasItem(
         ctx.lineWidth = 1.5;
         ctx.lineCap = 'round';
         ctx.stroke();
+        ctx.globalAlpha = 1;
         ctx.lineCap = 'butt';
       } else if (item.shape === 'circle_dot') {
         ctx.beginPath();
         ctx.arc(cx, cy, r, 0, Math.PI * 2);
         fillHollowBg();
+        ctx.globalAlpha = markerOpacity;
         ctx.strokeStyle = symColor;
         ctx.lineWidth = 1.6;
         ctx.stroke();
@@ -266,6 +282,7 @@ function paintCanvasItem(
         ctx.arc(cx, cy, Math.max(1.4, r * 0.34), 0, Math.PI * 2);
         ctx.fillStyle = symColor;
         ctx.fill();
+        ctx.globalAlpha = 1;
       }
       break;
     }

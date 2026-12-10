@@ -105,7 +105,7 @@ pub(crate) fn audit_render(
     let mut needs_aspect_lock = false;
 
     for node in &session.compiled.scene.nodes {
-        if !node.visible {
+        if !session.is_node_visible(node) {
             continue;
         }
         metrics.visible_node_count += 1;

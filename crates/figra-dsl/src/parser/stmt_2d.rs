@@ -1143,6 +1143,8 @@ pub(super) fn parse_point_stmt(
         opacity: 0.75,
     };
 
+    let node_visible = attrs.visible.unwrap_or(true);
+    let node_step = attrs.step;
     let mut out = extra;
     out.push(make_node(id, NodeKind::Point { def, marker, style }, attrs));
 
@@ -1152,9 +1154,10 @@ pub(super) fn parse_point_stmt(
             let sid = ctx.next_drop(declared, &out);
             out.push(SceneNode {
                 id: NodeId(fid.clone()),
-                visible: true,
+                visible: node_visible,
                 interactive: false,
                 z_index: drop_z,
+                step: node_step,
                 label: None,
                 kind: NodeKind::Point {
                     def: PointDef::FootOfPerpendicular {
@@ -1167,9 +1170,10 @@ pub(super) fn parse_point_stmt(
             });
             out.push(SceneNode {
                 id: NodeId(sid),
-                visible: true,
+                visible: node_visible,
                 interactive: false,
                 z_index: drop_z,
+                step: node_step,
                 label: None,
                 kind: NodeKind::Segment {
                     a: VecEndpoint2d::Node(NodeId(id.to_owned())),
@@ -2404,6 +2408,8 @@ pub(super) fn parse_ground_stmt(
         BraceSide::Left => -1.0_f64,
     };
     let z_index = attrs.z_index;
+    let node_visible = attrs.visible.unwrap_or(true);
+    let node_step = attrs.step;
     let style = attrs.to_stroke(ColorRole::Axis);
     let hatch_style = StrokeStyle {
         color: style.color.clone(),
@@ -2435,9 +2441,10 @@ pub(super) fn parse_ground_stmt(
         let hid = ctx.next_anon(declared_ids, &out);
         out.push(SceneNode {
             id: NodeId(hid),
-            visible: true,
+            visible: node_visible,
             interactive: false,
             z_index,
+            step: node_step,
             label: None,
             kind: NodeKind::Segment {
                 a: VecEndpoint2d::FrameOffset {

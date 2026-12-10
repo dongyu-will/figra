@@ -150,6 +150,11 @@ export interface PlaygroundMessages {
   statusError: string;
   statusCompileErr: string;
   statusRuntimeErr: string;
+  nodesHeading: string;
+  clearHighlight: string;
+  showAllNodes: string;
+  toggleVisibilityAria: (id: string) => string;
+  highlightNodeAria: (id: string) => string;
   groups: Record<GalleryGroupKey, string>;
 }
 
@@ -196,6 +201,11 @@ const MESSAGES: Record<Locale, PlaygroundMessages> = {
     statusError: 'ERROR',
     statusCompileErr: 'COMPILE ERR',
     statusRuntimeErr: 'RUNTIME ERR',
+    nodesHeading: 'Nodes',
+    clearHighlight: 'Clear highlight',
+    showAllNodes: 'Show all',
+    toggleVisibilityAria: (id) => `Toggle visibility for ${id}`,
+    highlightNodeAria: (id) => `Highlight ${id}`,
     groups: {
       calculus26: 'Calculus (26)',
       mathSuite16: 'Math Suite (16)',
@@ -249,6 +259,11 @@ const MESSAGES: Record<Locale, PlaygroundMessages> = {
     statusError: '错误',
     statusCompileErr: '编译错误',
     statusRuntimeErr: '运行错误',
+    nodesHeading: '图元控制',
+    clearHighlight: '清除高亮',
+    showAllNodes: '全部显示',
+    toggleVisibilityAria: (id) => `切换 ${id} 显隐`,
+    highlightNodeAria: (id) => `高亮 ${id}`,
     groups: {
       calculus26: '微积分 (26)',
       mathSuite16: '综合数学 (16)',

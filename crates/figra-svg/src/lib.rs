@@ -445,6 +445,7 @@ pub fn render_display_list_svg(dl: &DisplayList, options: &SvgOptions) -> String
                 shape,
                 fill,
                 stroke,
+                opacity,
                 ..
             } => {
                 if *shape == PointMarker::None {
@@ -475,16 +476,29 @@ pub fn render_display_list_svg(dl: &DisplayList, options: &SvgOptions) -> String
                     .as_ref()
                     .map(|s| resolve_color(&s.color, dl.theme, overrides))
                     .unwrap_or_else(|| resolve_color(fill, dl.theme, overrides));
+                let op = opacity.clamp(0.0, 1.0);
+                let has_op = (op - 1.0).abs() > 1e-6;
+                let fill_op_attr = if has_op {
+                    format!(" fill-opacity=\"{}\"", fmt_num(op))
+                } else {
+                    String::new()
+                };
+                let stroke_op_attr = if has_op {
+                    format!(" stroke-opacity=\"{}\"", fmt_num(op))
+                } else {
+                    String::new()
+                };
                 let stroke_attr = if let Some(s) = stroke {
+                    let eff_op = (s.opacity * op).clamp(0.0, 1.0);
                     format!(
                         " stroke=\"{}\" stroke-width=\"{}\" stroke-opacity=\"{}\"",
                         escape_xml(resolve_color(&s.color, dl.theme, overrides)),
                         fmt_num(s.width),
-                        fmt_num(s.opacity)
+                        fmt_num(eff_op)
                     )
                 } else if is_hollow_ring {
                     format!(
-                        " stroke=\"{}\" stroke-width=\"1.8\"",
+                        " stroke=\"{}\" stroke-width=\"1.8\"{stroke_op_attr}",
                         escape_xml(resolve_color(fill, dl.theme, overrides))
                     )
                 } else {
@@ -495,7 +509,7 @@ pub fn render_display_list_svg(dl: &DisplayList, options: &SvgOptions) -> String
                         let fill_hex = resolve_color(fill, dl.theme, overrides);
                         let _ = write!(
                             body,
-                            "<circle cx=\"{}\" cy=\"{}\" r=\"{}\" fill=\"{}\"{stroke_attr} />",
+                            "<circle cx=\"{}\" cy=\"{}\" r=\"{}\" fill=\"{}\"{fill_op_attr}{stroke_attr} />",
                             fmt_num(center.x),
                             fmt_num(center.y),
                             fmt_num(*radius_px),
@@ -522,7 +536,7 @@ pub fn render_display_list_svg(dl: &DisplayList, options: &SvgOptions) -> String
                         let half = *radius_px * 0.88;
                         let _ = write!(
                             body,
-                            "<rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" fill=\"{}\"{stroke_attr} />",
+                            "<rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" fill=\"{}\"{fill_op_attr}{stroke_attr} />",
                             fmt_num(center.x - half),
                             fmt_num(center.y - half),
                             fmt_num(half * 2.0),
@@ -535,7 +549,7 @@ pub fn render_display_list_svg(dl: &DisplayList, options: &SvgOptions) -> String
                         let sw = (*radius_px * 0.42).clamp(1.6, 2.6);
                         let _ = write!(
                             body,
-                            "<path d=\"M {} {} L {} {} M {} {} L {} {}\" fill=\"none\" stroke=\"{}\" stroke-width=\"{}\" stroke-linecap=\"round\" />",
+                            "<path d=\"M {} {} L {} {} M {} {} L {} {}\" fill=\"none\" stroke=\"{}\" stroke-width=\"{}\" stroke-linecap=\"round\"{stroke_op_attr} />",
                             fmt_num(center.x - d),
                             fmt_num(center.y - d),
                             fmt_num(center.x + d),
@@ -553,7 +567,7 @@ pub fn render_display_list_svg(dl: &DisplayList, options: &SvgOptions) -> String
                         let sw = (*radius_px * 0.42).clamp(1.6, 2.6);
                         let _ = write!(
                             body,
-                            "<path d=\"M {} {} L {} {} M {} {} L {} {}\" fill=\"none\" stroke=\"{}\" stroke-width=\"{}\" stroke-linecap=\"round\" />",
+                            "<path d=\"M {} {} L {} {} M {} {} L {} {}\" fill=\"none\" stroke=\"{}\" stroke-width=\"{}\" stroke-linecap=\"round\"{stroke_op_attr} />",
                             fmt_num(center.x - d),
                             fmt_num(center.y),
                             fmt_num(center.x + d),
@@ -575,7 +589,7 @@ pub fn render_display_list_svg(dl: &DisplayList, options: &SvgOptions) -> String
                         let d = *radius_px * 0.68;
                         let _ = write!(
                             body,
-                            "<circle cx=\"{}\" cy=\"{}\" r=\"{}\" fill=\"{}\" stroke=\"{}\" stroke-width=\"1.6\" /><path d=\"M {} {} L {} {} M {} {} L {} {}\" fill=\"none\" stroke=\"{}\" stroke-width=\"1.5\" stroke-linecap=\"round\" />",
+                            "<circle cx=\"{}\" cy=\"{}\" r=\"{}\" fill=\"{}\" stroke=\"{}\" stroke-width=\"1.6\"{stroke_op_attr} /><path d=\"M {} {} L {} {} M {} {} L {} {}\" fill=\"none\" stroke=\"{}\" stroke-width=\"1.5\" stroke-linecap=\"round\"{stroke_op_attr} />",
                             fmt_num(center.x),
                             fmt_num(center.y),
                             fmt_num(*radius_px),
@@ -601,7 +615,7 @@ pub fn render_display_list_svg(dl: &DisplayList, options: &SvgOptions) -> String
                         let inner_r = (*radius_px * 0.34).max(1.4);
                         let _ = write!(
                             body,
-                            "<circle cx=\"{}\" cy=\"{}\" r=\"{}\" fill=\"{}\" stroke=\"{}\" stroke-width=\"1.6\" /><circle cx=\"{}\" cy=\"{}\" r=\"{}\" fill=\"{}\" />",
+                            "<circle cx=\"{}\" cy=\"{}\" r=\"{}\" fill=\"{}\" stroke=\"{}\" stroke-width=\"1.6\"{stroke_op_attr} /><circle cx=\"{}\" cy=\"{}\" r=\"{}\" fill=\"{}\"{fill_op_attr} />",
                             fmt_num(center.x),
                             fmt_num(center.y),
                             fmt_num(*radius_px),
@@ -666,6 +680,7 @@ pub fn render_display_list_svg(dl: &DisplayList, options: &SvgOptions) -> String
                 latex,
                 font_size,
                 color,
+                opacity,
                 ..
             } => {
                 if !options.labels.allows_node_label(source.is_some()) {
@@ -677,9 +692,14 @@ pub fn render_display_list_svg(dl: &DisplayList, options: &SvgOptions) -> String
                 };
                 let halo_hex = escape_xml(resolve_color(&dl.background, dl.theme, overrides));
                 let halo_opacity = if options.background { "0.9" } else { "0.78" };
+                let op_attr = if (*opacity - 1.0).abs() > 1e-6 {
+                    format!(" opacity=\"{}\"", fmt_num(*opacity))
+                } else {
+                    String::new()
+                };
                 let _ = write!(
                     body,
-                    "<text x=\"{}\" y=\"{}\" fill=\"{}\" paint-order=\"stroke fill\" stroke=\"{halo_hex}\" stroke-width=\"3.2\" stroke-linejoin=\"round\" stroke-opacity=\"{halo_opacity}\" font-size=\"{}\" font-family=\"{}\" data-latex=\"{}\">{inner_markup}</text>",
+                    "<text x=\"{}\" y=\"{}\" fill=\"{}\" paint-order=\"stroke fill\" stroke=\"{halo_hex}\" stroke-width=\"3.2\" stroke-linejoin=\"round\" stroke-opacity=\"{halo_opacity}\" font-size=\"{}\" font-family=\"{}\"{op_attr} data-latex=\"{}\">{inner_markup}</text>",
                     fmt_num(box_rect.x),
                     fmt_num(*baseline_y),
                     escape_xml(resolve_color(color, dl.theme, overrides)),
@@ -812,6 +832,7 @@ mod tests {
                     shape: PointMarker::Hollow,
                     fill: ColorSpec::Role(ColorRole::Accent),
                     stroke: None,
+                    opacity: 1.0,
                 },
                 DisplayItem::ArrowHead {
                     source: Some("arr".into()),
@@ -830,6 +851,7 @@ mod tests {
                     latex: "\\frac{\\pi}{2} + \\sin(x) < 3".to_owned(),
                     font_size: 14.0,
                     color: ColorSpec::Role(ColorRole::LabelText),
+                    opacity: 1.0,
                 },
             ],
         }
@@ -875,6 +897,7 @@ mod tests {
             latex: "D_{xy}".to_owned(),
             font_size: 14.0,
             color: ColorSpec::Role(ColorRole::LabelText),
+            opacity: 1.0,
         });
         let svg = render_display_list_svg(&dl, &SvgOptions::default());
         assert!(svg.contains("fill=\"#18181b\""));
@@ -914,6 +937,7 @@ mod tests {
             shape: PointMarker::Solid,
             fill: ColorSpec::Hex("#ff00aa".to_owned()),
             stroke: None,
+            opacity: 1.0,
         });
         let svg = render_display_list_svg(
             &dl,
@@ -940,6 +964,7 @@ mod tests {
             latex: "x".to_owned(),
             font_size: 13.0,
             color: ColorSpec::Role(ColorRole::Axis),
+            opacity: 1.0,
         });
 
         let svg_all = render_display_list_svg(&dl, &SvgOptions::default());
@@ -1012,6 +1037,7 @@ mod tests {
             shape: PointMarker::Hollow,
             fill: ColorSpec::Role(ColorRole::Accent),
             stroke: None,
+            opacity: 1.0,
         });
         let svg = render_display_list_svg(
             &dl,
@@ -1048,11 +1074,56 @@ mod tests {
                 shape,
                 fill: ColorSpec::Role(ColorRole::Accent),
                 stroke: None,
+                opacity: 1.0,
             });
         }
         let svg = render_display_list_svg(&dl, &SvgOptions::default());
         assert!(svg.contains("<rect x="));
         assert!(svg.contains("stroke-linecap=\"round\""));
         assert!(svg.contains("r=\"1.7\""));
+    }
+
+    #[test]
+    fn dimmed_markers_and_labels_emit_svg_opacity_and_opaque_items_omit_it() {
+        let mut dl = sample_display_list();
+        let opaque_svg = render_display_list_svg(&dl, &SvgOptions::default());
+        assert!(
+            !opaque_svg
+                .contains("<circle cx=\"180\" cy=\"100\" r=\"4\" fill=\"#ffffff\" fill-opacity=")
+        );
+        assert!(!opaque_svg.contains(" opacity=\"1\""));
+
+        dl.items.push(DisplayItem::PointMarker {
+            source: Some("DimSolid".into()),
+            center: ScreenPoint::new(90.0, 90.0),
+            radius_px: 4.0,
+            shape: PointMarker::Solid,
+            fill: ColorSpec::Role(ColorRole::PrimaryCurve),
+            stroke: None,
+            opacity: 0.25,
+        });
+        dl.items.push(DisplayItem::PointMarker {
+            source: Some("DimHollow".into()),
+            center: ScreenPoint::new(110.0, 90.0),
+            radius_px: 4.0,
+            shape: PointMarker::Hollow,
+            fill: ColorSpec::Role(ColorRole::Accent),
+            stroke: None,
+            opacity: 0.25,
+        });
+        dl.items.push(DisplayItem::MathLabel {
+            source: Some("DimLbl".into()),
+            box_rect: ScreenRect::new(120.0, 80.0, 20.0, 14.0),
+            baseline_y: 92.0,
+            anchor: ScreenPoint::new(120.0, 80.0),
+            latex: "Q".to_owned(),
+            font_size: 13.0,
+            color: ColorSpec::Role(ColorRole::LabelText),
+            opacity: 0.28,
+        });
+        let svg = render_display_list_svg(&dl, &SvgOptions::default());
+        assert!(svg.contains("fill-opacity=\"0.25\""));
+        assert!(svg.contains("stroke-opacity=\"0.25\""));
+        assert!(svg.contains(" opacity=\"0.28\" data-latex=\"Q\""));
     }
 }

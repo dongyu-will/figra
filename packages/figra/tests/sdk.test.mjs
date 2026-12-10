@@ -323,6 +323,10 @@ test('renderFigraBlockHtml and FigraDiagramElement support transparent and label
   assert.match(html, /\blabels="none"/);
   assert.ok(FigraDiagramElement.observedAttributes.includes('transparent'));
   assert.ok(FigraDiagramElement.observedAttributes.includes('labels'));
+  assert.ok(FigraDiagramElement.observedAttributes.includes('step'));
+  assert.ok(FigraDiagramElement.observedAttributes.includes('highlight'));
+  assert.ok(FigraDiagramElement.observedAttributes.includes('step-controls'));
+  assert.ok(FigraDiagramElement.observedAttributes.includes('click-highlight'));
 });
 
 test('Built dist bundles reference wasm/figra.wasm without base64 inlining', () => {
@@ -514,4 +518,78 @@ test('Extended v0.3 point_marker shapes render across TS SVG export', () => {
   assert.match(svg, /<rect x="/);
   assert.match(svg, /stroke-linecap="round"/);
   assert.match(svg, /r="1\.7"/);
+});
+
+test('WASM teaching session controls and SVG opacity alignment work end-to-end', async () => {
+  const wasmBytes = fs.readFileSync(path.resolve('wasm/figra.wasm'));
+  const wasm = await FigraWasm.load(wasmBytes);
+
+  const dsl = [
+    'range x -3..3 y -2..5',
+    'step 1 "Base parabola" focus=f',
+    'step 2 "Point & tangent" focus=P,T',
+    'f(x) = 0.5*x^2, step=1',
+    'point P = on(f, 1.5), step=2, "P"',
+    'tangent T of f at P, step=2',
+  ].join('\n');
+  const scene = wasm.compileDsl(dsl);
+  const { session } = wasm.createSession(scene);
+  try {
+    const s0 = session.getTeachingState();
+    assert.equal(s0.max_step, 2);
+    assert.equal(s0.active_step ?? null, null);
+    assert.equal(s0.steps.length, 2);
+    assert.ok(Array.isArray(s0.highlighted_nodes));
+    assert.equal(typeof s0.visibility_overrides, 'object');
+    assert.notEqual(s0.visibility_overrides, null);
+
+    session.setActiveStep(1, true);
+    const s1 = session.getTeachingState();
+    assert.equal(s1.active_step, 1);
+    assert.deepEqual(s1.highlighted_nodes, ['f']);
+    const dl1 = session.render();
+    assert.ok(dl1.items.some((it) => it.source === 'f'));
+    assert.ok(!dl1.items.some((it) => it.source === 'P'));
+
+    session.setActiveStep(2, true);
+    const dl2 = session.render();
+    assert.ok(dl2.items.some((it) => it.source === 'P'));
+    assert.ok(dl2.items.some((it) => it.source === 'f' && it.kind === 'path' && it.stroke.opacity < 0.35));
+
+    session.setNodeVisible('T', false);
+    const dlHide = session.render();
+    assert.ok(!dlHide.items.some((it) => it.source === 'T'));
+    session.resetVisibility();
+    const dlRestored = session.render();
+    assert.ok(dlRestored.items.some((it) => it.source === 'T'));
+
+    session.setHighlightedNodes(['f']);
+    const dlDim = session.render();
+    const svgText = displayListToSvg(dlDim, { labelMode: 'text' });
+    const svgFo = displayListToSvg(dlDim, { labelMode: 'foreignObject' });
+    assert.match(svgText, /opacity="0\.28"[^>]*data-latex="P"/);
+    assert.match(svgFo, /opacity:0\.28;/);
+    assert.match(svgText, /fill-opacity="0\.25"/);
+  } finally {
+    session.dispose();
+  }
+
+  // Legacy WASM build without teaching exports safely reports hasTeachingSupport() === false
+  const legacyWasm = Object.assign(Object.create(Object.getPrototypeOf(wasm)), wasm, {
+    _exports: {
+      ...wasm._exports,
+      figra_session_get_teaching_state: undefined,
+      figra_session_set_active_step: undefined,
+      figra_session_set_highlighted_nodes: undefined,
+      figra_session_set_node_visible: undefined,
+      figra_session_reset_visibility: undefined,
+    },
+  });
+  const { session: legacySession } = legacyWasm.createSession(scene);
+  try {
+    assert.equal(legacySession.hasTeachingSupport(), false);
+    assert.throws(() => legacySession.getTeachingState(), /does not support/);
+  } finally {
+    legacySession.dispose();
+  }
 });

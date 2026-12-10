@@ -15,6 +15,7 @@ pub mod viewport;
 pub use dag::{CompiledScene, CoreError};
 pub use display::{
     DisplayItem, DisplayList, FillPaint, HitIndex, HitKind, HitResult, PathCommand, StrokePaint,
+    TeachingNodeInfo, TeachingState, TeachingStepInfo,
 };
 pub use label::{
     HeuristicLabelMeasurer, LabelError, LabelMeasurer, LabelMetrics, LabelRequest,

@@ -73,7 +73,7 @@ impl SceneSession {
         let mut deferred_unbounded_funcs = Vec::new();
 
         for node in &self.compiled.scene.nodes {
-            if !node.visible {
+            if !self.is_node_framable(node) {
                 continue;
             }
             let Some(ev) = self.geo_cache.get(&node.id) else {
@@ -462,7 +462,7 @@ impl SceneSession {
         };
         let mut pts = Vec::new();
         for node in &self.compiled.scene.nodes {
-            if !node.visible {
+            if !self.is_node_framable(node) {
                 continue;
             }
             match self.geo_cache.get(&node.id) {

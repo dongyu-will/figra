@@ -24,16 +24,16 @@ pub use limits::{
     MAX_PIECEWISE_BRANCHES, MAX_POLYGON_VERTICES, MAX_POLYGON3D_VERTICES,
     MAX_POLYHEDRON_FACE_VERTICES, MAX_POLYHEDRON_FACES, MAX_POLYHEDRON_VERTICES,
     MAX_PROJECTION_DROP_LINES, MAX_SCENE_WORK_UNITS, MAX_SOLID3D_BASE_VERTICES,
-    MAX_VIEWPORT_HEIGHT, MAX_VIEWPORT_PIXELS, MAX_VIEWPORT_WIDTH, SceneLimits,
-    estimate_node_3d_triangles, estimate_node_work_units,
+    MAX_STEP_TITLE_BYTES, MAX_STEPS, MAX_VIEWPORT_HEIGHT, MAX_VIEWPORT_PIXELS, MAX_VIEWPORT_WIDTH,
+    SceneLimits, estimate_node_3d_triangles, estimate_node_work_units,
 };
 pub use node::{
     AngleMarkKind, AsymptoteKind, BandSpan, BraceEndpoint, BraceSide, CalloutStyle, CircleDef,
     CurveBound, DataPoint, ExtremaMode, InequalityConstraint, InequalityOp, InfBound,
     IntersectionSelector, IntervalBound, LineDef, LineRef, LineSpan, LineSpanKeyword, NodeKind,
     PiecewiseBranch, Plane3d, Point3dDef, PointDef, PolarBound, RevolveAxis, RiemannMode,
-    ScanDirection, SceneNode, Solid3dDef, Surface3dDef, TangentAt, TangentAtTagged, VecEndpoint2d,
-    VecEndpoint3d,
+    ScanDirection, SceneNode, Solid3dDef, StepSpec, Surface3dDef, TangentAt, TangentAtTagged,
+    VecEndpoint2d, VecEndpoint3d,
 };
 use serde::{Deserialize, Serialize};
 pub use style::{
@@ -53,6 +53,8 @@ pub struct Scene {
     pub axes: Option<AxesConfig>,
     #[serde(default)]
     pub camera3d: Option<Camera3D>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub steps: Vec<StepSpec>,
     pub nodes: Vec<SceneNode>,
 }
 
@@ -292,12 +294,14 @@ mod tests {
             theme: ThemeMode::Light,
             axes: None,
             camera3d: None,
+            steps: vec![],
             nodes: vec![SceneNode {
                 id: NodeId::new("v2"),
                 label: None,
                 visible: true,
                 interactive: false,
                 z_index: 0,
+                step: None,
                 kind: NodeKind::Segment {
                     a: VecEndpoint2d::World([ExprOrNum::Num(f64::NAN), ExprOrNum::Num(0.0)]),
                     b: VecEndpoint2d::World([ExprOrNum::Num(1.0), ExprOrNum::Num(1.0)]),
@@ -321,12 +325,14 @@ mod tests {
             theme: ThemeMode::Light,
             axes: None,
             camera3d: None,
+            steps: vec![],
             nodes: vec![SceneNode {
                 id: NodeId::new("v3"),
                 label: None,
                 visible: true,
                 interactive: false,
                 z_index: 0,
+                step: None,
                 kind: NodeKind::Segment3d {
                     a: VecEndpoint3d::World([
                         ExprOrNum::Num(0.0),
@@ -356,6 +362,7 @@ mod tests {
             theme: ThemeMode::Light,
             axes: None,
             camera3d: None,
+            steps: vec![],
             nodes: vec![
                 SceneNode {
                     id: NodeId::new("P"),
@@ -363,6 +370,7 @@ mod tests {
                     visible: true,
                     interactive: false,
                     z_index: 0,
+                    step: None,
                     kind: NodeKind::Point {
                         def: PointDef::Free {
                             x: ExprOrNum::Num(0.0),
@@ -378,6 +386,7 @@ mod tests {
                     visible: true,
                     interactive: false,
                     z_index: 0,
+                    step: None,
                     kind: NodeKind::RiemannSum {
                         curve: NodeId::new("P"),
                         x_range: [ScalarRef::Num(0.0), ScalarRef::Num(1.0)],
@@ -417,6 +426,7 @@ mod tests {
             theme: ThemeMode::Light,
             axes: None,
             camera3d: None,
+            steps: vec![],
             nodes: vec![],
         };
         assert!(matches!(
@@ -432,6 +442,7 @@ mod tests {
                 visible: true,
                 interactive: false,
                 z_index: 0,
+                step: None,
                 kind: NodeKind::Point {
                     def: PointDef::Free {
                         x: ExprOrNum::Num(0.0),
@@ -448,6 +459,7 @@ mod tests {
             theme: ThemeMode::Light,
             axes: None,
             camera3d: None,
+            steps: vec![],
             nodes: many_nodes,
         };
         assert!(matches!(
@@ -463,6 +475,7 @@ mod tests {
             theme: ThemeMode::Light,
             axes: None,
             camera3d: None,
+            steps: vec![],
             nodes: vec![SceneNode {
                 id: NodeId::new("f"),
                 label: Some(NodeLabel {
@@ -475,6 +488,7 @@ mod tests {
                 visible: true,
                 interactive: false,
                 z_index: 0,
+                step: None,
                 kind: NodeKind::FunctionPlot {
                     expr: "x".to_owned(),
                     var: None,
@@ -505,12 +519,14 @@ mod tests {
             theme: ThemeMode::Light,
             axes: None,
             camera3d: None,
+            steps: vec![],
             nodes: vec![SceneNode {
                 id: NodeId::new("pw"),
                 label: None,
                 visible: true,
                 interactive: false,
                 z_index: 0,
+                step: None,
                 kind: NodeKind::PiecewisePlot {
                     var: None,
                     branches,
@@ -532,6 +548,7 @@ mod tests {
             visible: true,
             interactive: false,
             z_index: 0,
+            step: None,
             kind: NodeKind::Surface3d {
                 def: Surface3dDef::Explicit {
                     z_expr: "x^2 + y^2".to_owned(),
@@ -554,6 +571,7 @@ mod tests {
             theme: ThemeMode::Light,
             axes: None,
             camera3d: None,
+            steps: vec![],
             nodes: vec![make_surf("s1"), make_surf("s2")],
         };
         assert!(
@@ -567,6 +585,7 @@ mod tests {
             theme: ThemeMode::Light,
             axes: None,
             camera3d: None,
+            steps: vec![],
             nodes: vec![make_surf("s1"), make_surf("s2"), make_surf("s3")],
         };
         assert!(matches!(
@@ -612,6 +631,58 @@ mod tests {
         assert!(matches!(
             Scene::from_json_str(&bad_lock).unwrap().validate(),
             Err(SceneError::InvalidAxes(_))
+        ));
+    }
+
+    #[test]
+    fn step_schema_round_trips_and_validates() {
+        let json = r#"{
+            "viewport": { "width": 500, "height": 360, "x_range": [-2, 2], "y_range": [-2, 2] },
+            "steps": [
+                { "step": 1, "title": "Base curve", "focus": ["f"] },
+                { "step": 2, "title": "Point and tangent", "focus": ["P", "L"] }
+            ],
+            "nodes": [
+                { "id": "f", "kind": "function_plot", "expr": "x^2", "reveal_step": 1 },
+                { "id": "P", "kind": "point", "def": { "type": "on_curve", "curve": "f", "param": 1.0 }, "reveal_step": 2 },
+                { "id": "L", "kind": "tangent_line", "curve": "f", "at": "P", "reveal_step": 2 }
+            ]
+        }"#;
+        let scene = Scene::from_json_str(json).expect("valid step json");
+        scene.validate().expect("validates cleanly");
+        let ser = serde_json::to_string(&scene).unwrap();
+        assert_eq!(Scene::from_json_str(&ser).unwrap(), scene);
+
+        // Zero node step is rejected
+        let bad_zero = json.replace(r#""reveal_step": 1"#, r#""reveal_step": 0"#);
+        assert!(matches!(
+            Scene::from_json_str(&bad_zero).unwrap().validate(),
+            Err(SceneError::InvalidNode { .. })
+        ));
+
+        // Duplicate StepSpec is rejected
+        let bad_dup = json.replace(
+            r#""step": 2, "title": "Point"#,
+            r#""step": 1, "title": "Dup"#,
+        );
+        assert!(matches!(
+            Scene::from_json_str(&bad_dup).unwrap().validate(),
+            Err(SceneError::InvalidNode { .. })
+        ));
+
+        // Unknown focus node ref is rejected
+        let bad_focus = json.replace(r#""focus": ["P", "L"]"#, r#""focus": ["Missing"]"#);
+        assert!(matches!(
+            Scene::from_json_str(&bad_focus).unwrap().validate(),
+            Err(SceneError::UnknownNodeRef { .. })
+        ));
+
+        // Oversized step title is rejected
+        let big_title = "a".repeat(MAX_STEP_TITLE_BYTES + 1);
+        let bad_title = json.replace("Base curve", &big_title);
+        assert!(matches!(
+            Scene::from_json_str(&bad_title).unwrap().validate(),
+            Err(SceneError::LimitExceeded(_))
         ));
     }
 }

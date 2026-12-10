@@ -149,12 +149,112 @@ export function renderDslStudio(options: {
   diagramEl.theme = activeTheme;
   diagramEl.width = options.width;
   diagramEl.interactive = true;
+  diagramEl.clickHighlight = true;
   diagramEl.lightbox = true;
   stage.appendChild(diagramEl);
   activeElements.push(diagramEl);
 
   const barSlot = document.createElement('div');
-  rightPane.append(stage, barSlot);
+  const teachingSlot = document.createElement('div');
+  teachingSlot.className = 'teaching-bar';
+  rightPane.append(stage, barSlot, teachingSlot);
+
+  const syncTeachingBar = (): void => {
+    const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const prevFocus =
+      active && teachingSlot.contains(active)
+        ? {
+            role: active.dataset.teachingRole ?? null,
+            nodeId: active.dataset.nodeId ?? null,
+          }
+        : null;
+
+    const state = diagramEl.getTeachingState();
+    teachingSlot.innerHTML = '';
+    if (!state || state.nodes.length === 0) {
+      teachingSlot.hidden = true;
+      return;
+    }
+    teachingSlot.hidden = false;
+    const heading = document.createElement('span');
+    heading.className = 'teaching-bar-label';
+    heading.textContent = msg.nodesHeading;
+    teachingSlot.appendChild(heading);
+
+    for (const node of state.nodes) {
+      const chip = document.createElement('span');
+      chip.className = 'node-chip';
+      if (node.hidden_by_step) {
+        chip.classList.add('step-hidden');
+      }
+
+      const visBtn = document.createElement('button');
+      visBtn.type = 'button';
+      visBtn.className = 'node-chip-vis';
+      visBtn.dataset.teachingRole = 'vis';
+      visBtn.dataset.nodeId = node.id;
+      if (!node.base_visible) visBtn.classList.add('hidden');
+      visBtn.textContent = node.base_visible ? '●' : '○';
+      visBtn.setAttribute('aria-label', msg.toggleVisibilityAria(node.id));
+      visBtn.title = msg.toggleVisibilityAria(node.id);
+      visBtn.addEventListener('click', () => {
+        diagramEl.toggleNodeVisible(node.id);
+      });
+
+      const idBtn = document.createElement('button');
+      idBtn.type = 'button';
+      idBtn.className = 'node-chip-id';
+      idBtn.dataset.teachingRole = 'highlight';
+      idBtn.dataset.nodeId = node.id;
+      if (node.highlighted) idBtn.classList.add('highlighted');
+      idBtn.textContent = node.step ? `${node.id} · S${node.step}` : node.id;
+      idBtn.setAttribute('aria-label', msg.highlightNodeAria(node.id));
+      idBtn.title = msg.highlightNodeAria(node.id);
+      idBtn.addEventListener('click', () => {
+        diagramEl.setHighlightedNodes(node.highlighted ? [] : [node.id]);
+      });
+
+      chip.append(visBtn, idBtn);
+      teachingSlot.appendChild(chip);
+    }
+
+    if (state.highlighted_nodes.length > 0) {
+      const clearBtn = document.createElement('button');
+      clearBtn.type = 'button';
+      clearBtn.className = 'card-btn';
+      clearBtn.dataset.teachingRole = 'clear-highlight';
+      clearBtn.textContent = msg.clearHighlight;
+      clearBtn.addEventListener('click', () => {
+        diagramEl.clearHighlight();
+      });
+      teachingSlot.appendChild(clearBtn);
+    }
+
+    if (state.nodes.some((n) => !n.base_visible)) {
+      const showAllBtn = document.createElement('button');
+      showAllBtn.type = 'button';
+      showAllBtn.className = 'card-btn';
+      showAllBtn.dataset.teachingRole = 'show-all';
+      showAllBtn.textContent = msg.showAllNodes;
+      showAllBtn.addEventListener('click', () => {
+        diagramEl.showAllNodes();
+      });
+      teachingSlot.appendChild(showAllBtn);
+    }
+
+    if (prevFocus?.role) {
+      const candidates = Array.from(teachingSlot.querySelectorAll<HTMLButtonElement>('button'));
+      const exact = candidates.find(
+        (btn) =>
+          btn.dataset.teachingRole === prevFocus.role &&
+          (prevFocus.nodeId === null || btn.dataset.nodeId === prevFocus.nodeId),
+      );
+      (exact ?? candidates[0])?.focus({ preventScroll: true });
+    }
+  };
+
+  diagramEl.addEventListener('figra-rendered', () => syncTeachingBar());
+  diagramEl.addEventListener('figra-interaction', () => syncTeachingBar());
 
   let lastCompiledJson = '';
   let isPreviewSynced = false;

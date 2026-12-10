@@ -277,6 +277,29 @@ function buildJsonlCards(runtime: FigraRuntime, raw: string): CardMeta[] {
   return out;
 }
 
+const TEACHING_PRESETS: DslPreset[] = [
+  {
+    id: 'step_tangent_demo',
+    name: {
+      en: 'Teaching Steps · Derivative & Tangent',
+      zh: '分步教学 · 导数与切线构造',
+    },
+    source: [
+      'range x -1.2..3.6 y -0.8..5.5',
+      'axes xy',
+      'step 1 "Draw curve f(x)" focus=f',
+      'step 2 "Pick point P on f" focus=P',
+      'step 3 "Draw tangent T at P" focus=P,T',
+      'step 4 "Shade area under f" focus=D',
+      'param x0 = 1.6 in 0.4..2.4 step 0.05',
+      'f(x) = 0.5*x^2 + 0.4, c=primary, "f(x)", step=1',
+      'point P = on(f, x0), c=accent, interactive, drops=xy, "P", pos=nw, step=2',
+      'tangent T of f at P, span=1.1, c=secondary, "T", step=3',
+      'area D of f on 0..2, f=shaded, fop=0.28, "D", step=4',
+    ].join('\n'),
+  },
+];
+
 export function buildGalleryDataset(runtime: FigraRuntime): GalleryDataset {
   const calculus26 = buildJsonlCards(runtime, calculus26Raw);
   const mathSuite16 = buildJsonlCards(runtime, mathSuite16Raw);
@@ -285,11 +308,14 @@ export function buildGalleryDataset(runtime: FigraRuntime): GalleryDataset {
     ...buildJsonlCards(runtime, stemShowcase8Raw),
     ...buildJsonlCards(runtime, stemV03Raw),
   ];
-  const presets: DslPreset[] = [...mathSuite16, ...geometryTeaching10, ...stemShowcase8].map((card) => ({
-    id: card.id,
-    name: card.title,
-    source: card.dsl ?? '',
-  }));
+  const presets: DslPreset[] = [
+    ...TEACHING_PRESETS,
+    ...[...mathSuite16, ...geometryTeaching10, ...stemShowcase8].map((card) => ({
+      id: card.id,
+      name: card.title,
+      source: card.dsl ?? '',
+    })),
+  ];
 
   return {
     calculus26,

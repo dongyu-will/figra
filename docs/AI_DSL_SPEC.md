@@ -46,6 +46,7 @@ range auto                       # 省略 size 默认 560x360；或 range x=0..3
 axes xy ticks                    # `xy` 显式开启 x/y/O；支持 `nogrid`/`noticks`/`noarrows`、`xticks=pi`、`axes polar`、`axes semilogx|semilogy|loglog`、`axes numberline [xy]`、`axes off`
 camera auto yaw=-52 pitch=24     # 3D 场景可省略（有 3D 图元自动开启 `camera auto axes=true` 与 `axes off`）；支持 `ortho`/`persp`、`axes`/`noaxes`
 param a = 1.0 in -2..2 step 0.05
+step 1 "说明标题" focus=f,P          # 教学分步演示指令（可选标题与焦点节点 ID 列表），配合节点 `step=1` / `hidden` 使用
 ```
 
 ### 3.2 2D 曲线、区域与微元
@@ -116,7 +117,7 @@ vector3d (1, 1, 2), "\\vec{n}"
 ## 4. 语义色与精简属性速查
 
 - 语义色（`color=` / `c=`）：`primary`（`primary_curve`）、`secondary`（`secondary_curve`）、`tertiary`（`tertiary_curve`）、`accent`、`aux`（`auxiliary`）、`shaded`（`shaded_fill`）、`axis`、`text`（`label_text`）、`bg`（`canvas_bg`）或 `#RRGGBB`。
-- 短属性别名：`c=`（`color`）、`f=`（`fill`）、`op=`（`opacity`）、`fop=`（`fill_opacity`）、`w=`（`width`）、`lbl=`（`label`），以及裸引号 `"..."` 与裸旗标（`dashed`、`dotted`、`hollow`、`nomarker`、`arrow`、`interactive`、`caps`/`nocaps`、`wireframe`/`nowireframe`、`normalize`）。
+- 短属性别名：`c=`（`color`）、`f=`（`fill`）、`op=`（`opacity`）、`fop=`（`fill_opacity`）、`w=`（`width`）、`lbl=`（`label`）、`step=<n>`、`visible=false`，以及裸引号 `"..."` 与裸旗标（`dashed`、`dotted`、`hollow`、`nomarker`、`hidden`、`arrow`、`interactive`、`caps`/`nocaps`、`wireframe`/`nowireframe`、`normalize`）。
 - 方位 `pos`：`n`、`ne`、`e`、`se`、`s`、`sw`、`w`、`nw`。
 
 ## 5. 批量自愈流程（Self-Correction）
