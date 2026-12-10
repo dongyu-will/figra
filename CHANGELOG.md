@@ -15,6 +15,7 @@ renames `## [Unreleased]` to the target version + date and starts a fresh
 
 - Open-source governance and release files: `VERSION`, `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, `SECURITY.md`, `CHANGELOG.md`, `RELEASING.md`, `ROADMAP.md`, `.github/dependabot.yml`, `.github/ISSUE_TEMPLATE/`, `.github/PULL_REQUEST_TEMPLATE.md`, and `.githooks/pre-commit`.
 - Protocol and boundary documentation (`docs/PROTOCOL.md`, `docs/SAFETY_LIMITS.md`) plus `Cargo.lock` lockfile verification in `.github/workflows/ci.yml`.
+- Support for tokenless npm OIDC Trusted Publishing (`vars.NPM_TRUSTED_PUBLISHING`) alongside `secrets.NPM_TOKEN` in `.github/workflows/release.yml` and documented setup steps in `RELEASING.md`.
 - Unified version synchronization and check script (`scripts/set-version.mjs`, wired into `pnpm version:sync` / `pnpm version:check` and `.github/workflows/release.yml`).
 - Workspace-inherited `crates.io` package metadata (`authors`, `repository`, `homepage`, `documentation`, `keywords`, `categories`, `description`) and unified internal workspace dependencies across `Cargo.toml` and all 8 `crates/*/Cargo.toml` manifests.
 
@@ -22,6 +23,11 @@ renames `## [Unreleased]` to the target version + date and starts a fresh
 
 - Redesigned the Playground UI with an English default locale, bilingual switcher, and curated STEM showcase gallery.
 - Polished `README.md`, `README.zh-CN.md`, `AGENTS.md`, and `PRODUCT.md` around the "Mermaid for Math & STEM" positioning.
+- Switched installation documentation (`README.md`, `README.zh-CN.md`, `packages/figra/README.md`, `docs/INTEGRATIONS.md`, `ROADMAP.md`) to `npm install figra` following the `figra@0.3.0` npm registry release.
+
+### Fixed
+
+- Bundled `llms.txt` inside `crates/figra-mcp/llms.txt` (with a workspace sync test) so `figra-mcp` packages cleanly via `cargo package` for `crates.io` without referencing files outside the crate root.
 
 ## [0.3.0] - 2026-12-10
 

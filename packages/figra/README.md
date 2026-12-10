@@ -4,24 +4,18 @@
 
 > **An open-source, AI-native diagram language and Rust/WASM engine that turns declarative text into interactive, verifiable 2D and 3D scientific diagrams.**
 
-[GitHub Repository](https://github.com/dongyu-will/figra) · [Live Playground](https://dongyu-will.github.io/figra/) · [Releases (v0.3.0)](https://github.com/dongyu-will/figra/releases/tag/v0.3.0) · [AI DSL Spec](https://github.com/dongyu-will/figra/blob/main/docs/AI_DSL_SPEC.md) · [Integrations](https://github.com/dongyu-will/figra/blob/main/docs/INTEGRATIONS.md)
+[GitHub Repository](https://github.com/dongyu-will/figra) · [npm](https://www.npmjs.com/package/figra) · [Live Playground](https://dongyu-will.github.io/figra/) · [Releases (v0.3.0)](https://github.com/dongyu-will/figra/releases/tag/v0.3.0) · [AI DSL Spec](https://github.com/dongyu-will/figra/blob/main/docs/AI_DSL_SPEC.md) · [Integrations](https://github.com/dongyu-will/figra/blob/main/docs/INTEGRATIONS.md)
 
-## Install (v0.3.0 Public Preview)
+## Install
 
-Install the verified **v0.3.0** release tarball directly from [GitHub Releases](https://github.com/dongyu-will/figra/releases/tag/v0.3.0):
-
-```bash
-npm install https://github.com/dongyu-will/figra/releases/download/v0.3.0/figra-0.3.0.tgz
-```
-
-Or download with GitHub CLI and install locally:
+Install from [npm](https://www.npmjs.com/package/figra):
 
 ```bash
-gh release download v0.3.0 -R dongyu-will/figra -p 'figra-0.3.0.tgz' && npm install ./figra-0.3.0.tgz
+npm install figra
+# or: pnpm add figra
 ```
 
-> [!NOTE]
-> `npm install figra` and CDN imports (such as `https://esm.sh/figra`) will become active once `figra` is published to the npmjs.com registry. Until then, install from the verified GitHub Release tarball above.
+For quick browser prototyping without a bundler, import via an ESM CDN (`https://esm.sh/figra`), or download verified release tarballs from [GitHub Releases (v0.3.0)](https://github.com/dongyu-will/figra/releases/tag/v0.3.0).
 
 ## Zero-Config Usage (`<figra-diagram>`)
 

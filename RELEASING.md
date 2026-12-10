@@ -28,6 +28,8 @@ This repository uses Git tags `vX.Y.Z` to trigger releases via [`.github/workflo
    This updates `VERSION`, `Cargo.toml`, all 4 JSON manifests, release links in README/integration docs, rolls `## [Unreleased]` to `## [0.3.1] - YYYY-MM-DD` (plus a fresh `## [Unreleased]` header) in `CHANGELOG.md`, and refreshes `Cargo.lock` via `cargo metadata`.
    *(Historical benchmark report lines such as `Verified **v0.3.0** metrics` and `benchmarks/README.md` are intentionally left untouched unless you re-run the benchmarks.)*
 
+   If you edit root `llms.txt`, also copy it to `crates/figra-mcp/llms.txt` (`cp llms.txt crates/figra-mcp/llms.txt`; verified by `cargo test -p figra-mcp`).
+
 3. **Run local verification gates**:
    ```bash
    pnpm version:check
@@ -58,7 +60,28 @@ Pushing a `v*.*.*` tag runs `.github/workflows/release.yml`:
 - **`build-binaries`**: Builds `figra-cli` and `figra-mcp` archives for Linux (`x86_64`, `aarch64`), macOS (`aarch64`, `x86_64`), and Windows (`x86_64`).
 - **`build-npm`**: Builds `wasm-opt`-optimized `packages/figra/wasm/figra.wasm` and packs `figra-<version>.tgz`.
 - **`github-release`**: Generates `SHA256SUMS.txt` and creates the GitHub Release (skipped when triggered manually via `workflow_dispatch` with `dry_run: true`).
-- **`publish-npm`**: Publishes `figra` to npm with `--provenance` when `NPM_TOKEN` is configured.
+- **`publish-npm`**: Publishes `figra` to npm with `--provenance` when either `NPM_TOKEN` (secret) or `NPM_TRUSTED_PUBLISHING=true` (repository variable for npm OIDC Trusted Publishing) is configured.
+
+## First-Time npm Publish & Authorization (`figra`)
+
+1. **Claim the `figra` package name locally** (initial publish before configuring OIDC Trusted Publishing):
+   ```bash
+   npm login
+   pnpm build:sdk
+   pnpm verify:pack -- --no-browser
+   (cd packages/figra && npm publish --access public)
+   ```
+2. **Enable automated CI publishing** using either option:
+   - **Option A — npm OIDC Trusted Publishing (Recommended, tokenless)**:
+     In the `figra` package settings on `npmjs.com`, add a Trusted Publisher for GitHub Actions (`Owner: dongyu-will`, `Repository: figra`, `Workflow: release.yml`), then enable the repository variable:
+     ```bash
+     gh variable set NPM_TRUSTED_PUBLISHING --body true -R dongyu-will/figra
+     ```
+   - **Option B — Granular Access Token**:
+     Create an npm Granular Access Token with Read & Write access to `figra` (with CI 2FA bypass if required) and set it as a GitHub Actions secret:
+     ```bash
+     gh secret set NPM_TOKEN -R dongyu-will/figra
+     ```
 
 ## Publishing Rust Crates to `crates.io` (Topological Order)
 

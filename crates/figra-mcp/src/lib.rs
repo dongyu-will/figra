@@ -7,7 +7,7 @@ use figra_scene::ThemeMode;
 use figra_svg::{LabelVisibility, SvgLabelMode, SvgOptions};
 use serde_json::{Map, Value, json};
 
-const LLMS_SPEC: &str = include_str!("../../../llms.txt");
+const LLMS_SPEC: &str = include_str!("../llms.txt");
 const DEFAULT_PROTOCOL_VERSION: &str = "2025-03-26";
 const SUPPORTED_PROTOCOL_VERSIONS: &[&str] = &["2025-03-26", "2024-11-05"];
 
@@ -564,5 +564,19 @@ mod tests {
         )
         .unwrap();
         assert_eq!(unknown_tool["error"]["code"], -32602);
+    }
+
+    #[test]
+    fn packaged_llms_txt_matches_workspace_root() {
+        let root_llms = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../llms.txt");
+        if root_llms.is_file() {
+            let root_content = std::fs::read_to_string(&root_llms).expect("read root llms.txt");
+            assert_eq!(
+                LLMS_SPEC, root_content,
+                "crates/figra-mcp/llms.txt is out of sync with root llms.txt; run: cp llms.txt crates/figra-mcp/llms.txt"
+            );
+        } else {
+            assert!(!LLMS_SPEC.is_empty());
+        }
     }
 }

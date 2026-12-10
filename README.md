@@ -8,7 +8,7 @@
 >
 > *Write less. Visualize more.*
 
-[**Live Playground**](https://dongyu-will.github.io/figra/) · [**Releases (v0.3.0)**](https://github.com/dongyu-will/figra/releases/tag/v0.3.0) · [中文文档](./README.zh-CN.md) · [DSL Spec](./docs/AI_DSL_SPEC.md) · [Integrations](./docs/INTEGRATIONS.md) · [Benchmarks](./benchmarks/README.md) · [`llms.txt`](./llms.txt)
+[**Live Playground**](https://dongyu-will.github.io/figra/) · [**npm (`figra`)**](https://www.npmjs.com/package/figra) · [**Releases (v0.3.0)**](https://github.com/dongyu-will/figra/releases/tag/v0.3.0) · [中文文档](./README.zh-CN.md) · [DSL Spec](./docs/AI_DSL_SPEC.md) · [Integrations](./docs/INTEGRATIONS.md) · [Benchmarks](./benchmarks/README.md) · [`llms.txt`](./llms.txt)
 
 ---
 
@@ -135,14 +135,12 @@ Try editing these live—along with physics, optics, signals, ML, and step-by-st
 
 ### Web SDK (`<figra-diagram>` & `figra/markdown`)
 
-Install the verified **v0.3.0** release package directly from [GitHub Releases](https://github.com/dongyu-will/figra/releases/tag/v0.3.0):
+Install from [npm](https://www.npmjs.com/package/figra):
 
 ```bash
-npm install https://github.com/dongyu-will/figra/releases/download/v0.3.0/figra-0.3.0.tgz
+npm install figra
+# or: pnpm add figra
 ```
-
-> [!NOTE]
-> `npm install figra` and CDN shortcuts (`esm.sh/figra`) will become active once `figra` is published to the npmjs.com registry. Until then, use the GitHub Release tarball above.
 
 Register the `<figra-diagram>` Custom Element with zero manual WASM copying:
 

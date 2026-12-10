@@ -1,0 +1,127 @@
+# Figra — LLM Quick Reference (`llms.txt`)
+
+Figra is an AI-native declarative math & STEM scientific diagram language and pure Rust/WASM engine ("Mermaid for Math & STEM").
+
+## 1. When to Draw
+- **Draw**: math (monotonicity, extrema, tangents/normals, asymptotes, definite/double/polar integrals, solids of revolution, 3D surfaces & projections, ODE slope fields, PMF/CDF, inequalities, piecewise functions) and STEM diagrams grounded in coordinates, equations, fields, or geometry (physics free-body diagrams, dipole/vector fields, Snell optics rays, AM/signal envelopes, damped phase portraits, 3D loss surfaces, linear SVM margins, elliptical orbits).
+- **Skip**: purely algebraic simplifications/proofs with no concrete geometry; topology/auto-routed diagrams (flowcharts, UML, system architecture, complex circuit netlists); domain-symbol diagrams (chemical structures, bio pathways); and commercial BI charts.
+
+## 2. Golden Rules for First-Pass Success
+1. Prefer `range auto` or `range x <lo>..<hi> y auto` — never hand-compute function ranges.
+2. For 3D scenes, 3D nodes automatically enable `camera auto axes=true` and turn off 2D axes (override view with `camera auto yaw=-52 pitch=24 proj=persp(10) axes=true`, or opt back in with `axes on`).
+3. Add `aspect=lock` whenever circles, polar curves, vectors, or right-angle marks appear.
+4. Declare dependencies before references (topological order): curves/points first, then `intersect`, `foot`, `tangent`, `area`, `scan_arrow`, `projection3d`, `segment`.
+5. Keep calculus diagrams textbook-clean: only add `scan_arrow` or `slice` when explicitly illustrating sweep order or infinitesimal elements.
+6. **Labels are strictly opt-in (zero text by default)**: DSL omits `x`/`y`/`O` and numeric ticks unless explicitly specified (`x="x" y="y" origin="O"`, `ticks=auto`, or `label="..."`). Write standard LaTeX without outer `$` (e.g. `label="y=e^{-x}\\sin x"`).
+7. **Render-layer label filter**: hosts can override visibility via `<figra-diagram labels="all|axes|none">`, `figra-cli render --labels`, or `figra_render_svg` (`labels`).
+
+## 3. Syntax Patterns (Cheat Sheet)
+
+### Global Directives
+```text
+range auto                       # or: range x=-3..3 y=auto lock (omit `size` to use 560x360 default)
+axes xy ticks                    # opt-in preset (`x="x" y="y" origin="O" ticks=auto`); omit `axes` for 0 text; supports `nogrid`/`noticks`/`noarrows`, `xticks=pi`, `axes polar`, `axes semilogx|semilogy|loglog`, `axes numberline [xy]`
+camera auto yaw=-52 pitch=24     # optional for 3D (auto-enabled when 3D nodes appear, and 2D axes auto-off unless `axes` is set); supports `ortho`/`persp`, `axes`/`noaxes`
+param a = 1.0 in -2..2 step 0.05
+step 1 "Caption" focus=f,P       # optional step metadata for progressive teaching playback (pair with node `step=<n>` / `hidden`)
+```
+
+### 2D Curves, Regions & Calculus
+```text
+y = x^2 on -2..2, "y=x^2"                              # anonymous curve shorthand (or named: f(x) = x^2 on -2..2, c=primary, op=0.9, param=1.4)
+piecewise pw(x) = { x + 1 on [-2..0); x^2 on [0..2] }
+parametric c(t) = (cos(t), sin(t)) on 0..2*pi
+polar r(theta) = 1 + cos(theta) on 0..2*pi
+implicit x^3 + y^3 - 3*x*y = 0                         # ID optional (`<id>:` when referenced)
+
+area of f on 0..2, f=shaded, fop=0.28, "D"             # or named: area D between g and f on -1..2
+polar_area of r on 0..pi/2, f=shaded, fop=0.28         # or: polar_area L between 2 and 2*cos(theta) on 0..pi/2
+region x >= 0, y >= 0, x + y <= 4, pattern=hatch(45,7), border=primary
+scan_arrow in D, dir=horizontal, at=0.6
+slice of f on 0.45..0.6, f=accent, fop=0.38            # or: slice [dx] between g and f on 0.45..0.6
+polar_slice of r on 0.5..0.75, f=accent, fop=0.38
+riemann of f on 0..2, n=6, mode=mid                    # mode=left|right|mid|trapezoid
+normal of f at P, span=0.7, c=secondary                # symmetric `span=0.7` / `span=local(0.7)` / `span=inf`
+vector_field vf: (-y, x), grid=11x11, normalize
+```
+
+### 2D Geometry, Probability & Vectors
+```text
+point P = (1, 1), "P", pos=ne, radius=4.5, drops=xy    # drops=x|y|xy; bare `"label"` sets label text
+point Q = on(f, a), c=accent
+point I = intersect(f, g, nearest(2, 3)), "I"          # selectors: unique|leftmost|rightmost|topmost|bottommost|index(i)|bracket(lo..hi)|nearest(x,y)
+point H = foot(P, x_axis), hollow                      # bare flags: dashed|dotted|hollow|nomarker|cross|plus|square|otimes|odot|arrow|interactive|caps|nocaps|wireframe|nowireframe|normalize
+point M = lerp(A, B, 0.3)                              # also mid(A,B), polar([O,] r, theta), reflect(P, line), rotate(P, C, ang)
+point G = centroid(A, B, C)                            # centroid, circumcenter, incenter, orthocenter
+tangent of f at Q, span=0.8, c=accent                  # ID optional on decorative/single-use nodes
+segment A -- B, ticks=2, parallel=1                    # `--`, `->`, `<-`, or `<->`; `arrow` / `arrow=7.5`
+circle incircle(A, B, C)                               # center_radius|through|diameter|circumcircle|incircle
+arc (O, 2, 0..pi/2), arrow, f=accent, "\\theta"
+ellipse ((0, 0), 3, 1.5), rot=pi/6, f=shaded
+asymptote x = 1, dashed
+angle (A, B, C), marks=2, radius=24
+right_angle (P, H, O), size=11
+brace (O, H), side=right, offset=12, "x"
+callout at P "local max", pos=ne, offset=28
+pmf [(0, 0.25), (1, 0.5), (2, 0.25)], "P(X=k)"
+cdf [(0, 0.25), (1, 0.75), (2, 1.0)] on -1..3, "F(x)"
+scatter [(0.5, 4.1, 0.3), (1.0, 3.2, 0.25)], square, c=accent    # general scatter with optional 3rd y_err
+polyline [(0.01, 0), (1, 0), (100, -40)], dashed, c=aux            # general polyline (supports marker=...)
+spring Wall -- Mass, coils=7, amp=0.18, c=primary                  # physics coil spring sugar
+ground (-0.1, 0) -- (4.0, 0), n=10, side=right                     # ground/wall hatch support sugar
+vector (3, 2), "\\vec{a}"                              # or: vector A -> B (ID optional)
+slope_field dy/dx = y - x, grid=14x12, c=aux
+interval [0..2), level=0.7
+```
+
+### 3D Surfaces, Solids, Curves & Projections
+```text
+surface3d z = x^2 + y^2 on -1.4..1.4, grid=14x14, "z=x^2+y^2"       # single `on lo..hi` applies to both x & y; `camera auto` & `axes off` automatic
+revolve3d sqrt(x) on 0..4 around x, grid=14x18, caps, "V_x"
+curve3d helix(t) = (cos(t), sin(t), 0.25*t) on 0..4*pi, res=96, arrow
+projection3d of par onto xy, drops=4, drop_dash=dashed, "D_{xy}"
+solid box((0,0,0), (1,1,1)), hidden_dash=dashed
+solid pyramid(base=[A, B, C], apex=S), f=primary, fop=0.22
+solid polyhedron(verts=[A, B, C, S], faces=[[0,1,2],[0,1,3],[1,2,3],[2,0,3]])
+point3d A = (1, 0, 1), "A"
+segment3d O -- A, dashed
+polygon3d (A, B, C), f=accent, fop=0.25
+right_angle3d (S, M, A), c=accent, hidden_dash=dashed
+vector3d (1, 1, 2), "\\vec{n}"
+```
+
+## 4. Complete Runnable Examples
+
+### 2D Calculus & Intersection
+```figra
+range auto
+axes xy
+f(x) = x^2 on -1.3..2.3, "y=x^2", param=1.8
+g(x) = x + 2 on -1.3..2.3, c=secondary, "y=x+2", param=-0.8
+area D between g and f on -1..2, fop=0.24, "D"
+point I = intersect(f, g, rightmost), c=accent, "I(2,4)", pos=nw
+tangent of f at I, span=0.6, c=accent
+```
+
+### 3D Surface, Projection & Normal Vector
+```figra
+camera auto yaw=-52 pitch=25 axis_len=2.2
+surface3d par: z = x^2 + y^2 on -1.2..1.2, grid=12x12, "z=x^2+y^2"
+projection3d of par onto xy, drops=4, drop_dash=dashed, "D_{xy}"
+point3d P = (0, 0, 0), c=accent, "O", pos=sw
+vector3d (0, 0, 1.4), "\\vec{n}"
+```
+
+## 5. Semantic Colors & Short Attributes
+- Colors (`color=` or `c=`): `primary` (`primary_curve`), `secondary` (`secondary_curve`), `tertiary` (`tertiary_curve`), `accent`, `aux` (`auxiliary`), `shaded` (`shaded_fill`), `axis`, `text` (`label_text`), `bg` (`canvas_bg`), or `#RRGGBB`.
+- Attribute aliases: `c=` (`color`), `f=` (`fill`), `op=` (`opacity`), `fop=` (`fill_opacity`), `w=` (`width`), `lbl=` (`label`), `step=<n>`, `visible=false`, bare `"text"` (`label="..."`), bare flags (`dashed`, `dotted`, `hollow`, `nomarker`, `cross`, `plus`, `square`, `otimes`, `odot`, `hidden`, `arrow`, `interactive`, `caps`/`nocaps`, `wireframe`/`nowireframe`, `normalize`).
+- Label `pos`: `n`, `ne`, `e`, `se`, `s`, `sw`, `w`, `nw`.
+
+## 6. Deterministic Audit & Self-Correction Loop
+- **CLI** (`figra-cli audit <file.figra | -> --json` or `figra-cli eval <batch.jsonl> --strict`) returns `EvalItemReport`:
+  - Check `compile_ok`, `runtime_ok`, and `quality_status` (`"pass" | "warn" | "fail"`).
+  - When `compile_ok == false`, `runtime_ok == false`, or `quality_status == "fail"`, pass `self_correction_prompt` (or `compile.errors` / `quality.issues`) back to the LLM to fix.
+- **WASM** (`wasm.auditDsl(dsl)`) returns `AuditDslResult` (does not generate `self_correction_prompt`):
+  - Check `compile.ok`, `runtime_error`, and `quality?.status`.
+  - If `compile.ok == false`: feed `compile.errors` (`line`, `code`, `hint`, `suggestions`) back to the LLM.
+  - If `runtime_error` is set or `quality?.status == "fail"`: feed `runtime_error` or `quality.issues` (e.g. `Q_EMPTY_GEOMETRY`, `Q_CLIPPED_ANCHOR`, `Q_LABEL_OVERLAP`) back to adjust `range auto`, `camera auto`, domains, or label `pos`.

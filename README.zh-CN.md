@@ -8,7 +8,7 @@
 >
 > 用几行声明式文本，将数学公式、几何关系和科学原理转换为可交互、可验证的 2D / 3D 图形。
 
-[**在线体验 Playground**](https://dongyu-will.github.io/figra/) · [**Release 下载 (v0.3.0)**](https://github.com/dongyu-will/figra/releases/tag/v0.3.0) · [English README](./README.md) · [完整绘图语法](./docs/AI_DSL_SPEC.md) · [生态集成指南](./docs/INTEGRATIONS.md) · [评测基准](./benchmarks/README.md) · [`llms.txt`](./llms.txt)
+[**在线体验 Playground**](https://dongyu-will.github.io/figra/) · [**npm (`figra`)**](https://www.npmjs.com/package/figra) · [**Release 下载 (v0.3.0)**](https://github.com/dongyu-will/figra/releases/tag/v0.3.0) · [English README](./README.md) · [完整绘图语法](./docs/AI_DSL_SPEC.md) · [生态集成指南](./docs/INTEGRATIONS.md) · [评测基准](./benchmarks/README.md) · [`llms.txt`](./llms.txt)
 
 ---
 
@@ -135,14 +135,12 @@ projection3d Dxy of par onto xy, coord=0, drops=4, color=secondary_curve, fill=s
 
 ### Web SDK（`<figra-diagram>` 与 `figra/markdown`）
 
-通过 [GitHub Releases (`v0.3.0`)](https://github.com/dongyu-will/figra/releases/tag/v0.3.0) 直接安装已校验的发行版包：
+从 [npm](https://www.npmjs.com/package/figra) 直接安装：
 
 ```bash
-npm install https://github.com/dongyu-will/figra/releases/download/v0.3.0/figra-0.3.0.tgz
+npm install figra
+# 或: pnpm add figra
 ```
-
-> [!NOTE]
-> `npm install figra` 与 CDN 快捷引入（`esm.sh/figra`）将在正式发布至 npmjs.com 公共仓库后启用；当前请直接使用上方的 GitHub Release 压缩包地址安装。
 
 在项目中注册 `<figra-diagram>` 自定义元素（内置 WASM 自动定位，无需手动拷贝文件）：
 
