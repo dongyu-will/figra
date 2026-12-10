@@ -1,10 +1,10 @@
 # Figra
 
-> **AI-native declarative math diagram language & pure Rust/WASM engine — *"Mermaid for Math"*.**
+> **AI-native declarative math & STEM scientific diagram language & pure Rust/WASM engine — *"Mermaid for Math & STEM"*.**
 
 [**Live Playground**](https://dongyu-will.github.io/figra/) · [中文文档](./README.zh-CN.md) · [AI DSL Spec](./docs/AI_DSL_SPEC.md) · [Integrations](./docs/INTEGRATIONS.md) · [Benchmarks](./benchmarks/README.md) · [LLM Quick Ref (`llms.txt`)](./llms.txt) · [Roadmap](./PRODUCT.md)
 
-Figra turns compact, human- and LLM-readable math DSL blocks (```` ```figra ````) into interactive 2D/3D mathematical diagrams in the browser—complete with KaTeX labels, automatic viewport inference, and a **deterministic quality audit gate** that enables LLM self-correction loops.
+Figra turns compact, human- and LLM-readable math & STEM DSL blocks (```` ```figra ````) into interactive 2D/3D scientific diagrams in the browser—covering calculus, geometry, physics, optics, electromagnetism, signal/control, and ML—complete with KaTeX labels, automatic viewport inference, and a **deterministic quality audit gate** that enables LLM self-correction loops.
 
 <table>
   <tr>
@@ -116,6 +116,7 @@ See [`PRODUCT.md`](./PRODUCT.md) for full details.
 cargo run -p figra-cli -- eval fixtures/benchmark/calculus_26.jsonl --strict
 cargo run -p figra-cli -- eval fixtures/benchmark/math_suite_16.jsonl --strict
 cargo run -p figra-cli -- eval fixtures/benchmark/geometry_teaching_10.jsonl --strict
+cargo run -p figra-cli -- eval fixtures/benchmark/stem_showcase_8.jsonl --strict
 node benchmarks/run_benchmark.mjs --perf
 
 # Audit a single .figra file from stdin

@@ -167,6 +167,7 @@ pub(crate) fn audit_render(
                 | NodeKind::ScanArrow { .. }
                 | NodeKind::StemPlot { .. }
                 | NodeKind::StepPlot { .. }
+                | NodeKind::DataSeries { .. }
                 | NodeKind::Segment {
                     arrow_end: true,
                     ..
@@ -245,7 +246,9 @@ pub(crate) fn audit_render(
         {
             total_point_anchors += 1;
             let sp = tf.world_to_screen(*wp);
-            if sp.x < clip_rect.x - 6.0
+            if !sp.x.is_finite()
+                || !sp.y.is_finite()
+                || sp.x < clip_rect.x - 6.0
                 || sp.x > clip_rect.right() + 6.0
                 || sp.y < clip_rect.y - 6.0
                 || sp.y > clip_rect.bottom() + 6.0

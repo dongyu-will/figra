@@ -43,7 +43,7 @@
 ### 3.1 全局指令
 ```text
 range auto                       # 省略 size 默认 560x360；或 range x=0..3*pi y=auto lock
-axes xy ticks                    # `xy` 显式开启 x/y/O；支持 `nogrid`/`noticks`/`noarrows`、`xticks=pi`、`axes polar`、`axes numberline [xy]`、`axes off`
+axes xy ticks                    # `xy` 显式开启 x/y/O；支持 `nogrid`/`noticks`/`noarrows`、`xticks=pi`、`axes polar`、`axes semilogx|semilogy|loglog`、`axes numberline [xy]`、`axes off`
 camera auto yaw=-52 pitch=24     # 3D 场景可省略（有 3D 图元自动开启 `camera auto axes=true` 与 `axes off`）；支持 `ortho`/`persp`、`axes`/`noaxes`
 param a = 1.0 in -2..2 step 0.05
 ```
@@ -69,7 +69,7 @@ vector_field vf: (-y, x), grid=11x11, normalize
 
 ### 3.3 2D 几何、概率与向量
 ```text
-point P = (1, 1), "P", pos=ne, radius=4.5, drops=xy    # 裸旗标: dashed|dotted|hollow|nomarker|arrow|interactive|caps|nocaps|wireframe|nowireframe|normalize
+point P = (1, 1), "P", pos=ne, radius=4.5, drops=xy    # 裸旗标: dashed|dotted|hollow|nomarker|cross|plus|square|otimes|odot|arrow|interactive|caps|nocaps|wireframe|nowireframe|normalize
 point Q = on(f, a), c=accent
 point I = intersect(f, g, nearest(2, 3)), "I"          # unique|leftmost|rightmost|topmost|bottommost|index(i)|bracket(lo..hi)|nearest(x,y)
 point H = foot(P, x_axis), hollow
@@ -88,6 +88,10 @@ callout at P "极值点", pos=ne, offset=28
 
 pmf [(0, 0.25), (1, 0.5), (2, 0.25)], "P(X=k)"
 cdf [(0, 0.25), (1, 0.75), (2, 1.0)] on -1..3, "F(x)"
+scatter [(0.5, 4.1, 0.3), (1.0, 3.2, 0.25)], square, c=accent    # 通用散点（可选第 3 项为 y 误差棒）
+polyline [(0.01, 0), (1, 0), (100, -40)], dashed, c=aux            # 通用折线（可叠加 marker=cross/square/...）
+spring Wall -- Mass, coils=7, amp=0.18, c=primary                  # 物理弹簧简写（支持 param 动态端点）
+ground (-0.1, 0) -- (4.0, 0), n=10, side=right                     # 墙壁/地面斜线支撑简写
 vector (3, 2), "\\vec{a}"                              # 或 vector [v =] A -> B
 slope_field dy/dx = y - x, grid=14x12, c=aux
 interval [0..2), level=0.7

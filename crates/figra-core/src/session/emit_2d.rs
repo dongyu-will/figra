@@ -18,6 +18,89 @@ fn consume_sample_output(
     Ok(out.polylines)
 }
 
+fn sample_cartesian_branch(
+    f: &dyn Fn(f64) -> f64,
+    x_domain: [f64; 2],
+    tf: &ViewportTransform,
+    base_cfg: &SamplerConfig,
+    max_evals: usize,
+) -> SampleOutput {
+    if tf.x_scale == AxisScale::Linear && tf.y_scale == AxisScale::Linear {
+        let cfg = SamplerConfig {
+            x_range: x_domain,
+            ..*base_cfg
+        };
+        return sample_function_counted(f, &cfg, max_evals);
+    }
+    let lo = if tf.x_scale == AxisScale::Log10 {
+        x_domain[0].max(tf.world_x_range[0]).max(1e-300)
+    } else {
+        x_domain[0]
+    };
+    let hi = x_domain[1];
+    let u0 = map_axis(lo, tf.x_scale);
+    let u1 = map_axis(hi, tf.x_scale);
+    if !u0.is_finite() || !u1.is_finite() || u0 >= u1 {
+        return SampleOutput {
+            polylines: Vec::new(),
+            evals: 0,
+            truncated: false,
+        };
+    }
+    let cfg = SamplerConfig {
+        x_range: [u0, u1],
+        y_visible: tf.mapped_y_range,
+        scale_x: tf.scale_x,
+        scale_y: tf.scale_y,
+        ..*base_cfg
+    };
+    let mut out = sample_function_counted(
+        &|u| {
+            let x = unmap_axis(u, tf.x_scale);
+            map_axis(f(x), tf.y_scale)
+        },
+        &cfg,
+        max_evals,
+    );
+    for poly in &mut out.polylines {
+        for pt in poly {
+            pt.x = unmap_axis(pt.x, tf.x_scale);
+            pt.y = unmap_axis(pt.y, tf.y_scale);
+        }
+    }
+    out
+}
+
+pub(super) fn point_marker_stroke(marker: PointMarker, style: &PointStyle) -> Option<StrokePaint> {
+    match marker {
+        PointMarker::Solid | PointMarker::Square => {
+            style.stroke_color.as_ref().map(|c| StrokePaint {
+                color: c.clone(),
+                width: 1.5,
+                dash: DashPattern::Solid,
+                opacity: 1.0,
+            })
+        }
+        PointMarker::Hollow
+        | PointMarker::Cross
+        | PointMarker::Plus
+        | PointMarker::CircleCross
+        | PointMarker::CircleDot => {
+            let color = match &style.stroke_color {
+                Some(c) if !matches!(c, ColorSpec::Role(ColorRole::PointStroke)) => c.clone(),
+                _ => style.color.clone(),
+            };
+            Some(StrokePaint {
+                color,
+                width: 1.8,
+                dash: DashPattern::Solid,
+                opacity: 1.0,
+            })
+        }
+        PointMarker::None => None,
+    }
+}
+
 impl SceneSession {
     pub(super) fn emit_node_fills(
         &self,
@@ -241,14 +324,12 @@ impl SceneSession {
                 EvaluatedNode::Function { expr, var, domain },
             ) => {
                 let [x0, x1] = domain.unwrap_or(tf.world_x_range);
-                let cfg = SamplerConfig {
-                    x_range: [x0.max(tf.world_x_range[0]), x1.min(tf.world_x_range[1])],
-                    ..sampler_cfg
-                };
                 let bound = expr.bind_1(params, &var);
-                let out = sample_function_counted(
+                let out = sample_cartesian_branch(
                     &|x| bound.eval(x),
-                    &cfg,
+                    [x0.max(tf.world_x_range[0]), x1.min(tf.world_x_range[1])],
+                    tf,
+                    &sampler_cfg,
                     remaining_curve_evals.saturating_add(1),
                 );
                 let branches = consume_sample_output(out, remaining_curve_evals)?;
@@ -432,6 +513,13 @@ impl SceneSession {
                 if let Some([pa, pb]) = seg {
                     let sa = tf.world_to_screen(pa);
                     let sb = tf.world_to_screen(pb);
+                    if !sa.x.is_finite()
+                        || !sa.y.is_finite()
+                        || !sb.x.is_finite()
+                        || !sb.y.is_finite()
+                    {
+                        return Ok(());
+                    }
                     obstacles.add_polyline(&[sa, sb]);
                     hit_index.polylines.push((
                         node.id.clone(),
@@ -1116,14 +1204,12 @@ impl SceneSession {
                     let x0 = br.domain[0].max(tf.world_x_range[0]);
                     let x1 = br.domain[1].min(tf.world_x_range[1]);
                     if x1 > x0 + 1e-12 {
-                        let cfg = SamplerConfig {
-                            x_range: [x0, x1],
-                            ..sampler_cfg
-                        };
                         let bound = br.expr.bind_1(params, &var);
-                        let out = sample_function_counted(
+                        let out = sample_cartesian_branch(
                             &|x| bound.eval(x),
-                            &cfg,
+                            [x0, x1],
+                            tf,
+                            &sampler_cfg,
                             remaining_curve_evals.saturating_add(1),
                         );
                         let sampled = consume_sample_output(out, remaining_curve_evals)?;
@@ -1835,6 +1921,156 @@ impl SceneSession {
                     )?;
                 }
             }
+            (
+                NodeKind::DataSeries {
+                    connect,
+                    marker,
+                    point_style,
+                    style,
+                    ..
+                },
+                EvaluatedNode::DataSeries { points },
+            ) => {
+                let mut valid_pts: Vec<(WorldPoint, ScreenPoint, Option<f64>)> = Vec::new();
+                let mut runs: Vec<Vec<(ScreenPoint, WorldPoint)>> = Vec::new();
+                let mut cur_run: Vec<(ScreenPoint, WorldPoint)> = Vec::new();
+                let mut err_cmds: Vec<PathCommand> = Vec::new();
+
+                for (wp, y_err) in points {
+                    let sp = tf.world_to_screen(wp);
+                    if !sp.x.is_finite() || !sp.y.is_finite() {
+                        if cur_run.len() >= 2 {
+                            runs.push(std::mem::take(&mut cur_run));
+                        } else {
+                            cur_run.clear();
+                        }
+                        continue;
+                    }
+                    cur_run.push((sp, wp));
+                    if let Some(err) = y_err
+                        && err > 0.0
+                    {
+                        let lo_y = if tf.y_scale == AxisScale::Log10 {
+                            (wp.y - err).max(tf.world_y_range[0] * 0.5)
+                        } else {
+                            wp.y - err
+                        };
+                        let s_lo = tf.world_to_screen(WorldPoint::new(wp.x, lo_y));
+                        let s_hi = tf.world_to_screen(WorldPoint::new(wp.x, wp.y + err));
+                        if s_lo.y.is_finite() && s_hi.y.is_finite() {
+                            err_cmds.push(PathCommand::MoveTo {
+                                x: s_lo.x,
+                                y: s_lo.y,
+                            });
+                            err_cmds.push(PathCommand::LineTo {
+                                x: s_hi.x,
+                                y: s_hi.y,
+                            });
+                            err_cmds.push(PathCommand::MoveTo {
+                                x: s_lo.x - 3.5,
+                                y: s_lo.y,
+                            });
+                            err_cmds.push(PathCommand::LineTo {
+                                x: s_lo.x + 3.5,
+                                y: s_lo.y,
+                            });
+                            err_cmds.push(PathCommand::MoveTo {
+                                x: s_hi.x - 3.5,
+                                y: s_hi.y,
+                            });
+                            err_cmds.push(PathCommand::LineTo {
+                                x: s_hi.x + 3.5,
+                                y: s_hi.y,
+                            });
+                        }
+                    }
+                    valid_pts.push((wp, sp, y_err));
+                }
+                if cur_run.len() >= 2 {
+                    runs.push(cur_run);
+                }
+
+                if *connect {
+                    for run in runs {
+                        let pts_s: Vec<ScreenPoint> = run.iter().map(|(s, _)| *s).collect();
+                        obstacles.add_polyline(&pts_s);
+                        hit_index
+                            .polylines
+                            .push((node.id.clone(), HitKind::Curve, run));
+                        items.push(DisplayItem::Path {
+                            source: Some(node.id.clone()),
+                            commands: polyline_to_open_path(&pts_s),
+                            stroke: StrokePaint::from(style),
+                            clipped: true,
+                            label_bound: false,
+                        });
+                    }
+                }
+                if !err_cmds.is_empty() {
+                    items.push(DisplayItem::Path {
+                        source: Some(node.id.clone()),
+                        commands: err_cmds,
+                        stroke: StrokePaint {
+                            color: point_style.color.clone(),
+                            width: (style.width * 0.72).max(1.1),
+                            dash: DashPattern::Solid,
+                            opacity: 0.85,
+                        },
+                        clipped: true,
+                        label_bound: false,
+                    });
+                }
+                if *marker != PointMarker::None {
+                    let marker_stroke = point_marker_stroke(*marker, point_style);
+                    let pr = tf.plot_rect;
+                    for (wp, sp, _) in &valid_pts {
+                        if sp.x < pr.x - 0.5
+                            || sp.x > pr.right() + 0.5
+                            || sp.y < pr.y - 0.5
+                            || sp.y > pr.bottom() + 0.5
+                        {
+                            continue;
+                        }
+                        obstacles.add_point(*sp, point_style.radius_px);
+                        hit_index.points.push((
+                            node.id.clone(),
+                            *sp,
+                            *wp,
+                            point_style.radius_px,
+                            false,
+                        ));
+                        items.push(DisplayItem::PointMarker {
+                            source: Some(node.id.clone()),
+                            center: *sp,
+                            radius_px: point_style.radius_px,
+                            shape: *marker,
+                            fill: point_style.color.clone(),
+                            stroke: marker_stroke.clone(),
+                        });
+                    }
+                }
+                if let Some(lbl) = &node.label
+                    && !valid_pts.is_empty()
+                {
+                    let idx = match &lbl.param {
+                        Some(p) => self
+                            .eval_expr_or_num(&node.id.0, p, params)
+                            .ok()
+                            .map(|v| v.round().clamp(0.0, (valid_pts.len() - 1) as f64) as usize)
+                            .unwrap_or(valid_pts.len() / 2),
+                        None => valid_pts.len() / 2,
+                    };
+                    self.queue_node_label(
+                        &node.id,
+                        lbl,
+                        valid_pts[idx].1,
+                        LabelPriority::CurveOrRegion,
+                        false,
+                        measurer,
+                        pending_labels,
+                    )?;
+                }
+            }
             _ => {}
         }
         Ok(())
@@ -1931,6 +2167,9 @@ impl SceneSession {
         match (&node.kind, eval) {
             (NodeKind::Point { marker, style, .. }, EvaluatedNode::Point(wp)) => {
                 let sp = tf.world_to_screen(wp);
+                if !sp.x.is_finite() || !sp.y.is_finite() {
+                    return Ok(());
+                }
                 if *marker != PointMarker::None {
                     obstacles.add_point(sp, style.radius_px);
                     hit_index.points.push((
@@ -1946,12 +2185,7 @@ impl SceneSession {
                         radius_px: style.radius_px,
                         shape: *marker,
                         fill: style.color.clone(),
-                        stroke: style.stroke_color.as_ref().map(|c| StrokePaint {
-                            color: c.clone(),
-                            width: 1.5,
-                            dash: DashPattern::Solid,
-                            opacity: 1.0,
-                        }),
+                        stroke: point_marker_stroke(*marker, style),
                     });
                 }
                 if let Some(lbl) = &node.label {

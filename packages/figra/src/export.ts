@@ -268,7 +268,9 @@ export function displayListToSvg(dl: DisplayList, options?: ExportSvgOptions): s
       }
       case 'point_marker': {
         if (item.shape === 'none') break;
-        if (item.shape === 'hollow' && !hasBackground && body.length > 0) {
+        const isHollowRing =
+          item.shape === 'hollow' || item.shape === 'circle_cross' || item.shape === 'circle_dot';
+        if (isHollowRing && !hasBackground && body.length > 0) {
           holeSeq += 1;
           const maskId = `figra-hole-${holeSeq}`;
           defs.push(
@@ -281,22 +283,55 @@ export function displayListToSvg(dl: DisplayList, options?: ExportSvgOptions): s
           body.length = 0;
           body.push(`<g mask="url(#${maskId})">${prior}</g>`);
         }
-        const fill =
-          item.shape === 'solid'
-            ? resolveColor(item.fill, dl.theme)
-            : hasBackground
-              ? resolveColor(dl.background, dl.theme)
-              : 'none';
+        const symColor = resolveColor(item.stroke ? item.stroke.color : item.fill, dl.theme);
+        const bgFill = hasBackground ? resolveColor(dl.background, dl.theme) : 'none';
         let strokeAttr = '';
         if (item.stroke) {
           const sColor = resolveColor(item.stroke.color, dl.theme);
           strokeAttr = ` stroke="${escapeXml(sColor)}" stroke-width="${fmtNum(item.stroke.width)}" stroke-opacity="${fmtNum(item.stroke.opacity)}"`;
-        } else if (item.shape === 'hollow') {
+        } else if (isHollowRing) {
           strokeAttr = ` stroke="${escapeXml(resolveColor(item.fill, dl.theme))}" stroke-width="1.8"`;
         }
-        body.push(
-          `<circle cx="${fmtNum(item.center.x)}" cy="${fmtNum(item.center.y)}" r="${fmtNum(item.radius_px)}" fill="${escapeXml(fill)}"${strokeAttr} />`,
-        );
+        const cx = item.center.x;
+        const cy = item.center.y;
+        const r = item.radius_px;
+        if (item.shape === 'solid') {
+          body.push(
+            `<circle cx="${fmtNum(cx)}" cy="${fmtNum(cy)}" r="${fmtNum(r)}" fill="${escapeXml(resolveColor(item.fill, dl.theme))}"${strokeAttr} />`,
+          );
+        } else if (item.shape === 'hollow') {
+          body.push(
+            `<circle cx="${fmtNum(cx)}" cy="${fmtNum(cy)}" r="${fmtNum(r)}" fill="${escapeXml(bgFill)}"${strokeAttr} />`,
+          );
+        } else if (item.shape === 'square') {
+          const half = r * 0.88;
+          body.push(
+            `<rect x="${fmtNum(cx - half)}" y="${fmtNum(cy - half)}" width="${fmtNum(half * 2)}" height="${fmtNum(half * 2)}" fill="${escapeXml(resolveColor(item.fill, dl.theme))}"${strokeAttr} />`,
+          );
+        } else if (item.shape === 'cross') {
+          const d = r * 0.85;
+          const sw = Math.max(1.6, Math.min(2.6, r * 0.42));
+          body.push(
+            `<path d="M ${fmtNum(cx - d)} ${fmtNum(cy - d)} L ${fmtNum(cx + d)} ${fmtNum(cy + d)} M ${fmtNum(cx - d)} ${fmtNum(cy + d)} L ${fmtNum(cx + d)} ${fmtNum(cy - d)}" fill="none" stroke="${escapeXml(symColor)}" stroke-width="${fmtNum(sw)}" stroke-linecap="round" />`,
+          );
+        } else if (item.shape === 'plus') {
+          const sw = Math.max(1.6, Math.min(2.6, r * 0.42));
+          body.push(
+            `<path d="M ${fmtNum(cx - r)} ${fmtNum(cy)} L ${fmtNum(cx + r)} ${fmtNum(cy)} M ${fmtNum(cx)} ${fmtNum(cy - r)} L ${fmtNum(cx)} ${fmtNum(cy + r)}" fill="none" stroke="${escapeXml(symColor)}" stroke-width="${fmtNum(sw)}" stroke-linecap="round" />`,
+          );
+        } else if (item.shape === 'circle_cross') {
+          const d = r * 0.68;
+          body.push(
+            `<circle cx="${fmtNum(cx)}" cy="${fmtNum(cy)}" r="${fmtNum(r)}" fill="${escapeXml(bgFill)}" stroke="${escapeXml(symColor)}" stroke-width="1.6" />` +
+              `<path d="M ${fmtNum(cx - d)} ${fmtNum(cy - d)} L ${fmtNum(cx + d)} ${fmtNum(cy + d)} M ${fmtNum(cx - d)} ${fmtNum(cy + d)} L ${fmtNum(cx + d)} ${fmtNum(cy - d)}" fill="none" stroke="${escapeXml(symColor)}" stroke-width="1.5" stroke-linecap="round" />`,
+          );
+        } else if (item.shape === 'circle_dot') {
+          const innerR = Math.max(1.4, r * 0.34);
+          body.push(
+            `<circle cx="${fmtNum(cx)}" cy="${fmtNum(cy)}" r="${fmtNum(r)}" fill="${escapeXml(bgFill)}" stroke="${escapeXml(symColor)}" stroke-width="1.6" />` +
+              `<circle cx="${fmtNum(cx)}" cy="${fmtNum(cy)}" r="${fmtNum(innerR)}" fill="${escapeXml(symColor)}" />`,
+          );
+        }
         break;
       }
       case 'arrow_head': {

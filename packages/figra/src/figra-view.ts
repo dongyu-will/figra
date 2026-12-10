@@ -6,6 +6,7 @@ import type { KatexMeasurer } from './katex-measurer.js';
 import { resolveColor } from './palette.js';
 import { ensureFigraBaseStyles } from './styles.js';
 import type {
+  AxisScale,
   DashPattern,
   DisplayItem,
   DisplayList,
@@ -21,6 +22,15 @@ import type {
   ViewportConfig,
 } from './types.js';
 import type { FigraSession, FigraWasm } from './wasm.js';
+
+function readAxesScale(axes: unknown): { x_scale?: AxisScale; y_scale?: AxisScale } | null {
+  if (!axes || typeof axes !== 'object') return null;
+  const obj = axes as { x_scale?: unknown; y_scale?: unknown };
+  return {
+    x_scale: obj.x_scale === 'log10' ? 'log10' : obj.x_scale === 'linear' ? 'linear' : undefined,
+    y_scale: obj.y_scale === 'log10' ? 'log10' : obj.y_scale === 'linear' ? 'linear' : undefined,
+  };
+}
 
 export interface FigraViewOptions {
   wasm: FigraWasm;
@@ -526,20 +536,37 @@ export class FigraView {
         }
         const { sx, sy } = localCoords(e);
         const dl = this.lastDisplayList;
-        const focus = screenToWorld(sx, sy, dl);
+        const axesScale = readAxesScale(this.scene?.axes);
+        const focus = screenToWorld(sx, sy, dl, axesScale);
         const factor = e.deltaY > 0 ? 1.12 : 1 / 1.12;
         const [x0, x1] = dl.world_x_range;
         const [y0, y1] = dl.world_y_range;
-        const nextX: [number, number] = [
-          focus.x + (x0 - focus.x) * factor,
-          focus.x + (x1 - focus.x) * factor,
-        ];
-        const nextY: [number, number] = [
-          focus.y + (y0 - focus.y) * factor,
-          focus.y + (y1 - focus.y) * factor,
-        ];
-        if (nextX[1] - nextX[0] < 1e-4 || nextX[1] - nextX[0] > 1e5) return;
-        if (nextY[1] - nextY[0] < 1e-4 || nextY[1] - nextY[0] > 1e5) return;
+        const nextX: [number, number] =
+          axesScale?.x_scale === 'log10' && x0 > 0 && x1 > 0 && focus.x > 0
+            ? [
+                10 ** (Math.log10(focus.x) + (Math.log10(x0) - Math.log10(focus.x)) * factor),
+                10 ** (Math.log10(focus.x) + (Math.log10(x1) - Math.log10(focus.x)) * factor),
+              ]
+            : [focus.x + (x0 - focus.x) * factor, focus.x + (x1 - focus.x) * factor];
+        const nextY: [number, number] =
+          axesScale?.y_scale === 'log10' && y0 > 0 && y1 > 0 && focus.y > 0
+            ? [
+                10 ** (Math.log10(focus.y) + (Math.log10(y0) - Math.log10(focus.y)) * factor),
+                10 ** (Math.log10(focus.y) + (Math.log10(y1) - Math.log10(focus.y)) * factor),
+              ]
+            : [focus.y + (y0 - focus.y) * factor, focus.y + (y1 - focus.y) * factor];
+        if (axesScale?.x_scale === 'log10') {
+          const decX = Math.log10(nextX[1]) - Math.log10(nextX[0]);
+          if (!Number.isFinite(decX) || decX < 1e-2 || decX > 12) return;
+        } else if (nextX[1] - nextX[0] < 1e-4 || nextX[1] - nextX[0] > 1e5) {
+          return;
+        }
+        if (axesScale?.y_scale === 'log10') {
+          const decY = Math.log10(nextY[1]) - Math.log10(nextY[0]);
+          if (!Number.isFinite(decY) || decY < 1e-2 || decY > 12) return;
+        } else if (nextY[1] - nextY[0] < 1e-4 || nextY[1] - nextY[0] > 1e5) {
+          return;
+        }
         this.applyViewportRanges(nextX, nextY, true);
       },
       { passive: false },
@@ -667,7 +694,7 @@ export class FigraView {
     if (!this.dragState || !this.session || !this.lastDisplayList) return;
     if (this.dragState.mode === 'point') {
       this.dragMoved = true;
-      const wp = screenToWorld(sx, sy, this.lastDisplayList);
+      const wp = screenToWorld(sx, sy, this.lastDisplayList, readAxesScale(this.scene?.axes));
       this.session.setFreePoint(this.dragState.nodeId, wp.x, wp.y);
       const dl = this.session.render();
       this.paintDisplayList(dl);
@@ -718,15 +745,38 @@ export class FigraView {
     if (Math.hypot(dxPx, dyPx) >= 1) {
       this.dragMoved = true;
     }
-    const spanX = this.dragState.startXRange[1] - this.dragState.startXRange[0];
-    const spanY = this.dragState.startYRange[1] - this.dragState.startYRange[0];
-    const dxWorld = (-dxPx / Math.max(pr.width, 1)) * spanX;
-    const dyWorld = (dyPx / Math.max(pr.height, 1)) * spanY;
-    this.applyViewportRanges(
-      [this.dragState.startXRange[0] + dxWorld, this.dragState.startXRange[1] + dxWorld],
-      [this.dragState.startYRange[0] + dyWorld, this.dragState.startYRange[1] + dyWorld],
-      false,
-    );
+    const axesScale = readAxesScale(this.scene?.axes);
+    const nextX: [number, number] =
+      axesScale?.x_scale === 'log10' &&
+      this.dragState.startXRange[0] > 0 &&
+      this.dragState.startXRange[1] > 0
+        ? (() => {
+            const u0 = Math.log10(this.dragState.startXRange[0]);
+            const u1 = Math.log10(this.dragState.startXRange[1]);
+            const du = (-dxPx / Math.max(pr.width, 1)) * (u1 - u0);
+            return [10 ** (u0 + du), 10 ** (u1 + du)];
+          })()
+        : (() => {
+            const spanX = this.dragState.startXRange[1] - this.dragState.startXRange[0];
+            const dxWorld = (-dxPx / Math.max(pr.width, 1)) * spanX;
+            return [this.dragState.startXRange[0] + dxWorld, this.dragState.startXRange[1] + dxWorld];
+          })();
+    const nextY: [number, number] =
+      axesScale?.y_scale === 'log10' &&
+      this.dragState.startYRange[0] > 0 &&
+      this.dragState.startYRange[1] > 0
+        ? (() => {
+            const v0 = Math.log10(this.dragState.startYRange[0]);
+            const v1 = Math.log10(this.dragState.startYRange[1]);
+            const dv = (dyPx / Math.max(pr.height, 1)) * (v1 - v0);
+            return [10 ** (v0 + dv), 10 ** (v1 + dv)];
+          })()
+        : (() => {
+            const spanY = this.dragState.startYRange[1] - this.dragState.startYRange[0];
+            const dyWorld = (dyPx / Math.max(pr.height, 1)) * spanY;
+            return [this.dragState.startYRange[0] + dyWorld, this.dragState.startYRange[1] + dyWorld];
+          })();
+    this.applyViewportRanges(nextX, nextY, false);
   }
 
   private applyViewportRanges(

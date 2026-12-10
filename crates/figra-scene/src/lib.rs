@@ -12,7 +12,7 @@ pub mod style;
 pub mod validate;
 pub mod visit;
 
-pub use axes::{AxesConfig, AxesMode, TickMark, TickSpec};
+pub use axes::{AxesConfig, AxesMode, AxisScale, TickMark, TickSpec};
 pub use camera3d::{Camera3D, Projection3D};
 pub use expr_ref::{ExprOrNum, PointCoordRef, ScalarRef};
 pub use geom::{Padding, ScreenPoint, ScreenRect, Viewport, WorldPoint};
@@ -29,10 +29,11 @@ pub use limits::{
 };
 pub use node::{
     AngleMarkKind, AsymptoteKind, BandSpan, BraceEndpoint, BraceSide, CalloutStyle, CircleDef,
-    CurveBound, ExtremaMode, InequalityConstraint, InequalityOp, InfBound, IntersectionSelector,
-    IntervalBound, LineDef, LineRef, LineSpan, LineSpanKeyword, NodeKind, PiecewiseBranch, Plane3d,
-    Point3dDef, PointDef, PolarBound, RevolveAxis, RiemannMode, ScanDirection, SceneNode,
-    Solid3dDef, Surface3dDef, TangentAt, TangentAtTagged, VecEndpoint2d, VecEndpoint3d,
+    CurveBound, DataPoint, ExtremaMode, InequalityConstraint, InequalityOp, InfBound,
+    IntersectionSelector, IntervalBound, LineDef, LineRef, LineSpan, LineSpanKeyword, NodeKind,
+    PiecewiseBranch, Plane3d, Point3dDef, PointDef, PolarBound, RevolveAxis, RiemannMode,
+    ScanDirection, SceneNode, Solid3dDef, Surface3dDef, TangentAt, TangentAtTagged, VecEndpoint2d,
+    VecEndpoint3d,
 };
 use serde::{Deserialize, Serialize};
 pub use style::{
@@ -571,6 +572,46 @@ mod tests {
         assert!(matches!(
             scene_3d_heavy.validate(),
             Err(SceneError::LimitExceeded(_))
+        ));
+    }
+
+    #[test]
+    fn log_scale_validation_extended_markers_and_data_series() {
+        let ok_json = r#"{
+            "viewport": { "width": 540, "height": 360, "x_range": [0.01, 1000], "y_range": [-60, 5] },
+            "axes": { "x_scale": "log10", "y_scale": "linear", "grid": true },
+            "nodes": [
+                {
+                    "id": "ds",
+                    "kind": "data_series",
+                    "points": [{ "x": 1, "y": -3, "y_err": 0.5 }, { "x": 10, "y": -20 }],
+                    "connect": true,
+                    "marker": "circle_cross"
+                },
+                {
+                    "id": "p",
+                    "kind": "point",
+                    "def": { "type": "free", "x": 1, "y": -3 },
+                    "marker": "cross"
+                }
+            ]
+        }"#;
+        let scene = Scene::from_json_str(ok_json).expect("parses log10 and data_series");
+        scene.validate().expect("validates cleanly");
+
+        let bad_neg_log = ok_json.replace("[0.01, 1000]", "[-1, 100]");
+        assert!(matches!(
+            Scene::from_json_str(&bad_neg_log).unwrap().validate(),
+            Err(SceneError::InvalidAxes(_))
+        ));
+
+        let bad_lock = ok_json.replace(
+            r#""y_range": [-60, 5]"#,
+            r#""y_range": [-60, 5], "aspect_lock": true"#,
+        );
+        assert!(matches!(
+            Scene::from_json_str(&bad_lock).unwrap().validate(),
+            Err(SceneError::InvalidAxes(_))
         ));
     }
 }

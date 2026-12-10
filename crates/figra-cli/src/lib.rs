@@ -371,6 +371,68 @@ mod tests {
     }
 
     #[test]
+    fn stem_showcase_8_passes_without_fail() {
+        let path = format!(
+            "{}/../../fixtures/benchmark/stem_showcase_8.jsonl",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let raw = std::fs::read_to_string(&path).expect("stem_showcase_8.jsonl exists");
+        let (reports, summary) = evaluate_jsonl(&raw).expect("valid jsonl");
+        assert_eq!(summary.total, 8);
+        for r in &reports {
+            assert!(
+                r.compile_ok && r.runtime_ok,
+                "item {} failed compile/runtime: compile={:?}, runtime={:?}",
+                r.id,
+                r.compile.errors,
+                r.runtime_error
+            );
+            assert_ne!(
+                r.quality_status,
+                Some(QualityStatus::Fail),
+                "item {} failed quality audit: {:?}",
+                r.id,
+                r.quality
+            );
+        }
+        assert_eq!(summary.compile_fail, 0);
+        assert_eq!(summary.runtime_err, 0);
+        assert_eq!(summary.quality_fail, 0);
+        assert_eq!(summary.quality_pass, 8);
+    }
+
+    #[test]
+    fn stem_v03_4_passes_without_fail() {
+        let path = format!(
+            "{}/../../fixtures/benchmark/stem_v03_4.jsonl",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let raw = std::fs::read_to_string(&path).expect("stem_v03_4.jsonl exists");
+        let (reports, summary) = evaluate_jsonl(&raw).expect("valid jsonl");
+        assert_eq!(summary.total, 4);
+        for r in &reports {
+            assert!(
+                r.compile_ok && r.runtime_ok,
+                "item {} failed compile/runtime: compile={:?}, runtime={:?}",
+                r.id,
+                r.compile.errors,
+                r.runtime_error
+            );
+            assert_ne!(
+                r.quality_status,
+                Some(QualityStatus::Fail),
+                "item {} failed quality audit: {:?}",
+                r.id,
+                r.quality
+            );
+        }
+        assert_eq!(summary.compile_fail, 0);
+        assert_eq!(summary.runtime_err, 0);
+        assert_eq!(summary.quality_fail, 0);
+        assert_eq!(summary.quality_pass, 4);
+    }
+
+    #[test]
     fn calculus_26_benchmark_passes_without_fail() {
         let path = format!(
             "{}/../../fixtures/benchmark/calculus_26.jsonl",
@@ -467,6 +529,8 @@ mod tests {
             "calculus_26.jsonl",
             "math_suite_16.jsonl",
             "geometry_teaching_10.jsonl",
+            "stem_showcase_8.jsonl",
+            "stem_v03_4.jsonl",
         ] {
             let path = format!(
                 "{}/../../fixtures/benchmark/{bench}",

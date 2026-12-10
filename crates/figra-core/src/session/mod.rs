@@ -6,7 +6,8 @@ mod eval_3d;
 
 use crate::dag::{
     CompiledScene, CoreError, compute_nice_pi_step, compute_nice_step, format_clean_number,
-    format_pi_multiple, generate_step_ticks, is_pi_multiple_step,
+    format_pi_multiple, generate_log10_major_ticks, generate_log10_minor_grid, generate_step_ticks,
+    is_pi_multiple_step,
 };
 use crate::display::{
     DisplayItem, DisplayList, FillPaint, HitIndex, HitKind, HitResult, PathCommand, StrokePaint,
@@ -27,20 +28,21 @@ use crate::scene3d::{
     foot_on_line_3d, foot_on_plane_3d, project_faces_footprint, project_point_to_plane,
     push_occluder_face, solid_silhouette_segments, split_edge_visibility, trim_edge_end_3d,
 };
-use crate::viewport::ViewportTransform;
+use crate::viewport::{ViewportTransform, map_axis, unmap_axis};
 use figra_expr::{
     CompiledExpr, SampleOutput, SamplePoint, SamplerConfig, clip_polygon_half_plane,
     find_extremum_jet, find_roots, minimize_1d, sample_function_counted, sample_implicit_with_grad,
     sample_inequality_regions, sample_parametric_counted, sample_polar_counted,
 };
 use figra_scene::{
-    AngleMarkKind, AsymptoteKind, AxesConfig, AxesMode, BandSpan, BraceEndpoint, BraceSide,
-    Camera3D, CircleDef, ColorRole, ColorSpec, CurveBound, DashPattern, Direction8, ExprOrNum,
-    ExtremaMode, InequalityOp, InfBound, IntersectionSelector, IntervalBound, LabelAnchor,
-    LabelPlacement, LineDef, LineRef, LineSpan, LineSpanKeyword, NodeId, NodeKind, NodeLabel,
-    Point3dDef, PointDef, PointMarker, PolarBound, RevolveAxis, RiemannMode, ScalarRef,
-    ScanDirection, SceneNode, ScreenPoint, Solid3dDef, StrokeStyle, Surface3dDef, TangentAt,
-    TangentAtTagged, ThemeMode, TickSpec, VecEndpoint2d, VecEndpoint3d, Viewport, WorldPoint,
+    AngleMarkKind, AsymptoteKind, AxesConfig, AxesMode, AxisScale, BandSpan, BraceEndpoint,
+    BraceSide, Camera3D, CircleDef, ColorRole, ColorSpec, CurveBound, DashPattern, Direction8,
+    ExprOrNum, ExtremaMode, InequalityOp, InfBound, IntersectionSelector, IntervalBound,
+    LabelAnchor, LabelPlacement, LineDef, LineRef, LineSpan, LineSpanKeyword, NodeId, NodeKind,
+    NodeLabel, Point3dDef, PointDef, PointMarker, PointStyle, PolarBound, RevolveAxis, RiemannMode,
+    ScalarRef, ScanDirection, SceneNode, ScreenPoint, Solid3dDef, StrokeStyle, Surface3dDef,
+    TangentAt, TangentAtTagged, ThemeMode, TickSpec, VecEndpoint2d, VecEndpoint3d, Viewport,
+    WorldPoint,
 };
 use std::collections::{HashMap, HashSet, VecDeque};
 
@@ -208,6 +210,9 @@ pub enum EvaluatedNode {
         points: Vec<WorldPoint>,
         domain: [f64; 2],
     },
+    DataSeries {
+        points: Vec<(WorldPoint, Option<f64>)>,
+    },
 }
 
 pub struct SceneSession {
@@ -306,7 +311,11 @@ impl SceneSession {
                     NodeKind::InequalityRegion { .. }
                         | NodeKind::ScanArrow { .. }
                         | NodeKind::Point {
-                            def: PointDef::Intersection { .. },
+                            def: PointDef::Intersection { .. }
+                                | PointDef::FootOfPerpendicular {
+                                    to: LineRef::DrawnXAxis | LineRef::DrawnYAxis,
+                                    ..
+                                },
                             ..
                         }
                 )
@@ -391,7 +400,10 @@ impl SceneSession {
                 let param = match self.geo_cache.get(curve) {
                     Some(EvaluatedNode::Function { domain, .. }) => {
                         let [d0, d1] = domain.unwrap_or_else(|| {
-                            let tf = ViewportTransform::from_viewport(&self.viewport);
+                            let tf = ViewportTransform::from_viewport_with_axes(
+                                &self.viewport,
+                                self.compiled.scene.axes.as_ref(),
+                            );
                             tf.world_x_range
                         });
                         let (lo, hi) = if d0 <= d1 { (d0, d1) } else { (d1, d0) };
@@ -538,7 +550,22 @@ impl SceneSession {
         include_node_labels: bool,
     ) -> Result<RenderWithQuality, CoreError> {
         figra_scene::validate_viewport(&self.viewport)?;
-        let tf = ViewportTransform::from_viewport(&self.viewport);
+        if let Some(axes) = &self.compiled.scene.axes {
+            if axes.x_scale == AxisScale::Log10 && self.viewport.x_range[0] <= 0.0 {
+                return Err(CoreError::Scene(figra_scene::SceneError::InvalidAxes(
+                    "log10 x_scale requires x_range[0] > 0".to_owned(),
+                )));
+            }
+            if axes.y_scale == AxisScale::Log10 && self.viewport.y_range[0] <= 0.0 {
+                return Err(CoreError::Scene(figra_scene::SceneError::InvalidAxes(
+                    "log10 y_scale requires y_range[0] > 0".to_owned(),
+                )));
+            }
+        }
+        let tf = ViewportTransform::from_viewport_with_axes(
+            &self.viewport,
+            self.compiled.scene.axes.as_ref(),
+        );
         self.evaluate_dirty_nodes(&tf)?;
 
         let param_map = self.collect_param_map();
@@ -832,6 +859,40 @@ impl SceneSession {
                 p: WorldPoint::new(0.0, 0.0),
                 dir: [0.0, 1.0],
             }),
+            LineRef::DrawnXAxis => {
+                let y = if self
+                    .compiled
+                    .scene
+                    .axes
+                    .as_ref()
+                    .is_some_and(|a| a.y_scale == AxisScale::Log10)
+                {
+                    self.viewport.y_range[0]
+                } else {
+                    0.0_f64.clamp(self.viewport.y_range[0], self.viewport.y_range[1])
+                };
+                Ok(InfiniteLine {
+                    p: WorldPoint::new(0.0, y),
+                    dir: [1.0, 0.0],
+                })
+            }
+            LineRef::DrawnYAxis => {
+                let x = if self
+                    .compiled
+                    .scene
+                    .axes
+                    .as_ref()
+                    .is_some_and(|a| a.x_scale == AxisScale::Log10)
+                {
+                    self.viewport.x_range[0]
+                } else {
+                    0.0_f64.clamp(self.viewport.x_range[0], self.viewport.x_range[1])
+                };
+                Ok(InfiniteLine {
+                    p: WorldPoint::new(x, 0.0),
+                    dir: [0.0, 1.0],
+                })
+            }
             LineRef::Through([a, b]) => {
                 let pa = self.require_point(caller, a)?;
                 let pb = self.require_point(caller, b)?;

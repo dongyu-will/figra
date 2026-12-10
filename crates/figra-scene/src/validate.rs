@@ -1,6 +1,6 @@
 use crate::{
-    Camera3D, ColorSpec, DashPattern, FillPattern, FillStyle, NodeId, NodeKind, Projection3D,
-    Scene, SceneNode, Solid3dDef, StrokeStyle, Viewport,
+    AxesMode, AxisScale, Camera3D, ColorSpec, DashPattern, FillPattern, FillStyle, NodeId,
+    NodeKind, Projection3D, Scene, SceneNode, Solid3dDef, StrokeStyle, Viewport,
     limits::{
         MAX_3D_MESH_TRIANGLES, MAX_CENTROID_POINTS, MAX_CUSTOM_DASH_LEN, MAX_DISCRETE_POINTS,
         MAX_EXPLICIT_TICKS, MAX_INEQUALITY_CONSTRAINTS, MAX_LABEL_BYTES, MAX_NODES,
@@ -125,6 +125,34 @@ pub fn validate_scene_all(scene: &Scene) -> Vec<SceneError> {
         };
         check_ticks("x_ticks", &axes.x_ticks, &mut errors);
         check_ticks("y_ticks", &axes.y_ticks, &mut errors);
+        if (axes.x_scale == AxisScale::Log10 || axes.y_scale == AxisScale::Log10)
+            && axes.mode != AxesMode::Cartesian2d
+        {
+            errors.push(SceneError::InvalidAxes(
+                "log10 axis scale is only supported in cartesian_2d mode".to_owned(),
+            ));
+        }
+        if axes.x_scale == AxisScale::Log10
+            && !scene.viewport.auto_x
+            && scene.viewport.x_range[0] <= 0.0
+        {
+            errors.push(SceneError::InvalidAxes(
+                "log10 x_scale requires x_range[0] > 0".to_owned(),
+            ));
+        }
+        if axes.y_scale == AxisScale::Log10
+            && !scene.viewport.auto_y
+            && scene.viewport.y_range[0] <= 0.0
+        {
+            errors.push(SceneError::InvalidAxes(
+                "log10 y_scale requires y_range[0] > 0".to_owned(),
+            ));
+        }
+        if scene.viewport.aspect_lock && axes.x_scale != axes.y_scale {
+            errors.push(SceneError::InvalidAxes(
+                "aspect_lock cannot be combined with mixed linear/log10 axis scales".to_owned(),
+            ));
+        }
     }
 
     if scene.nodes.len() > MAX_NODES {
@@ -415,6 +443,44 @@ fn validate_finite_expr_or_num(
     Ok(())
 }
 
+fn validate_vec2_endpoint(
+    id: &str,
+    label: &str,
+    ep: &crate::VecEndpoint2d,
+    depth: usize,
+) -> Result<(), SceneError> {
+    if depth > 4 {
+        return Err(SceneError::InvalidNode {
+            node: id.to_owned(),
+            reason: format!("{label} endpoint nesting exceeds limit"),
+        });
+    }
+    match ep {
+        crate::VecEndpoint2d::World([x, y]) => {
+            validate_finite_expr_or_num(id, x, label)?;
+            validate_finite_expr_or_num(id, y, label)?;
+        }
+        crate::VecEndpoint2d::FrameOffset {
+            a,
+            b,
+            t,
+            along,
+            normal,
+        } => {
+            if !t.is_finite() || !along.is_finite() || !normal.is_finite() {
+                return Err(SceneError::InvalidNode {
+                    node: id.to_owned(),
+                    reason: format!("{label} frame offset parameters must be finite"),
+                });
+            }
+            validate_vec2_endpoint(id, label, a, depth + 1)?;
+            validate_vec2_endpoint(id, label, b, depth + 1)?;
+        }
+        crate::VecEndpoint2d::Node(_) => {}
+    }
+    Ok(())
+}
+
 fn validate_fill(id: &str, fill: &FillStyle) -> Result<(), SceneError> {
     validate_color(&fill.color)?;
     if !fill.opacity.is_finite() || !(0.0..=1.0).contains(&fill.opacity) {
@@ -632,10 +698,7 @@ fn validate_node_fields(node: &SceneNode) -> Result<(), SceneError> {
             ..
         } => {
             for (end_name, ep) in [("a", a), ("b", b)] {
-                if let crate::VecEndpoint2d::World([x, y]) = ep {
-                    validate_finite_expr_or_num(id, x, end_name)?;
-                    validate_finite_expr_or_num(id, y, end_name)?;
-                }
+                validate_vec2_endpoint(id, end_name, ep, 0)?;
             }
             validate_stroke(id, style)?;
             if !arrow_size_px.is_finite() || *arrow_size_px <= 0.0 {
@@ -1216,6 +1279,63 @@ fn validate_node_fields(node: &SceneNode) -> Result<(), SceneError> {
                     "node `{id}` step_plot point count {} exceeds limit ({MAX_DISCRETE_POINTS})",
                     points.len()
                 )));
+            }
+            validate_stroke(id, style)?;
+        }
+        NodeKind::DataSeries {
+            points,
+            point_style,
+            style,
+            basis,
+            ..
+        } => {
+            if node.interactive {
+                return Err(SceneError::InvalidNode {
+                    node: id.clone(),
+                    reason: "data_series does not support `interactive` dragging".to_owned(),
+                });
+            }
+            if let Some([a, b]) = basis {
+                validate_vec2_endpoint(id, "basis_a", a, 0)?;
+                validate_vec2_endpoint(id, "basis_b", b, 0)?;
+            }
+            if points.is_empty() {
+                return Err(SceneError::InvalidNode {
+                    node: id.clone(),
+                    reason: "data_series requires at least one point".to_owned(),
+                });
+            }
+            if points.len() > MAX_DISCRETE_POINTS {
+                return Err(SceneError::LimitExceeded(format!(
+                    "node `{id}` data_series point count {} exceeds limit ({MAX_DISCRETE_POINTS})",
+                    points.len()
+                )));
+            }
+            for pt in points {
+                validate_finite_expr_or_num(id, &pt.x, "x")?;
+                validate_finite_expr_or_num(id, &pt.y, "y")?;
+                if let Some(err) = &pt.y_err {
+                    validate_finite_expr_or_num(id, err, "y_err")?;
+                    if let crate::ExprOrNum::Num(v) = err
+                        && *v < 0.0
+                    {
+                        return Err(SceneError::InvalidNode {
+                            node: id.clone(),
+                            reason: "data_series y_err must be non-negative".to_owned(),
+                        });
+                    }
+                }
+            }
+            validate_color(&point_style.color)?;
+            if let Some(sc) = &point_style.stroke_color {
+                validate_color(sc)?;
+            }
+            if !point_style.radius_px.is_finite() || point_style.radius_px <= 0.0 {
+                return Err(SceneError::InvalidNode {
+                    node: id.clone(),
+                    reason: "data_series point_style radius_px must be positive and finite"
+                        .to_owned(),
+                });
             }
             validate_stroke(id, style)?;
         }

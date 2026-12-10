@@ -535,12 +535,7 @@ impl SceneSession {
                             radius_px: style.radius_px,
                             shape: *marker,
                             fill: style.color.clone(),
-                            stroke: style.stroke_color.as_ref().map(|c| StrokePaint {
-                                color: c.clone(),
-                                width: 1.5,
-                                dash: DashPattern::Solid,
-                                opacity: 1.0,
-                            }),
+                            stroke: crate::session::emit_2d::point_marker_stroke(*marker, style),
                         });
                     }
                     if let Some(lbl) = &node.label {

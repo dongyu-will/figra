@@ -800,6 +800,52 @@ impl SceneSession {
                     domain: dom,
                 })
             }
+            NodeKind::DataSeries { points, basis, .. } => {
+                let frame = match basis {
+                    Some([ba, bb]) => {
+                        let pa = self.eval_vec2_endpoint(id, ba, params)?;
+                        let pb = self.eval_vec2_endpoint(id, bb, params)?;
+                        let dx = pb.x - pa.x;
+                        let dy = pb.y - pa.y;
+                        let len = dx.hypot(dy);
+                        Some((pa, dx, dy, len))
+                    }
+                    None => None,
+                };
+                let mut out = Vec::with_capacity(points.len());
+                for pt in points {
+                    let x = self.eval_expr_or_num(id, &pt.x, params)?;
+                    let y = self.eval_expr_or_num(id, &pt.y, params)?;
+                    let y_err = match &pt.y_err {
+                        Some(err_expr) => {
+                            let err = self.eval_expr_or_num(id, err_expr, params)?;
+                            if !err.is_finite() || err < 0.0 {
+                                return Err(CoreError::Eval {
+                                    node: id.to_owned(),
+                                    reason: "data_series y_err must be finite and non-negative"
+                                        .to_owned(),
+                                });
+                            }
+                            Some(err)
+                        }
+                        None => None,
+                    };
+                    let wp = match frame {
+                        Some((pa, dx, dy, len)) => {
+                            if len < 1e-9 {
+                                WorldPoint::new(pa.x + x * dx, pa.y + x * dy)
+                            } else {
+                                let nx = -dy / len;
+                                let ny = dx / len;
+                                WorldPoint::new(pa.x + x * dx + y * nx, pa.y + x * dy + y * ny)
+                            }
+                        }
+                        None => WorldPoint::new(x, y),
+                    };
+                    out.push((wp, y_err));
+                }
+                Ok(EvaluatedNode::DataSeries { points: out })
+            }
         }
     }
 
@@ -814,6 +860,33 @@ impl SceneSession {
                 self.eval_expr_or_num(caller, x, params)?,
                 self.eval_expr_or_num(caller, y, params)?,
             )),
+            VecEndpoint2d::FrameOffset {
+                a,
+                b,
+                t,
+                along,
+                normal,
+            } => {
+                let pa = self.eval_vec2_endpoint(caller, a, params)?;
+                let pb = self.eval_vec2_endpoint(caller, b, params)?;
+                let dx = pb.x - pa.x;
+                let dy = pb.y - pa.y;
+                let len = dx.hypot(dy);
+                let px = pa.x + *t * dx;
+                let py = pa.y + *t * dy;
+                if len < 1e-9 {
+                    Ok(WorldPoint::new(px, py))
+                } else {
+                    let ux = dx / len;
+                    let uy = dy / len;
+                    let nx = -uy;
+                    let ny = ux;
+                    Ok(WorldPoint::new(
+                        px + *along * ux + *normal * nx,
+                        py + *along * uy + *normal * ny,
+                    ))
+                }
+            }
             VecEndpoint2d::Node(nid) => self.require_point(caller, nid),
         }
     }

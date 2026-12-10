@@ -9,11 +9,11 @@ use super::tokens::{
 use crate::error::{DslError, suggest_closest};
 use figra_scene::{
     AngleMarkKind, AsymptoteKind, BandSpan, BraceEndpoint, BraceSide, CalloutStyle, CircleDef,
-    ColorRole, ColorSpec, CurveBound, DashPattern, ExprOrNum, ExtremaMode, InequalityConstraint,
-    InequalityOp, InfBound, IntersectionSelector, IntervalBound, LabelAnchor, LabelPlacement,
-    LineDef, LineRef, NodeId, NodeKind, PiecewiseBranch, PointCoordRef, PointDef, PointMarker,
-    PointStyle, PolarBound, RiemannMode, ScalarRef, ScanDirection, SceneNode, StrokeStyle,
-    TangentAt, TangentAtTagged, VecEndpoint2d,
+    ColorRole, ColorSpec, CurveBound, DashPattern, DataPoint, ExprOrNum, ExtremaMode,
+    InequalityConstraint, InequalityOp, InfBound, IntersectionSelector, IntervalBound, LabelAnchor,
+    LabelPlacement, LineDef, LineRef, NodeId, NodeKind, PiecewiseBranch, PointCoordRef, PointDef,
+    PointMarker, PointStyle, PolarBound, RiemannMode, ScalarRef, ScanDirection, SceneNode,
+    StrokeStyle, TangentAt, TangentAtTagged, VecEndpoint2d,
 };
 use std::collections::HashSet;
 
@@ -1184,10 +1184,10 @@ pub(super) fn parse_point_stmt(
             });
         };
         if dx {
-            add_drop(LineRef::XAxis);
+            add_drop(LineRef::DrawnXAxis);
         }
         if dy {
-            add_drop(LineRef::YAxis);
+            add_drop(LineRef::DrawnYAxis);
         }
     }
 
@@ -2247,4 +2247,222 @@ pub(super) fn parse_vector2d_stmt(
         },
         attrs,
     ))
+}
+
+fn parse_data_point_list(s: &str, line: usize) -> Result<Vec<DataPoint>, DslError> {
+    let t = s.trim();
+    let inner = t
+        .strip_prefix('[')
+        .and_then(|x| x.strip_suffix(']'))
+        .ok_or_else(|| {
+            DslError::new(
+                line,
+                1,
+                "expected point list `[(x1, y1), ...]` or `[(x1, y1, err1), ...]`",
+            )
+        })?;
+    let mut out = Vec::new();
+    for item in split_top_level(inner, ',') {
+        let item = item.trim();
+        if item.is_empty() {
+            continue;
+        }
+        let coords = strip_parens(item).ok_or_else(|| {
+            DslError::new(line, 1, format!("expected `(x, y)` pair, got `{item}`"))
+        })?;
+        let p = split_top_level(coords, ',');
+        if p.len() != 2 && p.len() != 3 {
+            return Err(DslError::new(
+                line,
+                1,
+                format!("expected `(x, y)` or `(x, y, y_err)`, got `{item}`"),
+            ));
+        }
+        out.push(DataPoint {
+            x: parse_expr_or_num(p[0]),
+            y: parse_expr_or_num(p[1]),
+            y_err: p.get(2).map(|e| parse_expr_or_num(e)),
+        });
+    }
+    Ok(out)
+}
+
+pub(super) fn parse_data_series_stmt(
+    rest: &str,
+    connect: bool,
+    line: usize,
+    declared_ids: &HashSet<String>,
+    ctx: &mut DesugarCtx,
+) -> Result<SceneNode, DslError> {
+    let (body, attrs) = split_body_and_attrs(rest, line)?;
+    let (id, rhs) = split_opt_eq(&body, ctx, declared_ids);
+    let points = parse_data_point_list(rhs, line)?;
+    let default_color = if connect {
+        ColorRole::PrimaryCurve
+    } else {
+        ColorRole::Accent
+    };
+    let style = attrs.to_stroke(default_color);
+    let marker = attrs.marker.unwrap_or(if connect {
+        PointMarker::None
+    } else {
+        PointMarker::Solid
+    });
+    let point_style = PointStyle {
+        color: style.color.clone(),
+        stroke_color: PointStyle::default().stroke_color,
+        radius_px: attrs
+            .radius
+            .or(attrs.dot_radius)
+            .unwrap_or(if connect { 3.6 } else { 4.0 }),
+    };
+    Ok(make_node(
+        &id,
+        NodeKind::DataSeries {
+            points,
+            connect,
+            marker,
+            point_style,
+            style,
+            basis: None,
+        },
+        attrs,
+    ))
+}
+
+pub(super) fn parse_spring_stmt(
+    rest: &str,
+    line: usize,
+    declared_ids: &HashSet<String>,
+    ctx: &mut DesugarCtx,
+) -> Result<SceneNode, DslError> {
+    let (body, attrs) = split_body_and_attrs(rest, line)?;
+    let (id, rhs) = split_opt_eq(&body, ctx, declared_ids);
+    let (a_s, b_s) = rhs
+        .split_once("--")
+        .ok_or_else(|| DslError::new(line, 1, "expected `spring [<id> =] <A> -- <B>`"))?;
+    let a = parse_vec2_endpoint(a_s, line)?;
+    let b = parse_vec2_endpoint(b_s, line)?;
+
+    let coils = attrs.coils.unwrap_or(6).clamp(1, 32);
+    let amp = attrs.amp.unwrap_or(0.18).abs();
+    let lead = 0.12_f64;
+    let body_frac = 1.0 - 2.0 * lead;
+    let peaks = 2 * coils;
+
+    let mut points = Vec::with_capacity(peaks + 4);
+    let push_local = |pts: &mut Vec<DataPoint>, t: f64, off: f64| {
+        pts.push(DataPoint {
+            x: ExprOrNum::Num(t),
+            y: ExprOrNum::Num(off),
+            y_err: None,
+        });
+    };
+    push_local(&mut points, 0.0, 0.0);
+    push_local(&mut points, lead, 0.0);
+    for k in 0..peaks {
+        let t = lead + ((k as f64 + 0.5) / peaks as f64) * body_frac;
+        let off = if k % 2 == 0 { amp } else { -amp };
+        push_local(&mut points, t, off);
+    }
+    push_local(&mut points, 1.0 - lead, 0.0);
+    push_local(&mut points, 1.0, 0.0);
+
+    let style = attrs.to_stroke(ColorRole::PrimaryCurve);
+    Ok(make_node(
+        &id,
+        NodeKind::DataSeries {
+            points,
+            connect: true,
+            marker: PointMarker::None,
+            point_style: PointStyle::default(),
+            style,
+            basis: Some([a, b]),
+        },
+        attrs,
+    ))
+}
+
+pub(super) fn parse_ground_stmt(
+    rest: &str,
+    line: usize,
+    declared_ids: &HashSet<String>,
+    ctx: &mut DesugarCtx,
+) -> Result<Vec<SceneNode>, DslError> {
+    let (body, attrs) = split_body_and_attrs(rest, line)?;
+    let (id, rhs) = split_opt_eq(&body, ctx, declared_ids);
+    let (a_s, b_s) = rhs
+        .split_once("--")
+        .ok_or_else(|| DslError::new(line, 1, "expected `ground [<id> =] <A> -- <B>`"))?;
+    let a = parse_vec2_endpoint(a_s, line)?;
+    let b = parse_vec2_endpoint(b_s, line)?;
+
+    let hatch_n = attrs.n.unwrap_or(7).clamp(2, 32);
+    let amp = attrs.amp.unwrap_or(0.22).abs();
+    let side_sign = match attrs.side.unwrap_or(BraceSide::Right) {
+        BraceSide::Right => 1.0_f64,
+        BraceSide::Left => -1.0_f64,
+    };
+    let z_index = attrs.z_index;
+    let style = attrs.to_stroke(ColorRole::Axis);
+    let hatch_style = StrokeStyle {
+        color: style.color.clone(),
+        width: (style.width * 0.72).max(1.0),
+        dash: DashPattern::Solid,
+        opacity: (style.opacity * 0.8).clamp(0.1, 1.0),
+    };
+
+    let mut out = Vec::with_capacity(hatch_n + 1);
+    out.push(make_node(
+        &id,
+        NodeKind::Segment {
+            a: a.clone(),
+            b: b.clone(),
+            arrow_start: false,
+            arrow_end: false,
+            arrow_size_px: 7.5,
+            ticks: 0,
+            parallel_marks: 0,
+            style,
+        },
+        attrs,
+    ));
+
+    let along_tip = -0.65 * amp;
+    let normal_tip = -side_sign * 0.75 * amp;
+    for i in 0..hatch_n {
+        let t = 0.08 + 0.84 * (i as f64 / (hatch_n - 1).max(1) as f64);
+        let hid = ctx.next_anon(declared_ids, &out);
+        out.push(SceneNode {
+            id: NodeId(hid),
+            visible: true,
+            interactive: false,
+            z_index,
+            label: None,
+            kind: NodeKind::Segment {
+                a: VecEndpoint2d::FrameOffset {
+                    a: Box::new(a.clone()),
+                    b: Box::new(b.clone()),
+                    t,
+                    along: 0.0,
+                    normal: 0.0,
+                },
+                b: VecEndpoint2d::FrameOffset {
+                    a: Box::new(a.clone()),
+                    b: Box::new(b.clone()),
+                    t,
+                    along: along_tip,
+                    normal: normal_tip,
+                },
+                arrow_start: false,
+                arrow_end: false,
+                arrow_size_px: 7.5,
+                ticks: 0,
+                parallel_marks: 0,
+                style: hatch_style.clone(),
+            },
+        });
+    }
+
+    Ok(out)
 }

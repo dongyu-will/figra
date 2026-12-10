@@ -168,29 +168,104 @@ function paintCanvasItem(
         ctx.fill();
         ctx.globalAlpha = 1;
       }
-      ctx.beginPath();
-      ctx.arc(item.center.x, item.center.y, item.radius_px, 0, Math.PI * 2);
+      const r = item.radius_px;
+      const cx = item.center.x;
+      const cy = item.center.y;
+      const symColor = resolveColor(item.stroke ? item.stroke.color : item.fill, dl.theme);
+      const fillHollowBg = () => {
+        if (options.transparent) {
+          ctx.save();
+          ctx.globalCompositeOperation = 'destination-out';
+          ctx.fill();
+          ctx.restore();
+        } else {
+          ctx.fillStyle = resolveColor(dl.background, dl.theme);
+          ctx.fill();
+        }
+      };
+      const strokeOutline = () => {
+        if (item.stroke) {
+          ctx.globalAlpha = item.stroke.opacity;
+          ctx.strokeStyle = resolveColor(item.stroke.color, dl.theme);
+          ctx.lineWidth = item.stroke.width;
+          ctx.stroke();
+          ctx.globalAlpha = 1;
+        } else if (item.shape === 'hollow') {
+          ctx.strokeStyle = resolveColor(item.fill, dl.theme);
+          ctx.lineWidth = 1.8;
+          ctx.stroke();
+        }
+      };
+
       if (item.shape === 'solid') {
+        ctx.beginPath();
+        ctx.arc(cx, cy, r, 0, Math.PI * 2);
         ctx.fillStyle = resolveColor(item.fill, dl.theme);
         ctx.fill();
-      } else if (options.transparent) {
-        ctx.save();
-        ctx.globalCompositeOperation = 'destination-out';
-        ctx.fill();
-        ctx.restore();
-      } else {
-        ctx.fillStyle = resolveColor(dl.background, dl.theme);
-        ctx.fill();
-      }
-      if (item.stroke) {
-        ctx.globalAlpha = item.stroke.opacity;
-        ctx.strokeStyle = resolveColor(item.stroke.color, dl.theme);
-        ctx.lineWidth = item.stroke.width;
-        ctx.stroke();
+        strokeOutline();
       } else if (item.shape === 'hollow') {
-        ctx.strokeStyle = resolveColor(item.fill, dl.theme);
-        ctx.lineWidth = 1.8;
+        ctx.beginPath();
+        ctx.arc(cx, cy, r, 0, Math.PI * 2);
+        fillHollowBg();
+        strokeOutline();
+      } else if (item.shape === 'square') {
+        const half = r * 0.88;
+        ctx.beginPath();
+        ctx.rect(cx - half, cy - half, half * 2, half * 2);
+        ctx.fillStyle = resolveColor(item.fill, dl.theme);
+        ctx.fill();
+        strokeOutline();
+      } else if (item.shape === 'cross') {
+        const d = r * 0.85;
+        ctx.beginPath();
+        ctx.moveTo(cx - d, cy - d);
+        ctx.lineTo(cx + d, cy + d);
+        ctx.moveTo(cx - d, cy + d);
+        ctx.lineTo(cx + d, cy - d);
+        ctx.strokeStyle = symColor;
+        ctx.lineWidth = Math.max(1.6, Math.min(2.6, r * 0.42));
+        ctx.lineCap = 'round';
         ctx.stroke();
+        ctx.lineCap = 'butt';
+      } else if (item.shape === 'plus') {
+        ctx.beginPath();
+        ctx.moveTo(cx - r, cy);
+        ctx.lineTo(cx + r, cy);
+        ctx.moveTo(cx, cy - r);
+        ctx.lineTo(cx, cy + r);
+        ctx.strokeStyle = symColor;
+        ctx.lineWidth = Math.max(1.6, Math.min(2.6, r * 0.42));
+        ctx.lineCap = 'round';
+        ctx.stroke();
+        ctx.lineCap = 'butt';
+      } else if (item.shape === 'circle_cross') {
+        ctx.beginPath();
+        ctx.arc(cx, cy, r, 0, Math.PI * 2);
+        fillHollowBg();
+        ctx.strokeStyle = symColor;
+        ctx.lineWidth = 1.6;
+        ctx.stroke();
+        const d = r * 0.68;
+        ctx.beginPath();
+        ctx.moveTo(cx - d, cy - d);
+        ctx.lineTo(cx + d, cy + d);
+        ctx.moveTo(cx - d, cy + d);
+        ctx.lineTo(cx + d, cy - d);
+        ctx.lineWidth = 1.5;
+        ctx.lineCap = 'round';
+        ctx.stroke();
+        ctx.lineCap = 'butt';
+      } else if (item.shape === 'circle_dot') {
+        ctx.beginPath();
+        ctx.arc(cx, cy, r, 0, Math.PI * 2);
+        fillHollowBg();
+        ctx.strokeStyle = symColor;
+        ctx.lineWidth = 1.6;
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.arc(cx, cy, Math.max(1.4, r * 0.34), 0, Math.PI * 2);
+        ctx.fillStyle = symColor;
+        ctx.fill();
       }
       break;
     }

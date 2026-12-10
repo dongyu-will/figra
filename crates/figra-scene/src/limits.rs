@@ -125,6 +125,10 @@ pub fn estimate_node_work_units(node: &SceneNode) -> usize {
         NodeKind::Polygon3d { vertices, .. } => vertices.len().saturating_mul(4),
         NodeKind::RiemannSum { n, .. } => n.saturating_mul(4),
         NodeKind::Curve3d { steps, .. } => steps.saturating_mul(4),
+        NodeKind::StemPlot { points, .. } | NodeKind::StepPlot { points, .. } => {
+            points.len().max(1)
+        }
+        NodeKind::DataSeries { points, .. } => points.len().max(1),
         _ => 16,
     }
 }

@@ -3,7 +3,9 @@ use super::tokens::{
     split_space_tokens, split_top_level, strip_call, strip_parens, unquote,
 };
 use crate::error::DslError;
-use figra_scene::{AxesConfig, AxesMode, Camera3D, Projection3D, TickMark, TickSpec, Viewport};
+use figra_scene::{
+    AxesConfig, AxesMode, AxisScale, Camera3D, Projection3D, TickMark, TickSpec, Viewport,
+};
 
 pub(super) fn parse_size(rest: &str, line: usize, vp: &mut Viewport) -> Result<(), DslError> {
     let tokens: Vec<&str> = if rest.contains('x') && !rest.contains(' ') {
@@ -100,6 +102,8 @@ pub(super) fn parse_range(rest: &str, line: usize, vp: &mut Viewport) -> Result<
 pub(super) fn dsl_default_axes() -> AxesConfig {
     AxesConfig {
         mode: AxesMode::Cartesian2d,
+        x_scale: AxisScale::Linear,
+        y_scale: AxisScale::Linear,
         show_axes: true,
         grid: true,
         arrows: true,
@@ -137,6 +141,24 @@ pub(super) fn parse_axes(rest: &str, line: usize) -> Result<Option<AxesConfig>, 
             }
             "on" | "cartesian" => {
                 cfg.mode = AxesMode::Cartesian2d;
+                continue;
+            }
+            "semilogx" => {
+                cfg.mode = AxesMode::Cartesian2d;
+                cfg.x_scale = AxisScale::Log10;
+                cfg.y_scale = AxisScale::Linear;
+                continue;
+            }
+            "semilogy" => {
+                cfg.mode = AxesMode::Cartesian2d;
+                cfg.x_scale = AxisScale::Linear;
+                cfg.y_scale = AxisScale::Log10;
+                continue;
+            }
+            "loglog" => {
+                cfg.mode = AxesMode::Cartesian2d;
+                cfg.x_scale = AxisScale::Log10;
+                cfg.y_scale = AxisScale::Log10;
                 continue;
             }
             "xy" | "labeled" => {
@@ -204,6 +226,8 @@ pub(super) fn parse_axes(rest: &str, line: usize) -> Result<Option<AxesConfig>, 
                 cfg.y_ticks = spec;
             }
             "font_size" => cfg.font_size = parse_f64(v, line, "font_size")?,
+            "xscale" => cfg.x_scale = parse_axis_scale(v, line, "xscale")?,
+            "yscale" => cfg.y_scale = parse_axis_scale(v, line, "yscale")?,
             other => {
                 return Err(DslError::new(
                     line,
@@ -231,6 +255,18 @@ pub(super) fn parse_axes(rest: &str, line: usize) -> Result<Option<AxesConfig>, 
         }
     }
     Ok(Some(cfg))
+}
+
+fn parse_axis_scale(v: &str, line: usize, key: &str) -> Result<AxisScale, DslError> {
+    match v.trim() {
+        "linear" => Ok(AxisScale::Linear),
+        "log" | "log10" => Ok(AxisScale::Log10),
+        other => Err(DslError::new(
+            line,
+            1,
+            format!("invalid {key} `{other}` (expected `linear` or `log10`)"),
+        )),
+    }
 }
 
 pub(super) fn parse_ticks(v: &str, line: usize) -> Result<TickSpec, DslError> {

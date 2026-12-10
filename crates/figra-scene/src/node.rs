@@ -432,6 +432,27 @@ pub enum NodeKind {
         #[serde(default)]
         style: StrokeStyle,
     },
+    DataSeries {
+        points: Vec<DataPoint>,
+        #[serde(default)]
+        connect: bool,
+        #[serde(default)]
+        marker: PointMarker,
+        #[serde(default)]
+        point_style: PointStyle,
+        #[serde(default)]
+        style: StrokeStyle,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        basis: Option<[VecEndpoint2d; 2]>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DataPoint {
+    pub x: ExprOrNum,
+    pub y: ExprOrNum,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub y_err: Option<ExprOrNum>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -511,6 +532,8 @@ pub enum PointDef {
 pub enum LineRef {
     XAxis,
     YAxis,
+    DrawnXAxis,
+    DrawnYAxis,
     Node(NodeId),
     Through([NodeId; 2]),
 }
@@ -955,6 +978,15 @@ pub enum ScanDirection {
 #[serde(untagged)]
 pub enum VecEndpoint2d {
     World([ExprOrNum; 2]),
+    FrameOffset {
+        a: Box<VecEndpoint2d>,
+        b: Box<VecEndpoint2d>,
+        t: f64,
+        #[serde(default)]
+        along: f64,
+        #[serde(default)]
+        normal: f64,
+    },
     Node(NodeId),
 }
 
@@ -1052,12 +1084,8 @@ impl SceneNode {
                 }
             },
             NodeKind::Segment { a, b, .. } => {
-                if let VecEndpoint2d::Node(id) = a {
-                    refs.push(id);
-                }
-                if let VecEndpoint2d::Node(id) = b {
-                    refs.push(id);
-                }
+                push_vec2_refs(&mut refs, a);
+                push_vec2_refs(&mut refs, b);
             }
             NodeKind::Line { def, .. } => match def {
                 LineDef::Through { a, b } => {
@@ -1195,6 +1223,12 @@ impl SceneNode {
             | NodeKind::Curve3d { .. }
             | NodeKind::StemPlot { .. }
             | NodeKind::StepPlot { .. } => {}
+            NodeKind::DataSeries { basis, .. } => {
+                if let Some([a, b]) = basis {
+                    push_vec2_refs(&mut refs, a);
+                    push_vec2_refs(&mut refs, b);
+                }
+            }
             NodeKind::Projection3d { target, .. } => refs.push(target),
             NodeKind::ScanArrow { region, .. } => refs.push(region),
         }
@@ -1202,9 +1236,20 @@ impl SceneNode {
     }
 }
 
+fn push_vec2_refs<'a>(refs: &mut Vec<&'a NodeId>, ep: &'a VecEndpoint2d) {
+    match ep {
+        VecEndpoint2d::World(_) => {}
+        VecEndpoint2d::Node(id) => refs.push(id),
+        VecEndpoint2d::FrameOffset { a, b, .. } => {
+            push_vec2_refs(refs, a);
+            push_vec2_refs(refs, b);
+        }
+    }
+}
+
 fn push_line_ref<'a>(refs: &mut Vec<&'a NodeId>, line: &'a LineRef) {
     match line {
-        LineRef::XAxis | LineRef::YAxis => {}
+        LineRef::XAxis | LineRef::YAxis | LineRef::DrawnXAxis | LineRef::DrawnYAxis => {}
         LineRef::Node(id) => refs.push(id),
         LineRef::Through([a, b]) => {
             refs.push(a);

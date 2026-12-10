@@ -67,6 +67,7 @@ pub(super) const ATTR_KEYS: &[&str] = &[
     "n",
     "mode",
     "from",
+    "coils",
 ];
 
 const ATTR_KEY_ALIASES: &[&str] = &["c", "f", "op", "fop", "w", "lbl"];
@@ -76,6 +77,11 @@ const BARE_ATTR_FLAGS: &[&str] = &[
     "dotted",
     "hollow",
     "nomarker",
+    "cross",
+    "plus",
+    "square",
+    "otimes",
+    "odot",
     "interactive",
     "arrow",
     "caps",
@@ -171,6 +177,7 @@ pub(super) struct ParsedAttrs {
     pub(super) n: Option<usize>,
     pub(super) mode: Option<RiemannMode>,
     pub(super) from: Option<String>,
+    pub(super) coils: Option<usize>,
 }
 
 impl ParsedAttrs {
@@ -332,6 +339,26 @@ pub(super) fn parse_attrs(segs: &[&str], line: usize) -> Result<ParsedAttrs, Dsl
             }
             "nomarker" => {
                 out.marker = Some(PointMarker::None);
+                continue;
+            }
+            "cross" => {
+                out.marker = Some(PointMarker::Cross);
+                continue;
+            }
+            "plus" => {
+                out.marker = Some(PointMarker::Plus);
+                continue;
+            }
+            "square" => {
+                out.marker = Some(PointMarker::Square);
+                continue;
+            }
+            "otimes" => {
+                out.marker = Some(PointMarker::CircleCross);
+                continue;
+            }
+            "odot" => {
+                out.marker = Some(PointMarker::CircleDot);
                 continue;
             }
             "interactive" => {
@@ -610,6 +637,19 @@ pub(super) fn parse_attrs(segs: &[&str], line: usize) -> Result<ParsedAttrs, Dsl
                 });
             }
             "from" => out.from = Some(unquote(val)),
+            "coils" => {
+                let c = val.parse::<usize>().map_err(|_| {
+                    DslError::new(line, 1, format!("invalid coils `{val}` (expected 1..=32)"))
+                })?;
+                if !(1..=32).contains(&c) {
+                    return Err(DslError::new(
+                        line,
+                        1,
+                        format!("coils `{c}` out of range (expected 1..=32)"),
+                    ));
+                }
+                out.coils = Some(c);
+            }
             _ => {
                 return Err(DslError::new(line, 1, format!("unknown attribute `{key}`"))
                     .with_code("E_UNKNOWN_OPTION")
@@ -664,13 +704,20 @@ pub(super) fn parse_dash(s: &str, line: usize) -> Result<DashPattern, DslError> 
 
 pub(super) fn parse_marker(s: &str, line: usize) -> Result<PointMarker, DslError> {
     match s.trim() {
-        "solid" => Ok(PointMarker::Solid),
-        "hollow" => Ok(PointMarker::Hollow),
+        "solid" | "filled" => Ok(PointMarker::Solid),
+        "hollow" | "open" => Ok(PointMarker::Hollow),
         "none" => Ok(PointMarker::None),
+        "cross" | "x" => Ok(PointMarker::Cross),
+        "plus" | "+" => Ok(PointMarker::Plus),
+        "square" | "sq" => Ok(PointMarker::Square),
+        "circle_cross" | "otimes" => Ok(PointMarker::CircleCross),
+        "circle_dot" | "odot" => Ok(PointMarker::CircleDot),
         _ => Err(DslError::new(
             line,
             1,
-            format!("invalid marker `{s}` (expected solid, hollow, or none)"),
+            format!(
+                "invalid marker `{s}` (expected solid, hollow, none, cross, plus, square, otimes, or odot)"
+            ),
         )),
     }
 }

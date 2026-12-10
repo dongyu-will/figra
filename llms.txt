@@ -20,7 +20,7 @@ Figra is an AI-native declarative math & STEM scientific diagram language and pu
 ### Global Directives
 ```text
 range auto                       # or: range x=-3..3 y=auto lock (omit `size` to use 560x360 default)
-axes xy ticks                    # opt-in preset (`x="x" y="y" origin="O" ticks=auto`); omit `axes` for 0 text; supports `nogrid`/`noticks`/`noarrows`, `xticks=pi`, `axes polar`, `axes numberline [xy]`
+axes xy ticks                    # opt-in preset (`x="x" y="y" origin="O" ticks=auto`); omit `axes` for 0 text; supports `nogrid`/`noticks`/`noarrows`, `xticks=pi`, `axes polar`, `axes semilogx|semilogy|loglog`, `axes numberline [xy]`
 camera auto yaw=-52 pitch=24     # optional for 3D (auto-enabled when 3D nodes appear, and 2D axes auto-off unless `axes` is set); supports `ortho`/`persp`, `axes`/`noaxes`
 param a = 1.0 in -2..2 step 0.05
 ```
@@ -49,7 +49,7 @@ vector_field vf: (-y, x), grid=11x11, normalize
 point P = (1, 1), "P", pos=ne, radius=4.5, drops=xy    # drops=x|y|xy; bare `"label"` sets label text
 point Q = on(f, a), c=accent
 point I = intersect(f, g, nearest(2, 3)), "I"          # selectors: unique|leftmost|rightmost|topmost|bottommost|index(i)|bracket(lo..hi)|nearest(x,y)
-point H = foot(P, x_axis), hollow                      # bare flags: dashed|dotted|hollow|nomarker|arrow|interactive|caps|nocaps|wireframe|nowireframe|normalize
+point H = foot(P, x_axis), hollow                      # bare flags: dashed|dotted|hollow|nomarker|cross|plus|square|otimes|odot|arrow|interactive|caps|nocaps|wireframe|nowireframe|normalize
 point M = lerp(A, B, 0.3)                              # also mid(A,B), polar([O,] r, theta), reflect(P, line), rotate(P, C, ang)
 point G = centroid(A, B, C)                            # centroid, circumcenter, incenter, orthocenter
 tangent of f at Q, span=0.8, c=accent                  # ID optional on decorative/single-use nodes
@@ -64,6 +64,10 @@ brace (O, H), side=right, offset=12, "x"
 callout at P "local max", pos=ne, offset=28
 pmf [(0, 0.25), (1, 0.5), (2, 0.25)], "P(X=k)"
 cdf [(0, 0.25), (1, 0.75), (2, 1.0)] on -1..3, "F(x)"
+scatter [(0.5, 4.1, 0.3), (1.0, 3.2, 0.25)], square, c=accent    # general scatter with optional 3rd y_err
+polyline [(0.01, 0), (1, 0), (100, -40)], dashed, c=aux            # general polyline (supports marker=...)
+spring Wall -- Mass, coils=7, amp=0.18, c=primary                  # physics coil spring sugar
+ground (-0.1, 0) -- (4.0, 0), n=10, side=right                     # ground/wall hatch support sugar
 vector (3, 2), "\\vec{a}"                              # or: vector A -> B (ID optional)
 slope_field dy/dx = y - x, grid=14x12, c=aux
 interval [0..2), level=0.7

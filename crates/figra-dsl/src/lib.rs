@@ -833,4 +833,141 @@ mod tests {
             rep_fbd.quality
         );
     }
+
+    #[test]
+    fn v03_semilog_markers_data_series_and_physics_sugar_compile_and_render() {
+        let dsl = r#"
+            range x=0.01..1000 y=auto
+            axes semilogx x="\\omega" y="|H|" ticks=auto
+            f(x) = -10*log10(1 + x^2) on 0.01..1000, "Bode"
+            point P = (1, -3.01), marker=cross, c=accent, "P"
+            point Q = (10, -20.04), otimes, c=secondary, "Q"
+            scatter [(0.1, -0.04, 0.5), (1, -3.0, 0.8), (10, -20.0, 1.2)], square, c=primary
+            polyline [(0.01, 0), (1, 0), (1000, -60)], dashed, c=aux
+        "#;
+        let scene = compile_dsl(dsl).expect("v0.3 semilog + data_series compiles");
+        let axes = scene.axes.as_ref().unwrap();
+        assert_eq!(axes.x_scale, figra_scene::AxisScale::Log10);
+        assert_eq!(axes.y_scale, figra_scene::AxisScale::Linear);
+        let mut sess = SceneSession::new(CompiledScene::compile(scene).unwrap());
+        let rep = sess.render_with_quality(&HeuristicLabelMeasurer).unwrap();
+        assert_ne!(rep.quality.status, figra_core::QualityStatus::Fail);
+
+        let phys = r#"
+            range x=-0.4..4.0 y=-0.4..2.0 lock
+            axes off
+            param dx = 0.3 in -0.5..0.5 step 0.05
+            ground (-0.1, 0) -- (3.6, 0), n=8
+            point Wall = (0, 0.6), nomarker
+            point Mass = (1.8 + dx, 0.6), nomarker
+            spring sp = Wall -- Mass, coils=6, amp=0.16, c=primary
+        "#;
+        let phys_scene = compile_dsl(phys).expect("spring + ground compile");
+        let mut phys_sess = SceneSession::new(CompiledScene::compile(phys_scene).unwrap());
+        let dl1 = phys_sess.render(&HeuristicLabelMeasurer).unwrap();
+        phys_sess
+            .set_param(&figra_scene::NodeId("dx".to_owned()), -0.4)
+            .unwrap();
+        let dl2 = phys_sess.render(&HeuristicLabelMeasurer).unwrap();
+        assert_ne!(
+            dl1.items, dl2.items,
+            "param-driven spring must update on slider change"
+        );
+    }
+
+    #[test]
+    fn v03_codex_review_regressions() {
+        // 1. P1: loglog bounded domain [0, 100] clamped to explicit range x=1..100 must not underflow y_range
+        let loglog_scene =
+            compile_dsl("range x=1..100 y=auto\naxes loglog\nf(x) = x on 0..100").unwrap();
+        let mut sess1 = SceneSession::new(CompiledScene::compile(loglog_scene).unwrap());
+        let dl1 = sess1.render(&HeuristicLabelMeasurer).unwrap();
+        assert!(dl1.world_y_range[0] > 0.0 && dl1.world_y_range[1] >= 100.0);
+
+        // 2. P2: semilogy large-scale curve f(x) = 1000000*x must auto-frame ~1e6..1e7 instead of [0.1, 100]
+        let semilogy_scene =
+            compile_dsl("range x=1..10 y=auto\naxes semilogy\nf(x) = 1000000*x").unwrap();
+        let mut sess2 = SceneSession::new(CompiledScene::compile(semilogy_scene).unwrap());
+        let dl2 = sess2.render(&HeuristicLabelMeasurer).unwrap();
+        assert!(dl2.world_y_range[0] >= 1e5 && dl2.world_y_range[1] >= 1e7);
+
+        // 3. P2: out-of-domain point on log10 axis must not emit NaN PointMarker into DisplayList
+        let ood_pt_scene =
+            compile_dsl("range x=1..100 y=0..4\naxes semilogx\npoint P = (0, 2), cross").unwrap();
+        let mut sess3 = SceneSession::new(CompiledScene::compile(ood_pt_scene).unwrap());
+        let dl3 = sess3.render(&HeuristicLabelMeasurer).unwrap();
+        assert!(
+            !dl3.items
+                .iter()
+                .any(|it| matches!(it, figra_core::DisplayItem::PointMarker { .. })),
+            "out-of-domain log10 point must not emit PointMarker"
+        );
+
+        // 4. P2: drops=xy on semilogx drops horizontally to drawn y-axis while explicit foot(Wc, y_axis) stays at x=0
+        let bode_drops = compile_dsl(
+            "range x=0.01..1000 y=-65..8\naxes semilogx\npoint Wc = (1, -3.01), drops=xy\npoint Fy = foot(Wc, y_axis), nomarker",
+        )
+        .unwrap();
+        let mut sess4 = SceneSession::new(CompiledScene::compile(bode_drops).unwrap());
+        let dl4 = sess4.render(&HeuristicLabelMeasurer).unwrap();
+        let drop_paths = dl4
+            .items
+            .iter()
+            .filter(|it| matches!(it, figra_core::DisplayItem::Path { source: Some(s), .. } if s.0.starts_with("_drop_")))
+            .count();
+        assert_eq!(
+            drop_paths, 2,
+            "both x and y drops must emit finite segments"
+        );
+        let fy = sess4
+            .evaluated_point(&figra_scene::NodeId("Fy".to_owned()))
+            .unwrap();
+        assert!(fy.x.abs() < 1e-12, "explicit foot(Wc, y_axis) stays at x=0");
+
+        // 5. P2: draggable free point updates both spring and ground geometry
+        let drag_phys = compile_dsl(
+            "range x=-1..4 y=-1..3 lock\naxes off\npoint A = (0, 0), interactive\npoint B = (2, 0)\nspring sp = A -- B\nground g = A -- B, n=4",
+        )
+        .unwrap();
+        let mut sess5 = SceneSession::new(CompiledScene::compile(drag_phys).unwrap());
+        let before = sess5.render(&HeuristicLabelMeasurer).unwrap();
+        sess5
+            .set_free_point(
+                &figra_scene::NodeId("A".to_owned()),
+                figra_scene::WorldPoint::new(0.4, 0.5),
+            )
+            .unwrap();
+        let after = sess5.render(&HeuristicLabelMeasurer).unwrap();
+        assert_ne!(before.items, after.items);
+
+        // 6. P2: scatter ..., interactive is rejected at validation
+        let bad_scatter = compile_dsl("scatter S = [(1, 2)], interactive");
+        assert!(bad_scatter.is_err());
+
+        // 7. P2: out-of-plot-rect DataSeries markers are clipped alongside lines
+        let clipped_scatter =
+            compile_dsl("range x=1..10 y=0..5\naxes semilogx\nscatter S = [(0.9, 3), (2, 4)]")
+                .unwrap();
+        let mut sess7 = SceneSession::new(CompiledScene::compile(clipped_scatter).unwrap());
+        let dl7 = sess7.render(&HeuristicLabelMeasurer).unwrap();
+        let marker_count = dl7
+            .items
+            .iter()
+            .filter(|it| matches!(it, figra_core::DisplayItem::PointMarker { .. }))
+            .count();
+        assert_eq!(marker_count, 1, "only in-plot marker (2, 4) should emit");
+
+        // 8. P2: auto y-framing ignores DataSeries points outside log10 x domain
+        let ood_scatter = compile_dsl(
+            "range x=1..100 y=auto\naxes semilogx\nscatter [(0, 1000000), (1, 1), (10, 2)]",
+        )
+        .unwrap();
+        let mut sess8 = SceneSession::new(CompiledScene::compile(ood_scatter).unwrap());
+        let dl8 = sess8.render(&HeuristicLabelMeasurer).unwrap();
+        assert!(
+            dl8.world_y_range[1] < 10.0,
+            "out-of-domain point must not inflate y_range: {:?}",
+            dl8.world_y_range
+        );
+    }
 }

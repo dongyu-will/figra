@@ -156,6 +156,11 @@ pub enum PointMarker {
     Solid,
     Hollow,
     None,
+    Cross,
+    Plus,
+    Square,
+    CircleCross,
+    CircleDot,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

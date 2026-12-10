@@ -396,6 +396,7 @@ fn node_kind_name(kind: &NodeKind) -> &'static str {
         NodeKind::ScanArrow { .. } => "scan_arrow",
         NodeKind::StemPlot { .. } => "stem_plot",
         NodeKind::StepPlot { .. } => "step_plot",
+        NodeKind::DataSeries { .. } => "data_series",
     }
 }
 

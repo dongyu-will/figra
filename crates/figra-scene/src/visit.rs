@@ -5,6 +5,24 @@ use crate::{
     VecEndpoint2d, VecEndpoint3d,
 };
 
+fn visit_vec2<'a, E, F>(ep: &'a VecEndpoint2d, f: &mut F) -> Result<(), E>
+where
+    F: FnMut(&'a str) -> Result<(), E>,
+{
+    match ep {
+        VecEndpoint2d::World([x, y]) => {
+            visit_eon(x, f)?;
+            visit_eon(y, f)?;
+        }
+        VecEndpoint2d::FrameOffset { a, b, .. } => {
+            visit_vec2(a, f)?;
+            visit_vec2(b, f)?;
+        }
+        VecEndpoint2d::Node(_) => {}
+    }
+    Ok(())
+}
+
 fn visit_eon<'a, E, F>(v: &'a ExprOrNum, f: &mut F) -> Result<(), E>
 where
     F: FnMut(&'a str) -> Result<(), E>,
@@ -84,12 +102,8 @@ impl SceneNode {
             | NodeKind::AngleMark { .. }
             | NodeKind::Polygon3d { .. } => {}
             NodeKind::Segment { a, b, .. } => {
-                for ep in [a, b] {
-                    if let VecEndpoint2d::World([x, y]) = ep {
-                        visit_eon(x, f)?;
-                        visit_eon(y, f)?;
-                    }
-                }
+                visit_vec2(a, f)?;
+                visit_vec2(b, f)?;
             }
             NodeKind::Segment3d { a, b, .. } => {
                 for ep in [a, b] {
@@ -435,6 +449,19 @@ impl SceneNode {
                 if let Some([a, b]) = domain {
                     visit_eon(a, f)?;
                     visit_eon(b, f)?;
+                }
+            }
+            NodeKind::DataSeries { points, basis, .. } => {
+                if let Some([a, b]) = basis {
+                    visit_vec2(a, f)?;
+                    visit_vec2(b, f)?;
+                }
+                for pt in points {
+                    visit_eon(&pt.x, f)?;
+                    visit_eon(&pt.y, f)?;
+                    if let Some(err) = &pt.y_err {
+                        visit_eon(err, f)?;
+                    }
                 }
             }
         }

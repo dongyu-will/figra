@@ -1,6 +1,6 @@
 # Figra for agents
 
-Pure Rust math diagram kernel + Web WASM `<figra-diagram>` SDK (distributed as the npm package `figra`). Never confuse the pure Rust kernel with a LaTeX engine or GUI toolkit, and never leak Playground or app code into `packages/figra/`.
+Pure Rust math & STEM scientific diagram kernel + Web WASM `<figra-diagram>` SDK (distributed as the npm package `figra`). Never confuse the pure Rust kernel with a LaTeX engine or GUI toolkit, and never leak Playground or app code into `packages/figra/`.
 
 ## Three rules
 
@@ -12,7 +12,7 @@ Pure Rust math diagram kernel + Web WASM `<figra-diagram>` SDK (distributed as t
 
 | Layer | Canonical Path | Responsibility |
 | --- | --- | --- |
-| Scene IR & Schema | `crates/figra-scene/src/{node,visit,validate,style,axes,camera3d}.rs` | `Scene`, 38 `NodeKind` variants, single-source expression/ref traversal, structural validation |
+| Scene IR & Schema | `crates/figra-scene/src/{node,visit,validate,style,axes,camera3d}.rs` | `Scene`, 39 `NodeKind` variants, single-source expression/ref traversal, structural validation |
 | Math Expression Engine | `crates/figra-expr/src/{normalize,parser,eval,calculus,sampler,implicit,region}.rs` | LLM-tolerant math normalization, AST eval/derivatives/integrals, asymptote-safe curve sampling |
 | Core Layout & Audit | `crates/figra-core/src/{dag,viewport,auto_viewport,placement,quality,display,scene3d}.rs`, `crates/figra-core/src/session/{mod,eval_2d,eval_3d,axes,emit_2d,emit_3d}.rs` | Topological DAG solve, `LabelMeasurer` trait + 8-dir placement, `DisplayList`, `HitIndex`, `QualityReport` |
 | DSL Compiler | `crates/figra-dsl/src/{lib,error}.rs`, `crates/figra-dsl/src/parser/{mod,tokens,attrs,directives,stmt_2d,stmt_3d}.rs` | Line-level DSL parser, syntax desugaring, multi-error diagnostics + edit-distance suggestions |
@@ -32,7 +32,7 @@ Pure Rust math diagram kernel + Web WASM `<figra-diagram>` SDK (distributed as t
 
 - **Explicit Boundaries & Validation**: Model geometry/style states with Rust enums and validate all external Scene/DSL inputs once at the boundary (reject dangling node refs, dependency cycles, typos, and `NaN` coordinates with structured `SceneError` / `DslCompileReport` diagnostics instead of silent fallbacks).
 - **JS/TS Unused Code Gate**: Run `pnpm audit:unused` (`knip`, configured in [`knip.json`](knip.json)) to forbid orphaned files, dead exports, and unused dependencies across `packages/figra`, `apps/playground`, and `integrations/obsidian-figra`.
-- **Zero-Regression Benchmark & Fixture Floors**: All 26 items in [`fixtures/benchmark/calculus_26.jsonl`](fixtures/benchmark/calculus_26.jsonl), all 16 items in [`fixtures/benchmark/math_suite_16.jsonl`](fixtures/benchmark/math_suite_16.jsonl), all 10 items in [`fixtures/benchmark/geometry_teaching_10.jsonl`](fixtures/benchmark/geometry_teaching_10.jsonl), and all JSON fixtures under `fixtures/{golden,calculus,interactive,subjects}/` must compile and pass quality audit with zero `fail` statuses.
+- **Zero-Regression Benchmark & Fixture Floors**: All 26 items in [`fixtures/benchmark/calculus_26.jsonl`](fixtures/benchmark/calculus_26.jsonl), all 16 items in [`fixtures/benchmark/math_suite_16.jsonl`](fixtures/benchmark/math_suite_16.jsonl), all 10 items in [`fixtures/benchmark/geometry_teaching_10.jsonl`](fixtures/benchmark/geometry_teaching_10.jsonl), all 8 items in [`fixtures/benchmark/stem_showcase_8.jsonl`](fixtures/benchmark/stem_showcase_8.jsonl), all 4 items in [`fixtures/benchmark/stem_v03_4.jsonl`](fixtures/benchmark/stem_v03_4.jsonl), and all JSON fixtures under `fixtures/{golden,calculus,interactive,subjects}/` must compile and pass quality audit with zero `fail` statuses.
 - **Anti-Bloat**: Keep plans in Issues/PRs rather than scratch docs; delete dead code and stale fixtures immediately; update docs only when architecture invariants or commands change.
 - **Collaboration**: Communicate in concise Chinese with clickable file links and state only verified tool outputs.
 

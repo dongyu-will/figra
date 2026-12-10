@@ -8,12 +8,13 @@ use attrs::{ParsedAttrs, split_body_and_attrs, split_surface3d_body_and_attrs};
 use directives::{dsl_default_axes, parse_axes, parse_camera3d, parse_range, parse_size};
 use stmt_2d::{
     parse_angle_stmt, parse_arc_stmt, parse_area_stmt, parse_asymptote_stmt, parse_band_stmt,
-    parse_brace_stmt, parse_callout_stmt, parse_cdf_stmt, parse_circle_stmt, parse_ellipse_stmt,
-    parse_function_shorthand, parse_implicit_stmt, parse_interval_stmt, parse_label_stmt,
-    parse_line_stmt, parse_param_stmt, parse_parametric_stmt, parse_piecewise_stmt, parse_pmf_stmt,
-    parse_point_stmt, parse_polar_area_stmt, parse_polar_slice_stmt, parse_polar_stmt,
-    parse_polygon_stmt, parse_region_stmt, parse_riemann_stmt, parse_scan_arrow_stmt,
-    parse_segment_stmt, parse_slice_stmt, parse_slope_field_stmt, parse_tangent_stmt,
+    parse_brace_stmt, parse_callout_stmt, parse_cdf_stmt, parse_circle_stmt,
+    parse_data_series_stmt, parse_ellipse_stmt, parse_function_shorthand, parse_ground_stmt,
+    parse_implicit_stmt, parse_interval_stmt, parse_label_stmt, parse_line_stmt, parse_param_stmt,
+    parse_parametric_stmt, parse_piecewise_stmt, parse_pmf_stmt, parse_point_stmt,
+    parse_polar_area_stmt, parse_polar_slice_stmt, parse_polar_stmt, parse_polygon_stmt,
+    parse_region_stmt, parse_riemann_stmt, parse_scan_arrow_stmt, parse_segment_stmt,
+    parse_slice_stmt, parse_slope_field_stmt, parse_spring_stmt, parse_tangent_stmt,
     parse_vector_field_stmt, parse_vector2d_stmt,
 };
 use stmt_3d::{
@@ -84,6 +85,10 @@ const DSL_KEYWORDS: &[&str] = &[
     "polar_slice",
     "pmf",
     "cdf",
+    "scatter",
+    "polyline",
+    "spring",
+    "ground",
     "vector",
     "vector3d",
     "point",
@@ -264,6 +269,10 @@ fn extract_explicit_id(stmt: &str, line: usize) -> Option<String> {
         "polar_slice",
         "pmf",
         "cdf",
+        "scatter",
+        "polyline",
+        "spring",
+        "ground",
         "vector3d",
         "vector",
         "point",
@@ -313,7 +322,7 @@ fn extract_explicit_id(stmt: &str, line: usize) -> Option<String> {
             .map(|(l, _)| l.trim())?,
         "segment" | "circle" | "arc" | "ellipse" | "polygon" | "angle" | "right_angle"
         | "right_angle3d" | "brace" | "vector" | "vector3d" | "segment3d" | "polygon3d"
-        | "solid" | "pmf" | "cdf" => {
+        | "solid" | "pmf" | "cdf" | "scatter" | "polyline" | "spring" | "ground" => {
             tokens::find_top_level_str(body, "=").map(|idx| body[..idx].trim())?
         }
         "label" | "callout" => {
@@ -867,6 +876,30 @@ fn parse_node_stmt(
     }
     if let Some(rest) = strip_kw(stmt, "cdf") {
         return Ok(vec![parse_cdf_stmt(rest, line, declared_ids, ctx)?]);
+    }
+    if let Some(rest) = strip_kw(stmt, "scatter") {
+        return Ok(vec![parse_data_series_stmt(
+            rest,
+            false,
+            line,
+            declared_ids,
+            ctx,
+        )?]);
+    }
+    if let Some(rest) = strip_kw(stmt, "polyline") {
+        return Ok(vec![parse_data_series_stmt(
+            rest,
+            true,
+            line,
+            declared_ids,
+            ctx,
+        )?]);
+    }
+    if let Some(rest) = strip_kw(stmt, "spring") {
+        return Ok(vec![parse_spring_stmt(rest, line, declared_ids, ctx)?]);
+    }
+    if let Some(rest) = strip_kw(stmt, "ground") {
+        return parse_ground_stmt(rest, line, declared_ids, ctx);
     }
     if let Some(rest) = strip_kw(stmt, "vector3d") {
         return Ok(vec![parse_vector3d_stmt(rest, line, declared_ids, ctx)?]);

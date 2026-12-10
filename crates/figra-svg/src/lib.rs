@@ -450,7 +450,11 @@ pub fn render_display_list_svg(dl: &DisplayList, options: &SvgOptions) -> String
                 if *shape == PointMarker::None {
                     continue;
                 }
-                if *shape == PointMarker::Hollow && !options.background && !body.is_empty() {
+                let is_hollow_ring = matches!(
+                    shape,
+                    PointMarker::Hollow | PointMarker::CircleCross | PointMarker::CircleDot
+                );
+                if is_hollow_ring && !options.background && !body.is_empty() {
                     hole_seq += 1;
                     let mask_id = format!("{prefix}-hole-{hole_seq}");
                     let _ = write!(
@@ -467,17 +471,10 @@ pub fn render_display_list_svg(dl: &DisplayList, options: &SvgOptions) -> String
                     let prior = std::mem::take(&mut body);
                     let _ = write!(body, "<g mask=\"url(#{mask_id})\">{prior}</g>");
                 }
-                let fill_hex = match shape {
-                    PointMarker::Solid => resolve_color(fill, dl.theme, overrides),
-                    PointMarker::Hollow => {
-                        if options.background {
-                            resolve_color(&dl.background, dl.theme, overrides)
-                        } else {
-                            "none"
-                        }
-                    }
-                    PointMarker::None => unreachable!(),
-                };
+                let sym_color = stroke
+                    .as_ref()
+                    .map(|s| resolve_color(&s.color, dl.theme, overrides))
+                    .unwrap_or_else(|| resolve_color(fill, dl.theme, overrides));
                 let stroke_attr = if let Some(s) = stroke {
                     format!(
                         " stroke=\"{}\" stroke-width=\"{}\" stroke-opacity=\"{}\"",
@@ -485,7 +482,7 @@ pub fn render_display_list_svg(dl: &DisplayList, options: &SvgOptions) -> String
                         fmt_num(s.width),
                         fmt_num(s.opacity)
                     )
-                } else if *shape == PointMarker::Hollow {
+                } else if is_hollow_ring {
                     format!(
                         " stroke=\"{}\" stroke-width=\"1.8\"",
                         escape_xml(resolve_color(fill, dl.theme, overrides))
@@ -493,14 +490,131 @@ pub fn render_display_list_svg(dl: &DisplayList, options: &SvgOptions) -> String
                 } else {
                     String::new()
                 };
-                let _ = write!(
-                    body,
-                    "<circle cx=\"{}\" cy=\"{}\" r=\"{}\" fill=\"{}\"{stroke_attr} />",
-                    fmt_num(center.x),
-                    fmt_num(center.y),
-                    fmt_num(*radius_px),
-                    escape_xml(fill_hex)
-                );
+                match shape {
+                    PointMarker::Solid => {
+                        let fill_hex = resolve_color(fill, dl.theme, overrides);
+                        let _ = write!(
+                            body,
+                            "<circle cx=\"{}\" cy=\"{}\" r=\"{}\" fill=\"{}\"{stroke_attr} />",
+                            fmt_num(center.x),
+                            fmt_num(center.y),
+                            fmt_num(*radius_px),
+                            escape_xml(fill_hex)
+                        );
+                    }
+                    PointMarker::Hollow => {
+                        let fill_hex = if options.background {
+                            resolve_color(&dl.background, dl.theme, overrides)
+                        } else {
+                            "none"
+                        };
+                        let _ = write!(
+                            body,
+                            "<circle cx=\"{}\" cy=\"{}\" r=\"{}\" fill=\"{}\"{stroke_attr} />",
+                            fmt_num(center.x),
+                            fmt_num(center.y),
+                            fmt_num(*radius_px),
+                            escape_xml(fill_hex)
+                        );
+                    }
+                    PointMarker::Square => {
+                        let fill_hex = resolve_color(fill, dl.theme, overrides);
+                        let half = *radius_px * 0.88;
+                        let _ = write!(
+                            body,
+                            "<rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" fill=\"{}\"{stroke_attr} />",
+                            fmt_num(center.x - half),
+                            fmt_num(center.y - half),
+                            fmt_num(half * 2.0),
+                            fmt_num(half * 2.0),
+                            escape_xml(fill_hex)
+                        );
+                    }
+                    PointMarker::Cross => {
+                        let d = *radius_px * 0.85;
+                        let sw = (*radius_px * 0.42).clamp(1.6, 2.6);
+                        let _ = write!(
+                            body,
+                            "<path d=\"M {} {} L {} {} M {} {} L {} {}\" fill=\"none\" stroke=\"{}\" stroke-width=\"{}\" stroke-linecap=\"round\" />",
+                            fmt_num(center.x - d),
+                            fmt_num(center.y - d),
+                            fmt_num(center.x + d),
+                            fmt_num(center.y + d),
+                            fmt_num(center.x - d),
+                            fmt_num(center.y + d),
+                            fmt_num(center.x + d),
+                            fmt_num(center.y - d),
+                            escape_xml(sym_color),
+                            fmt_num(sw)
+                        );
+                    }
+                    PointMarker::Plus => {
+                        let d = *radius_px;
+                        let sw = (*radius_px * 0.42).clamp(1.6, 2.6);
+                        let _ = write!(
+                            body,
+                            "<path d=\"M {} {} L {} {} M {} {} L {} {}\" fill=\"none\" stroke=\"{}\" stroke-width=\"{}\" stroke-linecap=\"round\" />",
+                            fmt_num(center.x - d),
+                            fmt_num(center.y),
+                            fmt_num(center.x + d),
+                            fmt_num(center.y),
+                            fmt_num(center.x),
+                            fmt_num(center.y - d),
+                            fmt_num(center.x),
+                            fmt_num(center.y + d),
+                            escape_xml(sym_color),
+                            fmt_num(sw)
+                        );
+                    }
+                    PointMarker::CircleCross => {
+                        let fill_hex = if options.background {
+                            resolve_color(&dl.background, dl.theme, overrides)
+                        } else {
+                            "none"
+                        };
+                        let d = *radius_px * 0.68;
+                        let _ = write!(
+                            body,
+                            "<circle cx=\"{}\" cy=\"{}\" r=\"{}\" fill=\"{}\" stroke=\"{}\" stroke-width=\"1.6\" /><path d=\"M {} {} L {} {} M {} {} L {} {}\" fill=\"none\" stroke=\"{}\" stroke-width=\"1.5\" stroke-linecap=\"round\" />",
+                            fmt_num(center.x),
+                            fmt_num(center.y),
+                            fmt_num(*radius_px),
+                            escape_xml(fill_hex),
+                            escape_xml(sym_color),
+                            fmt_num(center.x - d),
+                            fmt_num(center.y - d),
+                            fmt_num(center.x + d),
+                            fmt_num(center.y + d),
+                            fmt_num(center.x - d),
+                            fmt_num(center.y + d),
+                            fmt_num(center.x + d),
+                            fmt_num(center.y - d),
+                            escape_xml(sym_color)
+                        );
+                    }
+                    PointMarker::CircleDot => {
+                        let fill_hex = if options.background {
+                            resolve_color(&dl.background, dl.theme, overrides)
+                        } else {
+                            "none"
+                        };
+                        let inner_r = (*radius_px * 0.34).max(1.4);
+                        let _ = write!(
+                            body,
+                            "<circle cx=\"{}\" cy=\"{}\" r=\"{}\" fill=\"{}\" stroke=\"{}\" stroke-width=\"1.6\" /><circle cx=\"{}\" cy=\"{}\" r=\"{}\" fill=\"{}\" />",
+                            fmt_num(center.x),
+                            fmt_num(center.y),
+                            fmt_num(*radius_px),
+                            escape_xml(fill_hex),
+                            escape_xml(sym_color),
+                            fmt_num(center.x),
+                            fmt_num(center.y),
+                            fmt_num(inner_r),
+                            escape_xml(sym_color)
+                        );
+                    }
+                    PointMarker::None => unreachable!(),
+                }
             }
             DisplayItem::ArrowHead {
                 source,
@@ -912,5 +1026,33 @@ mod tests {
         )));
         assert!(svg.contains(&format!("<g mask=\"url(#{prefix}-hole-1)\">")));
         assert!(svg.contains("<circle cx=\"200\" cy=\"200\" r=\"5\" fill=\"none\""));
+    }
+
+    #[test]
+    fn renders_all_extended_point_markers() {
+        let mut dl = sample_display_list();
+        for (i, shape) in [
+            PointMarker::Cross,
+            PointMarker::Plus,
+            PointMarker::Square,
+            PointMarker::CircleCross,
+            PointMarker::CircleDot,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            dl.items.push(DisplayItem::PointMarker {
+                source: Some(figra_scene::NodeId::new(format!("m{i}"))),
+                center: ScreenPoint::new(100.0 + i as f64 * 25.0, 180.0),
+                radius_px: 5.0,
+                shape,
+                fill: ColorSpec::Role(ColorRole::Accent),
+                stroke: None,
+            });
+        }
+        let svg = render_display_list_svg(&dl, &SvgOptions::default());
+        assert!(svg.contains("<rect x="));
+        assert!(svg.contains("stroke-linecap=\"round\""));
+        assert!(svg.contains("r=\"1.7\""));
     }
 }

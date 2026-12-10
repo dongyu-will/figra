@@ -489,3 +489,29 @@ test('Renderer parity: Rust and JS palettes match 100%, and SVG patterns/backgro
   assert.match(svgTrans, /<circle cx="80" cy="80" r="4" fill="none"/);
   assert.match(svgTrans, /stroke-opacity="0\.78"/);
 });
+
+test('Extended v0.3 point_marker shapes render across TS SVG export', () => {
+  const shapes = ['cross', 'plus', 'square', 'circle_cross', 'circle_dot'];
+  const dl = {
+    width: 300,
+    height: 160,
+    theme: 'light',
+    background: 'canvas_bg',
+    plot_clip_rect: { x: 20, y: 20, width: 260, height: 120 },
+    world_x_range: [0.01, 1000],
+    world_y_range: [-60, 10],
+    items: shapes.map((shape, idx) => ({
+      kind: 'point_marker',
+      source: `p${idx}`,
+      center: { x: 50 + idx * 45, y: 80 },
+      radius_px: 5,
+      shape,
+      fill: 'accent',
+      stroke: null,
+    })),
+  };
+  const svg = displayListToSvg(dl, { labelMode: 'text' });
+  assert.match(svg, /<rect x="/);
+  assert.match(svg, /stroke-linecap="round"/);
+  assert.match(svg, /r="1\.7"/);
+});

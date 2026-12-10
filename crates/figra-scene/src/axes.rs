@@ -21,6 +21,14 @@ pub enum TickSpec {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+pub enum AxisScale {
+    #[default]
+    Linear,
+    Log10,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum AxesMode {
     #[default]
     Cartesian2d,
@@ -32,6 +40,8 @@ pub enum AxesMode {
 #[serde(default)]
 pub struct AxesConfig {
     pub mode: AxesMode,
+    pub x_scale: AxisScale,
+    pub y_scale: AxisScale,
     pub show_axes: bool,
     pub grid: bool,
     pub arrows: bool,
@@ -47,6 +57,8 @@ impl Default for AxesConfig {
     fn default() -> Self {
         Self {
             mode: AxesMode::Cartesian2d,
+            x_scale: AxisScale::Linear,
+            y_scale: AxisScale::Linear,
             show_axes: true,
             grid: true,
             arrows: true,

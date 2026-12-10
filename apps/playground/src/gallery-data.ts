@@ -25,6 +25,8 @@ import subj06 from '../../../fixtures/subjects/06_3d_pyramid_and_solids.json';
 import calculus26Raw from '../../../fixtures/benchmark/calculus_26.jsonl?raw';
 import geometryTeaching10Raw from '../../../fixtures/benchmark/geometry_teaching_10.jsonl?raw';
 import mathSuite16Raw from '../../../fixtures/benchmark/math_suite_16.jsonl?raw';
+import stemShowcase8Raw from '../../../fixtures/benchmark/stem_showcase_8.jsonl?raw';
+import stemV03Raw from '../../../fixtures/benchmark/stem_v03_4.jsonl?raw';
 
 import type { FigraRuntime, ParamDef, QualityStatus, SceneJson } from 'figra';
 import { BENCHMARK_TITLES_ZH, type LocalizedText } from './i18n';
@@ -33,6 +35,7 @@ export type GalleryGroupKey =
   | 'calculus26'
   | 'mathSuite16'
   | 'geometryTeaching10'
+  | 'stemShowcase8'
   | 'calculus'
   | 'subjects'
   | 'interactive'
@@ -59,6 +62,7 @@ export interface GalleryDataset {
   calculus26: CardMeta[];
   mathSuite16: CardMeta[];
   geometryTeaching10: CardMeta[];
+  stemShowcase8: CardMeta[];
   calculus: CardMeta[];
   subjects: CardMeta[];
   interactive: CardMeta[];
@@ -277,7 +281,11 @@ export function buildGalleryDataset(runtime: FigraRuntime): GalleryDataset {
   const calculus26 = buildJsonlCards(runtime, calculus26Raw);
   const mathSuite16 = buildJsonlCards(runtime, mathSuite16Raw);
   const geometryTeaching10 = buildJsonlCards(runtime, geometryTeaching10Raw);
-  const presets: DslPreset[] = [...mathSuite16, ...geometryTeaching10].map((card) => ({
+  const stemShowcase8 = [
+    ...buildJsonlCards(runtime, stemShowcase8Raw),
+    ...buildJsonlCards(runtime, stemV03Raw),
+  ];
+  const presets: DslPreset[] = [...mathSuite16, ...geometryTeaching10, ...stemShowcase8].map((card) => ({
     id: card.id,
     name: card.title,
     source: card.dsl ?? '',
@@ -287,6 +295,7 @@ export function buildGalleryDataset(runtime: FigraRuntime): GalleryDataset {
     calculus26,
     mathSuite16,
     geometryTeaching10,
+    stemShowcase8,
     calculus: CALCULUS_FIGURES,
     subjects: SUBJECT_FIGURES,
     interactive: INTERACTIVE_FIGURES,

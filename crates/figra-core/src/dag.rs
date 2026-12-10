@@ -2,7 +2,8 @@ use crate::label::LabelRequest;
 use crate::viewport::ViewportTransform;
 use figra_expr::{CompiledExpr, ExprError};
 use figra_scene::{
-    AxesMode, ExprOrNum, NodeId, NodeKind, Scene, SceneError, SceneNode, TickSpec, Viewport,
+    AxesMode, AxisScale, ExprOrNum, NodeId, NodeKind, Scene, SceneError, SceneNode, TickSpec,
+    Viewport,
 };
 use std::collections::{HashMap, HashSet, VecDeque};
 use thiserror::Error;
@@ -125,7 +126,7 @@ impl CompiledScene {
         viewport_override: Option<&Viewport>,
     ) -> Result<Vec<LabelRequest>, CoreError> {
         let vp = viewport_override.unwrap_or(&self.scene.viewport);
-        let tf = ViewportTransform::from_viewport(vp);
+        let tf = ViewportTransform::from_viewport_with_axes(vp, self.scene.axes.as_ref());
         let mut requests = Vec::new();
         let mut seen = HashSet::new();
 
@@ -156,8 +157,9 @@ impl CompiledScene {
                 || (tf.world_x_range[0]..=tf.world_x_range[1]).contains(&0.0);
             let skip_y_zero = axes.origin_label.is_some()
                 || (tf.world_y_range[0]..=tf.world_y_range[1]).contains(&0.0);
-            for tick in resolve_tick_labels(
+            for tick in resolve_tick_labels_scaled(
                 &axes.x_ticks,
+                axes.x_scale,
                 tf.world_x_range,
                 tf.plot_rect.width,
                 skip_x_zero,
@@ -165,8 +167,9 @@ impl CompiledScene {
                 push_req(&tick, (fs - 1.5).max(9.0));
             }
             if axes.mode != AxesMode::NumberLine {
-                for tick in resolve_tick_labels(
+                for tick in resolve_tick_labels_scaled(
                     &axes.y_ticks,
+                    axes.y_scale,
                     tf.world_y_range,
                     tf.plot_rect.height,
                     skip_y_zero,
@@ -210,6 +213,22 @@ pub fn resolve_tick_labels(
     px_span: f64,
     skip_zero_if_origin: bool,
 ) -> Vec<String> {
+    resolve_tick_labels_scaled(spec, AxisScale::Linear, range, px_span, skip_zero_if_origin)
+}
+
+pub fn resolve_tick_labels_scaled(
+    spec: &TickSpec,
+    scale: AxisScale,
+    range: [f64; 2],
+    px_span: f64,
+    skip_zero_if_origin: bool,
+) -> Vec<String> {
+    if scale == AxisScale::Log10 && matches!(spec, TickSpec::Auto) {
+        return generate_log10_major_ticks(range, px_span)
+            .into_iter()
+            .map(|(_, lbl)| lbl)
+            .collect();
+    }
     match spec {
         TickSpec::None => Vec::new(),
         TickSpec::Explicit(marks) => marks
@@ -247,6 +266,57 @@ pub fn resolve_tick_labels(
                 .collect()
         }
     }
+}
+
+pub(crate) fn generate_log10_major_ticks(range: [f64; 2], px_span: f64) -> Vec<(f64, String)> {
+    if range[0] <= 0.0 || range[1] <= range[0] || !range[0].is_finite() || !range[1].is_finite() {
+        return Vec::new();
+    }
+    let k_min = (range[0].log10() - 1e-9).ceil() as i32;
+    let k_max = (range[1].log10() + 1e-9).floor() as i32;
+    if k_max < k_min {
+        return Vec::new();
+    }
+    let count = (k_max - k_min + 1).max(1) as f64;
+    let max_ticks = (px_span / 46.0).clamp(3.0, 12.0);
+    let stride = (count / max_ticks).ceil().max(1.0) as i32;
+    let mut out = Vec::new();
+    let mut k = k_min;
+    while k <= k_max {
+        let val = 10_f64.powi(k);
+        if val.is_finite() {
+            let lbl = match k {
+                0 => "1".to_owned(),
+                1 => "10".to_owned(),
+                _ => format!("10^{{{k}}}"),
+            };
+            out.push((val, lbl));
+        }
+        k += stride;
+    }
+    out
+}
+
+pub(crate) fn generate_log10_minor_grid(range: [f64; 2]) -> Vec<f64> {
+    if range[0] <= 0.0 || range[1] <= range[0] || !range[0].is_finite() || !range[1].is_finite() {
+        return Vec::new();
+    }
+    let k_min = range[0].log10().floor() as i32;
+    let k_max = range[1].log10().ceil() as i32;
+    if k_max - k_min > 8 {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for k in k_min..=k_max {
+        let base = 10_f64.powi(k);
+        for m in 2..=9 {
+            let v = m as f64 * base;
+            if v > range[0] * (1.0 + 1e-9) && v < range[1] * (1.0 - 1e-9) {
+                out.push(v);
+            }
+        }
+    }
+    out
 }
 
 pub fn compute_nice_pi_step(range: [f64; 2], px_span: f64) -> f64 {

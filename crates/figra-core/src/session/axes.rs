@@ -21,6 +21,7 @@ impl SceneSession {
 
         let x_ticks = self.resolve_ticks_with_world(
             &axes.x_ticks,
+            axes.x_scale,
             [x_min, x_max],
             tf.plot_rect.width,
             skip_x_zero,
@@ -31,6 +32,7 @@ impl SceneSession {
         } else {
             self.resolve_ticks_with_world(
                 &axes.y_ticks,
+                axes.y_scale,
                 [y_min, y_max],
                 tf.plot_rect.height,
                 skip_y_zero,
@@ -113,18 +115,67 @@ impl SceneSession {
                 });
             }
         } else if axes.grid && !is_number_line {
-            let grid_x: Vec<f64> = if matches!(axes.x_ticks, TickSpec::None) {
+            let grid_x: Vec<f64> = if axes.x_scale == AxisScale::Log10 {
+                if matches!(axes.x_ticks, TickSpec::None) {
+                    generate_log10_major_ticks([x_min, x_max], tf.plot_rect.width)
+                        .into_iter()
+                        .map(|(v, _)| v)
+                        .collect()
+                } else {
+                    x_ticks.iter().map(|(v, _)| *v).collect()
+                }
+            } else if matches!(axes.x_ticks, TickSpec::None) {
                 let step = compute_nice_step([x_min, x_max], tf.plot_rect.width);
                 generate_step_ticks([x_min, x_max], step, false)
             } else {
                 x_ticks.iter().map(|(v, _)| *v).collect()
             };
-            let grid_y: Vec<f64> = if matches!(axes.y_ticks, TickSpec::None) {
+            let grid_y: Vec<f64> = if axes.y_scale == AxisScale::Log10 {
+                if matches!(axes.y_ticks, TickSpec::None) {
+                    generate_log10_major_ticks([y_min, y_max], tf.plot_rect.height)
+                        .into_iter()
+                        .map(|(v, _)| v)
+                        .collect()
+                } else {
+                    y_ticks.iter().map(|(v, _)| *v).collect()
+                }
+            } else if matches!(axes.y_ticks, TickSpec::None) {
                 let step = compute_nice_step([y_min, y_max], tf.plot_rect.height);
                 generate_step_ticks([y_min, y_max], step, false)
             } else {
                 y_ticks.iter().map(|(v, _)| *v).collect()
             };
+            let mut minor_cmds = Vec::new();
+            if axes.x_scale == AxisScale::Log10 {
+                for vx in generate_log10_minor_grid([x_min, x_max]) {
+                    let p0 = tf.world_to_screen(WorldPoint::new(vx, y_min));
+                    let p1 = tf.world_to_screen(WorldPoint::new(vx, y_max));
+                    minor_cmds.push(PathCommand::MoveTo { x: p0.x, y: p0.y });
+                    minor_cmds.push(PathCommand::LineTo { x: p1.x, y: p1.y });
+                }
+            }
+            if axes.y_scale == AxisScale::Log10 {
+                for vy in generate_log10_minor_grid([y_min, y_max]) {
+                    let p0 = tf.world_to_screen(WorldPoint::new(x_min, vy));
+                    let p1 = tf.world_to_screen(WorldPoint::new(x_max, vy));
+                    minor_cmds.push(PathCommand::MoveTo { x: p0.x, y: p0.y });
+                    minor_cmds.push(PathCommand::LineTo { x: p1.x, y: p1.y });
+                }
+            }
+            if !minor_cmds.is_empty() {
+                items.push(DisplayItem::Path {
+                    source: None,
+                    commands: minor_cmds,
+                    stroke: StrokePaint {
+                        color: ColorSpec::Role(ColorRole::Grid),
+                        width: 0.75,
+                        dash: DashPattern::Solid,
+                        opacity: 0.42,
+                    },
+                    clipped: true,
+                    label_bound: false,
+                });
+            }
             let grid_stroke = StrokePaint {
                 color: ColorSpec::Role(ColorRole::Grid),
                 width: 1.0,
@@ -159,8 +210,16 @@ impl SceneSession {
             return Ok(());
         }
 
-        let axis_y = 0.0_f64.clamp(y_min, y_max);
-        let axis_x = 0.0_f64.clamp(x_min, x_max);
+        let axis_y = if axes.y_scale == AxisScale::Log10 {
+            y_min
+        } else {
+            0.0_f64.clamp(y_min, y_max)
+        };
+        let axis_x = if axes.x_scale == AxisScale::Log10 {
+            x_min
+        } else {
+            0.0_f64.clamp(x_min, x_max)
+        };
         let axis_stroke = StrokePaint {
             color: ColorSpec::Role(ColorRole::Axis),
             width: 1.4,
@@ -335,6 +394,8 @@ impl SceneSession {
         }
 
         if let Some(ol) = &axes.origin_label
+            && axes.x_scale == AxisScale::Linear
+            && axes.y_scale == AxisScale::Linear
             && (x_min..=x_max).contains(&0.0)
             && (y_min..=y_max).contains(&0.0)
             && let Ok(metrics) = measurer.measure(ol, axes.font_size)
@@ -363,11 +424,15 @@ impl SceneSession {
     pub(super) fn resolve_ticks_with_world(
         &self,
         spec: &TickSpec,
+        scale: AxisScale,
         range: [f64; 2],
         px_span: f64,
         skip_zero: bool,
         params: &HashMap<String, f64>,
     ) -> Result<Vec<(f64, String)>, CoreError> {
+        if scale == AxisScale::Log10 && matches!(spec, TickSpec::Auto) {
+            return Ok(generate_log10_major_ticks(range, px_span));
+        }
         match spec {
             TickSpec::None => Ok(Vec::new()),
             TickSpec::Explicit(marks) => {

@@ -81,6 +81,18 @@ export type PathCommand =
     }
   | { op: 'close' };
 
+export type PointMarkerShape =
+  | 'solid'
+  | 'hollow'
+  | 'none'
+  | 'cross'
+  | 'plus'
+  | 'square'
+  | 'circle_cross'
+  | 'circle_dot';
+
+export type AxisScale = 'linear' | 'log10';
+
 export type DisplayItem =
   | {
       kind: 'path';
@@ -102,7 +114,7 @@ export type DisplayItem =
       source: string | null;
       center: ScreenPoint;
       radius_px: number;
-      shape: 'solid' | 'hollow' | 'none';
+      shape: PointMarkerShape;
       fill: ColorSpec;
       stroke: StrokePaint | null;
     }

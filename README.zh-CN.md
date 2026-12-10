@@ -1,10 +1,10 @@
 # Figra
 
-> **AI 原生声明式数学配图语言与纯 Rust / WASM 引擎——「AI 时代的数学版 Mermaid」。**
+> **AI 原生声明式数理与理工科科学绘图语言与纯 Rust / WASM 引擎——「AI 时代的数理与理工科版 Mermaid」。**
 
 [**在线 Playground**](https://dongyu-will.github.io/figra/) · [English README](./README.md) · [AI 出图规范](./docs/AI_DSL_SPEC.md) · [生态集成指南](./docs/INTEGRATIONS.md) · [LLM 评测基准](./benchmarks/README.md) · [LLM 速查 (`llms.txt`)](./llms.txt) · [产品路线图](./PRODUCT.md)
 
-Figra 能把紧凑、人类与大模型都易读易写的数学 DSL（```` ```figra ````）实时渲染为网页端可交互的 2D / 3D 数学图形——原生集成 KaTeX 公式标注、自动视口推导，并内置**确定性出图质检门禁**以驱动大模型自愈重试闭环。
+Figra 能把紧凑、人类与大模型都易读易写的科学绘图 DSL（```` ```figra ````）实时渲染为网页端可交互的 2D / 3D 理工科图形——覆盖微积分、几何、物理力学/光学/电磁、信号与控制、机器学习与天体轨道——原生集成 KaTeX 公式标注、自动视口推导，并内置**确定性出图质检门禁**以驱动大模型自愈重试闭环。
 
 <table>
   <tr>
@@ -107,6 +107,7 @@ projection3d Dxy of par onto xy, coord=0, drops=4, color=secondary_curve, fill=s
 cargo run -p figra-cli -- eval fixtures/benchmark/calculus_26.jsonl --strict
 cargo run -p figra-cli -- eval fixtures/benchmark/math_suite_16.jsonl --strict
 cargo run -p figra-cli -- eval fixtures/benchmark/geometry_teaching_10.jsonl --strict
+cargo run -p figra-cli -- eval fixtures/benchmark/stem_showcase_8.jsonl --strict
 node benchmarks/run_benchmark.mjs --perf
 
 # 通过标准输入校验单份 DSL
