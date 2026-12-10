@@ -54,14 +54,6 @@ To run the local Playground while iterating:
 pnpm dev
 ```
 
-### Optional Pre-Commit Hook
-
-Enable the repository's lightweight pre-commit hook (runs `cargo fmt --check`, `cargo clippy`, and `pnpm version:check` with zero Node/Husky dependencies):
-
-```bash
-git config core.hooksPath .githooks
-```
-
 ## Architecture & Docs
 
 - [`AGENTS.md`](AGENTS.md) — Crate dependency isolation, Scene/DSL single source of truth, and workspace map

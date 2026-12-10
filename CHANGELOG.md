@@ -13,7 +13,7 @@ renames `## [Unreleased]` to the target version + date and starts a fresh
 
 ### Added
 
-- Open-source governance and release files: `VERSION`, `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, `SECURITY.md`, `CHANGELOG.md`, `RELEASING.md`, `ROADMAP.md`, `.github/dependabot.yml`, `.github/ISSUE_TEMPLATE/`, `.github/PULL_REQUEST_TEMPLATE.md`, and `.githooks/pre-commit`.
+- Open-source governance and release files: `VERSION`, `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, `SECURITY.md`, `CHANGELOG.md`, `RELEASING.md`, `ROADMAP.md`, `.github/ISSUE_TEMPLATE/`, and `.github/PULL_REQUEST_TEMPLATE.md`.
 - Protocol and boundary documentation (`docs/PROTOCOL.md`, `docs/SAFETY_LIMITS.md`) plus `Cargo.lock` lockfile verification in `.github/workflows/ci.yml`.
 - Support for tokenless npm OIDC Trusted Publishing (`vars.NPM_TRUSTED_PUBLISHING`) alongside `secrets.NPM_TOKEN` in `.github/workflows/release.yml` and documented setup steps in `RELEASING.md`.
 - Unified version synchronization and check script (`scripts/set-version.mjs`, wired into `pnpm version:sync` / `pnpm version:check` and `.github/workflows/release.yml`).
