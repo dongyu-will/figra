@@ -1,7 +1,9 @@
 use super::DesugarCtx;
-use super::attrs::{DropsAttr, split_body_and_attrs};
+use super::attrs::{DropsAttr, split_body_and_attrs, split_surface3d_body_and_attrs};
 use super::make_node;
-use super::stmt_2d::{split_fn_signature, split_on_domain, split_opt_eq};
+use super::stmt_2d::{
+    split_fn_signature, split_on_domain, split_opt_colon, split_opt_eq, split_opt_kw,
+};
 use super::tokens::{
     find_top_level_str, parse_expr_or_num, parse_named_arg, parse_named_range_pair,
     split_top_level, strip_call, strip_parens,
@@ -199,12 +201,14 @@ pub(super) fn parse_point3d_stmt(rest: &str, line: usize) -> Result<SceneNode, D
     ))
 }
 
-pub(super) fn parse_segment3d_stmt(rest: &str, line: usize) -> Result<SceneNode, DslError> {
+pub(super) fn parse_segment3d_stmt(
+    rest: &str,
+    line: usize,
+    declared_ids: &HashSet<String>,
+    ctx: &mut DesugarCtx,
+) -> Result<SceneNode, DslError> {
     let (body, attrs) = split_body_and_attrs(rest, line)?;
-    let (id_part, rhs) = body
-        .split_once('=')
-        .ok_or_else(|| DslError::new(line, 1, "expected `segment3d <id> = <a> -- <b>`"))?;
-    let id = id_part.trim();
+    let (id, rhs) = split_opt_eq(&body, ctx, declared_ids);
     let (a, b, arrow_end) = if let Some((l, r)) = rhs.split_once("->") {
         (l.trim(), r.trim(), true)
     } else if let Some((l, r)) = rhs.split_once("--") {
@@ -216,7 +220,7 @@ pub(super) fn parse_segment3d_stmt(rest: &str, line: usize) -> Result<SceneNode,
     let hidden_style = attrs.to_hidden_stroke();
     let arrow_size_px = attrs.arrow.unwrap_or(7.5);
     Ok(make_node(
-        id,
+        &id,
         NodeKind::Segment3d {
             a: parse_vec3_endpoint(a, line)?,
             b: parse_vec3_endpoint(b, line)?,
@@ -229,12 +233,14 @@ pub(super) fn parse_segment3d_stmt(rest: &str, line: usize) -> Result<SceneNode,
     ))
 }
 
-pub(super) fn parse_polygon3d_stmt(rest: &str, line: usize) -> Result<SceneNode, DslError> {
+pub(super) fn parse_polygon3d_stmt(
+    rest: &str,
+    line: usize,
+    declared_ids: &HashSet<String>,
+    ctx: &mut DesugarCtx,
+) -> Result<SceneNode, DslError> {
     let (body, attrs) = split_body_and_attrs(rest, line)?;
-    let (id_part, rhs) = body
-        .split_once('=')
-        .ok_or_else(|| DslError::new(line, 1, "expected `polygon3d <id> = (P1, P2, P3, ...)`"))?;
-    let id = id_part.trim();
+    let (id, rhs) = split_opt_eq(&body, ctx, declared_ids);
     let inner = strip_parens(rhs)
         .ok_or_else(|| DslError::new(line, 1, "expected `(P1, P2, ...)` in polygon3d"))?;
     let vertices: Vec<NodeId> = split_top_level(inner, ',')
@@ -247,7 +253,7 @@ pub(super) fn parse_polygon3d_stmt(rest: &str, line: usize) -> Result<SceneNode,
     let hidden_stroke = attrs.to_hidden_stroke();
     let occludes = attrs.occludes.unwrap_or(true);
     Ok(make_node(
-        id,
+        &id,
         NodeKind::Polygon3d {
             vertices,
             fill,
@@ -259,12 +265,14 @@ pub(super) fn parse_polygon3d_stmt(rest: &str, line: usize) -> Result<SceneNode,
     ))
 }
 
-pub(super) fn parse_solid3d_stmt(rest: &str, line: usize) -> Result<SceneNode, DslError> {
+pub(super) fn parse_solid3d_stmt(
+    rest: &str,
+    line: usize,
+    declared_ids: &HashSet<String>,
+    ctx: &mut DesugarCtx,
+) -> Result<SceneNode, DslError> {
     let (body, attrs) = split_body_and_attrs(rest, line)?;
-    let (id_part, rhs) = body.split_once('=').ok_or_else(|| {
-        DslError::new(line, 1, "expected `solid <id> = box(...)|pyramid(...)|...`")
-    })?;
-    let id = id_part.trim();
+    let (id, rhs) = split_opt_eq(&body, ctx, declared_ids);
     let rhs = rhs.trim();
 
     let solid = if let Some(inner) = strip_call(rhs, "box") {
@@ -386,7 +394,7 @@ pub(super) fn parse_solid3d_stmt(rest: &str, line: usize) -> Result<SceneNode, D
     let hidden_style = attrs.to_hidden_stroke();
     let occludes = attrs.occludes.unwrap_or(true);
     Ok(make_node(
-        id,
+        &id,
         NodeKind::Solid3d {
             solid,
             fill,
@@ -398,8 +406,13 @@ pub(super) fn parse_solid3d_stmt(rest: &str, line: usize) -> Result<SceneNode, D
     ))
 }
 
-pub(super) fn parse_surface3d_stmt(rest: &str, line: usize) -> Result<SceneNode, DslError> {
-    let (body, attrs) = split_body_and_attrs(rest, line)?;
+pub(super) fn parse_surface3d_stmt(
+    rest: &str,
+    line: usize,
+    declared_ids: &HashSet<String>,
+    ctx: &mut DesugarCtx,
+) -> Result<SceneNode, DslError> {
+    let (body, attrs) = split_surface3d_body_and_attrs(rest, line)?;
     let (id, def) = if let Some((id_part, rhs)) = body.split_once(':') {
         let id = id_part.trim().to_owned();
         let rhs = rhs.trim();
@@ -431,45 +444,61 @@ pub(super) fn parse_surface3d_stmt(rest: &str, line: usize) -> Result<SceneNode,
             DslError::new(
                 line,
                 1,
-                "expected `surface3d id: z = expr on x=a..b, y=c..d` or `surface3d id(u,v) = (x,y,z) on u=a..b, v=c..d`",
+                "expected `surface3d id: z = expr on x=a..b, y=c..d`, `surface3d z = expr on a..b`, or `surface3d id(u,v) = (x,y,z) on u=a..b, v=c..d`",
             )
         })?;
-        let (id, vars) = split_fn_signature(lhs, line)?;
-        let var_parts = split_top_level(vars, ',');
-        if var_parts.len() != 2 {
-            return Err(DslError::new(
-                line,
-                1,
-                "parametric surface3d requires two parameters `(u, v)`",
-            ));
+        if lhs.trim() == "z" {
+            let on_idx = find_top_level_str(rhs, " on ")
+                .ok_or_else(|| DslError::new(line, 1, "expected `surface3d z = expr on a..b`"))?;
+            let expr_part = rhs[..on_idx].trim();
+            let dom_str = rhs[on_idx + 4..].trim();
+            let (u_var, u_range, v_var, v_range) = parse_named_range_pair(dom_str, "x", "y", line)?;
+            let def = Surface3dDef::Explicit {
+                z_expr: expr_part.to_owned(),
+                u_var: (u_var != "x").then_some(u_var),
+                v_var: (v_var != "y").then_some(v_var),
+                u_range,
+                v_range,
+            };
+            (ctx.next_anon(declared_ids, &[]), def)
+        } else {
+            let (id, vars) = split_fn_signature(lhs, line)?;
+            let var_parts = split_top_level(vars, ',');
+            if var_parts.len() != 2 {
+                return Err(DslError::new(
+                    line,
+                    1,
+                    "parametric surface3d requires two parameters `(u, v)`",
+                ));
+            }
+            let on_idx = find_top_level_str(rhs, " on ").ok_or_else(|| {
+                DslError::new(line, 1, "parametric surface3d requires `on u=a..b, v=c..d`")
+            })?;
+            let tuple_str = rhs[..on_idx].trim();
+            let inner = strip_parens(tuple_str)
+                .ok_or_else(|| DslError::new(line, 1, "expected `(x_expr, y_expr, z_expr)`"))?;
+            let coords = split_top_level(inner, ',');
+            if coords.len() != 3 {
+                return Err(DslError::new(
+                    line,
+                    1,
+                    "parametric surface3d requires 3 coordinate expressions",
+                ));
+            }
+            let dom_str = rhs[on_idx + 4..].trim();
+            let (u_var, u_range, v_var, v_range) =
+                parse_named_range_pair(dom_str, var_parts[0].trim(), var_parts[1].trim(), line)?;
+            let def = Surface3dDef::Parametric {
+                x_expr: coords[0].trim().to_owned(),
+                y_expr: coords[1].trim().to_owned(),
+                z_expr: coords[2].trim().to_owned(),
+                u_var: (u_var != "u").then_some(u_var),
+                v_var: (v_var != "v").then_some(v_var),
+                u_range,
+                v_range,
+            };
+            (id.to_owned(), def)
         }
-        let on_idx = find_top_level_str(rhs, " on ").ok_or_else(|| {
-            DslError::new(line, 1, "parametric surface3d requires `on u=a..b, v=c..d`")
-        })?;
-        let tuple_str = rhs[..on_idx].trim();
-        let inner = strip_parens(tuple_str)
-            .ok_or_else(|| DslError::new(line, 1, "expected `(x_expr, y_expr, z_expr)`"))?;
-        let coords = split_top_level(inner, ',');
-        if coords.len() != 3 {
-            return Err(DslError::new(
-                line,
-                1,
-                "parametric surface3d requires 3 coordinate expressions",
-            ));
-        }
-        let dom_str = rhs[on_idx + 4..].trim();
-        let (u_var, u_range, v_var, v_range) =
-            parse_named_range_pair(dom_str, var_parts[0].trim(), var_parts[1].trim(), line)?;
-        let def = Surface3dDef::Parametric {
-            x_expr: coords[0].trim().to_owned(),
-            y_expr: coords[1].trim().to_owned(),
-            z_expr: coords[2].trim().to_owned(),
-            u_var: (u_var != "u").then_some(u_var),
-            v_var: (v_var != "v").then_some(v_var),
-            u_range,
-            v_range,
-        };
-        (id.to_owned(), def)
     };
 
     let u_steps = attrs.grid.map(|g| g.0).or(attrs.res).unwrap_or(14);
@@ -506,16 +535,14 @@ pub(super) fn parse_surface3d_stmt(rest: &str, line: usize) -> Result<SceneNode,
     ))
 }
 
-pub(super) fn parse_revolve3d_stmt(rest: &str, line: usize) -> Result<SceneNode, DslError> {
+pub(super) fn parse_revolve3d_stmt(
+    rest: &str,
+    line: usize,
+    declared_ids: &HashSet<String>,
+    ctx: &mut DesugarCtx,
+) -> Result<SceneNode, DslError> {
     let (body, attrs) = split_body_and_attrs(rest, line)?;
-    let (id_part, rhs) = body.split_once(':').ok_or_else(|| {
-        DslError::new(
-            line,
-            1,
-            "expected `revolve3d id: expr on a..b around x|y|z`",
-        )
-    })?;
-    let id = id_part.trim();
+    let (id, rhs) = split_opt_colon(&body, ctx, declared_ids);
     let around_idx = find_top_level_str(rhs, " around ")
         .ok_or_else(|| DslError::new(line, 1, "revolve3d requires `around <x|y|z>`"))?;
     let curve_part = rhs[..around_idx].trim();
@@ -560,7 +587,7 @@ pub(super) fn parse_revolve3d_stmt(rest: &str, line: usize) -> Result<SceneNode,
     };
 
     Ok(make_node(
-        id,
+        &id,
         NodeKind::Revolve3d {
             expr: expr.to_owned(),
             var: None,
@@ -625,17 +652,20 @@ pub(super) fn parse_curve3d_stmt(rest: &str, line: usize) -> Result<SceneNode, D
     ))
 }
 
-pub(super) fn parse_projection3d_stmt(rest: &str, line: usize) -> Result<SceneNode, DslError> {
+pub(super) fn parse_projection3d_stmt(
+    rest: &str,
+    line: usize,
+    declared_ids: &HashSet<String>,
+    ctx: &mut DesugarCtx,
+) -> Result<SceneNode, DslError> {
     let (body, attrs) = split_body_and_attrs(rest, line)?;
-    let of_idx = find_top_level_str(&body, " of ").ok_or_else(|| {
+    let (id, after_of) = split_opt_kw(&body, "of", ctx, declared_ids).ok_or_else(|| {
         DslError::new(
             line,
             1,
-            "expected `projection3d id of <target> [onto xy|xz|yz]`",
+            "expected `projection3d [<id>] of <target> [onto xy|xz|yz]`",
         )
     })?;
-    let id = body[..of_idx].trim();
-    let after_of = body[of_idx + 4..].trim();
     let (target_s, plane_from_kw) = if let Some(onto_idx) = find_top_level_str(after_of, " onto ") {
         let t = after_of[..onto_idx].trim();
         let p_str = after_of[onto_idx + 6..].trim();
@@ -697,7 +727,7 @@ pub(super) fn parse_projection3d_stmt(rest: &str, line: usize) -> Result<SceneNo
     };
 
     Ok(make_node(
-        id,
+        &id,
         NodeKind::Projection3d {
             target: NodeId(target_s.to_owned()),
             plane,
@@ -720,16 +750,14 @@ pub(super) fn parse_vec3_endpoint(s: &str, line: usize) -> Result<VecEndpoint3d,
     }
 }
 
-pub(super) fn parse_vector3d_stmt(rest: &str, line: usize) -> Result<SceneNode, DslError> {
+pub(super) fn parse_vector3d_stmt(
+    rest: &str,
+    line: usize,
+    declared_ids: &HashSet<String>,
+    ctx: &mut DesugarCtx,
+) -> Result<SceneNode, DslError> {
     let (body, attrs) = split_body_and_attrs(rest, line)?;
-    let (id_part, rhs) = body.split_once('=').ok_or_else(|| {
-        DslError::new(
-            line,
-            1,
-            "expected `vector3d id = (x, y, z)` or `vector3d id = A -> B`",
-        )
-    })?;
-    let id = id_part.trim();
+    let (id, rhs) = split_opt_eq(&body, ctx, declared_ids);
     let (from, to) = if let Some((a, b)) = rhs.split_once("->") {
         (parse_vec3_endpoint(a, line)?, parse_vec3_endpoint(b, line)?)
     } else {
@@ -746,7 +774,7 @@ pub(super) fn parse_vector3d_stmt(rest: &str, line: usize) -> Result<SceneNode, 
     let style = attrs.to_stroke(ColorRole::Accent);
     let hidden_style = attrs.to_hidden_stroke();
     Ok(make_node(
-        id,
+        &id,
         NodeKind::Segment3d {
             a: from,
             b: to,

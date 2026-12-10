@@ -629,4 +629,208 @@ mod tests {
             r_axis_explicit.errors
         );
     }
+
+    #[test]
+    fn compact_v02_dsl_shorthands_and_auto_3d_defaults() {
+        // 1. Axes presets (`xy`, `ticks`, `nogrid`, `numberline xy`, explicit override wins)
+        let ax_xy = compile_dsl("axes xy ticks\ny = x^2").unwrap();
+        let axes = ax_xy.axes.as_ref().unwrap();
+        assert_eq!(axes.x_label.as_deref(), Some("x"));
+        assert_eq!(axes.y_label.as_deref(), Some("y"));
+        assert_eq!(axes.origin_label.as_deref(), Some("O"));
+        assert!(matches!(axes.x_ticks, figra_scene::TickSpec::Auto));
+        assert!(matches!(axes.y_ticks, figra_scene::TickSpec::Auto));
+
+        let ax_nogrid = compile_dsl("axes xy nogrid noticks noarrows x=\"t\"\ny = x").unwrap();
+        let ng = ax_nogrid.axes.as_ref().unwrap();
+        assert!(!ng.grid);
+        assert!(!ng.arrows);
+        assert_eq!(ng.x_label.as_deref(), Some("t"));
+        assert_eq!(ng.y_label.as_deref(), Some("y"));
+        assert_eq!(ng.origin_label.as_deref(), Some("O"));
+
+        let ax_nl = compile_dsl("axes numberline xy\ninterval [0..2]").unwrap();
+        let nl = ax_nl.axes.as_ref().unwrap();
+        assert_eq!(nl.x_label.as_deref(), Some("x"));
+        assert_eq!(nl.y_label, None);
+        assert_eq!(nl.origin_label.as_deref(), Some("0"));
+
+        // 2. Range `x=... y=... lock`, bare style flags, short attr keys, color aliases, bare label, symmetric span
+        let compact_valid = r#"
+            size 540 360
+            range x=-2..2 y=auto lock
+            axes xy ticks
+            f(x) = x^2 on -2..2, c=primary, w=2.2, op=0.9, "y=x^2"
+            y = x + 1 on -2..2, c=secondary, dashed, "line"
+            area of f on 0..1.5, f=shaded, fop=0.25, "A"
+            point P = (1, 1), c=accent, hollow, "P", pos=ne
+            point Q = (0, 0), nomarker, interactive
+            tangent of f at P, span=0.7, c=aux
+            normal of f at P, span=local(0.6), c=text
+            tangent of f at 1.0, span=inf, dotted
+            segment (0, 0) -- (1, 1), arrow, c=bg
+            region x >= 0, y >= 0, x + y <= 2, f=shaded, fop=0.2
+            band y in 0.2..0.8, dashed
+            interval (-inf..1.5), level=0.6
+            slope_field dy/dx = y - x, grid=8x8
+            implicit x^2 + y^2 = 1, dashed
+            polar r(theta) = 1 + cos(theta) on 0..2*pi
+            polar_area of r on 0..pi/2, f=shaded, fop=0.2
+            vector (1, 1), c=accent
+            pmf [(0, 0.3), (1, 0.7)]
+            cdf [(0, 0.3), (1, 1.0)] on -0.5..1.5
+        "#;
+        let s2d = compile_dsl(compact_valid).expect("compact 2D shorthands compile cleanly");
+        assert!(s2d.viewport.aspect_lock);
+        assert!(!s2d.viewport.auto_x && s2d.viewport.auto_y);
+        assert_eq!(s2d.nodes.len(), 19);
+        let mut sess2d = SceneSession::new(CompiledScene::compile(s2d).unwrap());
+        let dl2d = sess2d.render(&HeuristicLabelMeasurer).unwrap();
+        assert!(!dl2d.items.is_empty());
+
+        // Anonymous scan_arrow and slice
+        let anon_calc = r#"
+            range auto
+            f(x) = x^2 on 0..2
+            area D between 4 and f on 0..2, f=shaded
+            slice of f on 0.4..0.7
+            scan_arrow in D, dir=vertical, at=1.0
+            polar r(theta) = 2 on 0..pi/2
+            polar_slice of r on 0.2..0.4
+        "#;
+        let sc = compile_dsl(anon_calc).unwrap();
+        let mut sess_calc = SceneSession::new(CompiledScene::compile(sc).unwrap());
+        assert!(
+            !sess_calc
+                .render(&HeuristicLabelMeasurer)
+                .unwrap()
+                .items
+                .is_empty()
+        );
+
+        // Unknown bare flag after attrs emits structured E_UNKNOWN_OPTION with suggestion
+        let bad_flag = compile_dsl_with_diagnostics("y = x, c=primary, dashd");
+        assert!(!bad_flag.ok);
+        let opt_err = bad_flag
+            .errors
+            .iter()
+            .find(|e| e.code == "E_UNKNOWN_OPTION")
+            .expect("expected E_UNKNOWN_OPTION for typo bare flag");
+        assert!(opt_err.suggestions.contains(&"dashed".to_owned()));
+
+        // 3. 3D auto-defaults: omit both `axes off` and `camera`, symmetric surface3d bounds, anonymous projection/revolve/solid/segment3d/polygon3d/vector3d
+        let auto_3d = r#"
+            surface3d z = x^2 + y^2 on -1.2..1.2, grid=10x10, "z=x^2+y^2"
+            point3d A = (0, 0, 0), "O"
+            point3d B = (1, 0, 0)
+            point3d C = (0, 1, 0)
+            segment3d A -- B, dashed
+            polygon3d (A, B, C), f=accent, fop=0.2
+            vector3d (0, 0, 1.2)
+            solid box((0, 0, 0), (0.5, 0.5, 0.5))
+        "#;
+        let s3d = compile_dsl(auto_3d).expect("auto 3D scene compiles cleanly");
+        assert!(s3d.axes.is_none(), "3D scene must auto-disable 2D axes");
+        let cam = s3d
+            .camera3d
+            .as_ref()
+            .expect("3D scene must auto-enable camera");
+        assert!(cam.auto_fit && cam.show_axes);
+        let mut sess3d = SceneSession::new(CompiledScene::compile(s3d).unwrap());
+        let dl3d = sess3d.render(&HeuristicLabelMeasurer).unwrap();
+        assert!(!dl3d.items.is_empty());
+
+        // Named surface3d + anonymous projection3d & revolve3d + compact camera bare tokens
+        let rev_3d = r#"
+            camera auto yaw=-48 pitch=22 ortho noaxes
+            revolve3d sqrt(x) on 0..4 around x, nocaps, nowireframe
+            surface3d par: z = x^2 + y^2 on -1..1
+            projection3d of par onto xy, drops=4
+        "#;
+        let s3d_opts = compile_dsl(rev_3d).unwrap();
+        let cam_opts = s3d_opts.camera3d.as_ref().unwrap();
+        assert!(!cam_opts.show_axes);
+        assert!(matches!(
+            cam_opts.projection,
+            figra_scene::Projection3D::Orthographic
+        ));
+        let mut sess3d_opts = SceneSession::new(CompiledScene::compile(s3d_opts).unwrap());
+        assert!(
+            !sess3d_opts
+                .render(&HeuristicLabelMeasurer)
+                .unwrap()
+                .items
+                .is_empty()
+        );
+
+        // Explicit `axes on` keeps 2D axes even when 3D nodes are present
+        let explicit_axes_3d = compile_dsl("axes on\npoint3d A = (1, 1, 1)").unwrap();
+        assert!(explicit_axes_3d.axes.is_some());
+
+        // Regression 1: surface3d parameter name `w` (or `rot`) in `on u=0..1, w=0..2` must not collide with `w=` width attr
+        let surf_w =
+            compile_dsl("surface3d S(u,w) = (u, w, u+w) on u=0..1, w=0..2, w=1.5").unwrap();
+        assert_eq!(surf_w.nodes.len(), 1);
+        assert_eq!(surf_w.nodes[0].id.0, "S");
+        match &surf_w.nodes[0].kind {
+            figra_scene::NodeKind::Surface3d { def, stroke, .. } => {
+                assert!((stroke.width - 1.5).abs() < 1e-6);
+                match def {
+                    figra_scene::Surface3dDef::Parametric { v_var, v_range, .. } => {
+                        assert_eq!(v_var.as_deref(), Some("w"));
+                        assert_eq!(
+                            *v_range,
+                            [
+                                figra_scene::ExprOrNum::Num(0.0),
+                                figra_scene::ExprOrNum::Num(2.0),
+                            ]
+                        );
+                    }
+                    _ => panic!("expected parametric surface3d"),
+                }
+            }
+            _ => panic!("expected surface3d node"),
+        }
+
+        // Regression 2: hybrid 2D+3D without `range`/`camera` keeps 2D auto-framing enabled
+        let hybrid = compile_dsl("f(x) = x on 100..110\npoint3d P = (0, 0, 0)").unwrap();
+        assert!(hybrid.viewport.auto_x && hybrid.viewport.auto_y);
+        assert!(hybrid.camera3d.is_some());
+        let mut sess_hybrid = SceneSession::new(CompiledScene::compile(hybrid).unwrap());
+        let rep_hybrid = sess_hybrid
+            .render_with_quality(&HeuristicLabelMeasurer)
+            .unwrap();
+        assert_ne!(
+            rep_hybrid.quality.status,
+            figra_core::QualityStatus::Fail,
+            "{:?}",
+            rep_hybrid.quality
+        );
+
+        // Regression 3: explicit `between` ID before `of` preserves ID `"between"`
+        let slice_between = compile_dsl("f(x) = x\nslice between of f on 0..1").unwrap();
+        assert_eq!(slice_between.nodes[1].id.0, "between");
+        let polar_slice_between =
+            compile_dsl("polar r(t) = 1 on 0..2*pi\npolar_slice between of r on 0..1").unwrap();
+        assert_eq!(polar_slice_between.nodes[1].id.0, "between");
+
+        // Regression 4: inclined plane slider max (0.68) stays within y-range (-0.5..3.6)
+        let fbd = compile_dsl(
+            "range x -0.5..4.8 y -0.5..3.6 aspect=lock\naxes off\nparam ang = 0.52 in 0.25..0.68 step 0.02\npoint A = (0, 0), marker=none\npoint B = (4.2, 0), marker=none\npoint C = (4.2, 4.2*tan(ang)), marker=none\npolygon wedge = (A, B, C), color=axis",
+        )
+        .unwrap();
+        let mut sess_fbd = SceneSession::new(CompiledScene::compile(fbd).unwrap());
+        sess_fbd
+            .set_param(&figra_scene::NodeId("ang".to_owned()), 0.68)
+            .unwrap();
+        let rep_fbd = sess_fbd
+            .render_with_quality(&HeuristicLabelMeasurer)
+            .unwrap();
+        assert_ne!(
+            rep_fbd.quality.status,
+            figra_core::QualityStatus::Fail,
+            "{:?}",
+            rep_fbd.quality
+        );
+    }
 }

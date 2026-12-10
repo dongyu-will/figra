@@ -1,6 +1,7 @@
 use super::COLOR_ROLES;
 use super::tokens::{
-    parse_bool, parse_expr_or_num, parse_f64, split_range_op, split_top_level, strip_call, unquote,
+    find_top_level_str, parse_bool, parse_expr_or_num, parse_f64, split_range_op, split_top_level,
+    strip_call, unquote,
 };
 use crate::error::{DslError, suggest_closest};
 use figra_scene::{
@@ -67,6 +68,45 @@ pub(super) const ATTR_KEYS: &[&str] = &[
     "mode",
     "from",
 ];
+
+const ATTR_KEY_ALIASES: &[&str] = &["c", "f", "op", "fop", "w", "lbl"];
+
+const BARE_ATTR_FLAGS: &[&str] = &[
+    "dashed",
+    "dotted",
+    "hollow",
+    "nomarker",
+    "interactive",
+    "arrow",
+    "caps",
+    "nocaps",
+    "wireframe",
+    "nowireframe",
+    "normalize",
+];
+
+fn is_quoted_literal(seg: &str) -> bool {
+    let t = seg.trim();
+    if t.len() < 2 || !t.starts_with('"') {
+        return false;
+    }
+    let mut escaped = false;
+    let mut iter = t[1..].char_indices().peekable();
+    while let Some((_, ch)) = iter.next() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if ch == '\\' {
+            escaped = true;
+            continue;
+        }
+        if ch == '"' {
+            return iter.peek().is_none();
+        }
+    }
+    false
+}
 
 #[derive(Debug, Clone, Copy)]
 pub(super) enum DropsAttr {
@@ -191,11 +231,55 @@ impl ParsedAttrs {
 }
 
 pub(super) fn is_attr_segment(seg: &str) -> bool {
-    let Some((k, _)) = seg.split_once('=') else {
+    let t = seg.trim();
+    if BARE_ATTR_FLAGS.contains(&t) || is_quoted_literal(t) {
+        return true;
+    }
+    let Some((k, v)) = t.split_once('=') else {
         return false;
     };
     let key = k.trim();
+    let val = v.trim();
+    if key == "z" {
+        return val.parse::<i32>().is_ok();
+    }
+    if ATTR_KEY_ALIASES.contains(&key) {
+        return !val.contains("..");
+    }
     ATTR_KEYS.contains(&key)
+}
+
+fn is_surface_domain_part(seg: &str) -> bool {
+    let t = seg.trim();
+    if split_range_op(t).is_some() {
+        return true;
+    }
+    let Some((lhs, rhs)) = t.split_once('=') else {
+        return false;
+    };
+    let var = lhs.trim();
+    !var.is_empty()
+        && var.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        && split_range_op(rhs.trim()).is_some()
+}
+
+fn split_parts_and_attrs(
+    parts: &[&str],
+    line: usize,
+    start_idx: usize,
+) -> Result<(String, ParsedAttrs), DslError> {
+    let split_idx = if parts.len() <= start_idx {
+        parts.len()
+    } else {
+        parts[start_idx..]
+            .iter()
+            .position(|p| is_attr_segment(p))
+            .map(|i| i + start_idx)
+            .unwrap_or(parts.len())
+    };
+    let body = parts[..split_idx].join(", ");
+    let attrs = parse_attrs(&parts[split_idx..], line)?;
+    Ok((body, attrs))
 }
 
 pub(super) fn split_body_and_attrs(
@@ -203,18 +287,23 @@ pub(super) fn split_body_and_attrs(
     line: usize,
 ) -> Result<(String, ParsedAttrs), DslError> {
     let parts = split_top_level(s, ',');
-    let split_idx = if parts.len() <= 1 {
-        parts.len()
+    split_parts_and_attrs(&parts, line, 1)
+}
+
+pub(super) fn split_surface3d_body_and_attrs(
+    s: &str,
+    line: usize,
+) -> Result<(String, ParsedAttrs), DslError> {
+    let parts = split_top_level(s, ',');
+    let start_idx = if parts.len() >= 2
+        && find_top_level_str(parts[0], " on ").is_some()
+        && is_surface_domain_part(parts[1])
+    {
+        2
     } else {
-        parts[1..]
-            .iter()
-            .position(|p| is_attr_segment(p))
-            .map(|i| i + 1)
-            .unwrap_or(parts.len())
+        1
     };
-    let body = parts[..split_idx].join(", ");
-    let attrs = parse_attrs(&parts[split_idx..], line)?;
-    Ok((body, attrs))
+    split_parts_and_attrs(&parts, line, start_idx)
 }
 
 pub(super) fn parse_attrs(segs: &[&str], line: usize) -> Result<ParsedAttrs, DslError> {
@@ -224,25 +313,82 @@ pub(super) fn parse_attrs(segs: &[&str], line: usize) -> Result<ParsedAttrs, Dsl
         if seg.is_empty() {
             continue;
         }
+        if is_quoted_literal(seg) {
+            out.label = Some(unquote(seg));
+            continue;
+        }
+        match seg {
+            "dashed" => {
+                out.dash = Some(DashPattern::Dashed);
+                continue;
+            }
+            "dotted" => {
+                out.dash = Some(DashPattern::Dotted);
+                continue;
+            }
+            "hollow" => {
+                out.marker = Some(PointMarker::Hollow);
+                continue;
+            }
+            "nomarker" => {
+                out.marker = Some(PointMarker::None);
+                continue;
+            }
+            "interactive" => {
+                out.interactive = true;
+                continue;
+            }
+            "arrow" => {
+                out.arrow = Some(7.5);
+                continue;
+            }
+            "caps" => {
+                out.caps = Some(true);
+                continue;
+            }
+            "nocaps" => {
+                out.caps = Some(false);
+                continue;
+            }
+            "wireframe" => {
+                out.wireframe = Some(true);
+                continue;
+            }
+            "nowireframe" => {
+                out.wireframe = Some(false);
+                continue;
+            }
+            "normalize" => {
+                out.normalize = Some(true);
+                continue;
+            }
+            _ => {}
+        }
         let Some((raw_k, raw_v)) = seg.split_once('=') else {
             return Err(DslError::new(
                 line,
                 1,
-                format!("invalid attribute `{seg}` (expected `key=value`)"),
-            ));
+                format!(
+                    "invalid attribute `{seg}` (expected `key=value`, bare flag, or `\"label\"`)"
+                ),
+            )
+            .with_code("E_UNKNOWN_OPTION")
+            .with_suggestions(suggest_closest(seg, BARE_ATTR_FLAGS, 2)));
         };
         let key = raw_k.trim();
         let val = raw_v.trim();
         match key {
-            "color" => out.color = Some(parse_color(val, line)?),
-            "width" => out.width = Some(parse_f64(val, line, "width")?),
+            "color" | "c" => out.color = Some(parse_color(val, line)?),
+            "width" | "w" => out.width = Some(parse_f64(val, line, "width")?),
             "dash" => out.dash = Some(parse_dash(val, line)?),
-            "opacity" => out.opacity = Some(parse_f64(val, line, "opacity")?),
-            "fill" => out.fill_color = Some(parse_color(val, line)?),
-            "fill_opacity" => out.fill_opacity = Some(parse_f64(val, line, "fill_opacity")?),
+            "opacity" | "op" => out.opacity = Some(parse_f64(val, line, "opacity")?),
+            "fill" | "f" => out.fill_color = Some(parse_color(val, line)?),
+            "fill_opacity" | "fop" => {
+                out.fill_opacity = Some(parse_f64(val, line, "fill_opacity")?)
+            }
             "pattern" => out.fill_pattern = Some(parse_pattern(val, line)?),
             "bg_opacity" => out.bg_opacity = Some(parse_f64(val, line, "bg_opacity")?),
-            "label" => out.label = Some(unquote(val)),
+            "label" | "lbl" => out.label = Some(unquote(val)),
             "pos" => out.label_pos = Some(parse_label_pos(val, line)?),
             "param" => out.label_param = Some(parse_expr_or_num(val)),
             "font_size" => out.font_size = Some(parse_f64(val, line, "font_size")?),
@@ -477,18 +623,18 @@ pub(super) fn parse_attrs(segs: &[&str], line: usize) -> Result<ParsedAttrs, Dsl
 pub(super) fn parse_color(s: &str, line: usize) -> Result<ColorSpec, DslError> {
     let t = unquote(s);
     let role = match t.as_str() {
-        "canvas_bg" => Some(ColorRole::CanvasBg),
+        "canvas_bg" | "bg" => Some(ColorRole::CanvasBg),
         "axis" => Some(ColorRole::Axis),
         "grid" => Some(ColorRole::Grid),
         "primary_curve" | "primary" => Some(ColorRole::PrimaryCurve),
         "secondary_curve" | "secondary" => Some(ColorRole::SecondaryCurve),
         "tertiary_curve" | "tertiary" => Some(ColorRole::TertiaryCurve),
         "accent" => Some(ColorRole::Accent),
-        "auxiliary" => Some(ColorRole::Auxiliary),
+        "auxiliary" | "aux" => Some(ColorRole::Auxiliary),
         "shaded_fill" | "shaded" => Some(ColorRole::ShadedFill),
         "point_fill" => Some(ColorRole::PointFill),
         "point_stroke" => Some(ColorRole::PointStroke),
-        "label_text" => Some(ColorRole::LabelText),
+        "label_text" | "text" => Some(ColorRole::LabelText),
         _ => None,
     };
     if let Some(r) = role {
@@ -665,16 +811,23 @@ pub(super) fn parse_label_pos(s: &str, line: usize) -> Result<LabelPlacement, Ds
 
 pub(super) fn parse_line_span(s: &str, line: usize) -> Result<LineSpan, DslError> {
     let t = s.trim();
-    if t == "infinite" {
+    if t == "infinite" || t == "inf" {
         return Ok(LineSpan::Keyword(LineSpanKeyword::Infinite));
     }
     if let Some(inner) = strip_call(t, "local") {
         let args = split_top_level(inner, ',');
+        if args.len() == 1 {
+            let v = parse_f64(args[0], line, "dx")?;
+            return Ok(LineSpan::Local {
+                dx_neg: v,
+                dx_pos: v,
+            });
+        }
         if args.len() != 2 {
             return Err(DslError::new(
                 line,
                 1,
-                "local(dx_neg, dx_pos) requires 2 numbers",
+                "local(dx) or local(dx_neg, dx_pos) requires 1 or 2 numbers",
             ));
         }
         return Ok(LineSpan::Local {
@@ -685,6 +838,14 @@ pub(super) fn parse_line_span(s: &str, line: usize) -> Result<LineSpan, DslError
     if let Some(inner) = strip_call(t, "radius") {
         return Ok(LineSpan::Radius {
             radius: parse_f64(inner, line, "radius")?,
+        });
+    }
+    if let Ok(v) = parse_f64(t, line, "span")
+        && v > 0.0
+    {
+        return Ok(LineSpan::Local {
+            dx_neg: v,
+            dx_pos: v,
         });
     }
     Err(DslError::new(line, 1, format!("invalid span `{t}`")))

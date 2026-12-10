@@ -227,15 +227,32 @@ function summarizeResults(modelLabel, results) {
       ? (auditRows.reduce((acc, r) => acc + r.audit_ms, 0) / auditRows.length).toFixed(1)
       : '—';
 
+  const charCounts = results
+    .map((r) => r.dsl_chars ?? (typeof r.dsl === 'string' ? r.dsl.length : null))
+    .filter((v) => typeof v === 'number');
+  const avgChars =
+    charCounts.length > 0
+      ? Math.round(charCounts.reduce((acc, v) => acc + v, 0) / charCounts.length)
+      : '—';
+  const estTokens =
+    charCounts.length > 0
+      ? Math.round(
+          results
+            .map((r) => r.est_tokens ?? (typeof r.dsl === 'string' ? Math.ceil(r.dsl.length / 4) : null))
+            .filter((v) => typeof v === 'number')
+            .reduce((acc, v) => acc + v, 0) / charCounts.length,
+        )
+      : '—';
+
   const pct = (n) => `${((n / Math.max(total, 1)) * 100).toFixed(1)}%`;
-  return `| ${modelLabel} | ${total} | ${p1Compile}/${total} (${pct(p1Compile)}) | ${p1Quality}/${total} (${pct(p1Quality)}) | ${p1Semantic}/${total} (${pct(p1Semantic)}) | ${finalPass}/${total} (${pct(finalPass)}) | ${avgRetries.toFixed(2)} | ${avgAuditMs} ms | ${avgLlmSec === '—' ? '—' : `${avgLlmSec} s`} |`;
+  return `| ${modelLabel} | ${total} | ${p1Compile}/${total} (${pct(p1Compile)}) | ${p1Quality}/${total} (${pct(p1Quality)}) | ${p1Semantic}/${total} (${pct(p1Semantic)}) | ${finalPass}/${total} (${pct(finalPass)}) | ${avgRetries.toFixed(2)} | ${avgChars} | ${estTokens} | ${avgAuditMs} ms | ${avgLlmSec === '—' ? '—' : `${avgLlmSec} s`} |`;
 }
 
 function printSummaryTable(rows) {
   console.log(
-    '| Model | Total | Pass@1 Compile | Pass@1 Quality | Pass@1 Semantic | Self-Healed Pass | Avg Retries | Avg Audit | Avg LLM |',
+    '| Model | Total | Pass@1 Compile | Pass@1 Quality | Pass@1 Semantic | Self-Healed Pass | Avg Retries | Avg Chars | Avg Est Tokens | Avg Audit | Avg LLM |',
   );
-  console.log('| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |');
+  console.log('| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |');
   for (const row of rows) {
     console.log(row);
   }
@@ -437,6 +454,8 @@ async function main() {
         llm_ms: null,
         prompt_tokens: null,
         completion_tokens: null,
+        dsl_chars: matched.dsl.length,
+        est_tokens: Math.ceil(matched.dsl.length / 4),
         quality_status: audit.quality_status ?? null,
         dsl: matched.dsl,
       });
@@ -538,6 +557,8 @@ async function main() {
         llm_ms: Number(totalLlmMs.toFixed(2)),
         prompt_tokens: sawTokens ? totalPromptTokens : null,
         completion_tokens: sawTokens ? totalCompletionTokens : null,
+        dsl_chars: dsl.length,
+        est_tokens: Math.ceil(dsl.length / 4),
         quality_status: audit?.quality_status ?? null,
         dsl,
       });

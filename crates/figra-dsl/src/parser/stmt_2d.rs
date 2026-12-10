@@ -119,7 +119,12 @@ pub(super) fn split_on_domain(
     Ok((rhs.trim(), None))
 }
 
-pub(super) fn parse_function_shorthand(stmt: &str, line: usize) -> Result<SceneNode, DslError> {
+pub(super) fn parse_function_shorthand(
+    stmt: &str,
+    line: usize,
+    declared_ids: &HashSet<String>,
+    ctx: &mut DesugarCtx,
+) -> Result<SceneNode, DslError> {
     let (body, attrs) = split_body_and_attrs(stmt, line)?;
     let Some((lhs, rhs)) = body.split_once('=') else {
         let first_word = stmt.split_whitespace().next().unwrap_or(stmt);
@@ -130,28 +135,32 @@ pub(super) fn parse_function_shorthand(stmt: &str, line: usize) -> Result<SceneN
                 .with_suggestions(suggest_closest(first_word, DSL_KEYWORDS, 2)),
         );
     };
-    let (id, var) = match split_fn_signature(lhs, line) {
-        Ok(pair) => pair,
-        Err(orig_err) => {
-            let first_word = stmt.split_whitespace().next().unwrap_or(stmt);
-            let kw_suggestions = suggest_closest(first_word, DSL_KEYWORDS, 2);
-            if !kw_suggestions.is_empty() || !lhs.contains('(') {
-                return Err(DslError::new(
-                    line,
-                    1,
-                    format!("unrecognized statement starting with `{first_word}`"),
-                )
-                .with_code("E_UNKNOWN_KEYWORD")
-                .with_hint("use a valid DSL keyword or `f(x) = expr` for functions")
-                .with_suggestions(kw_suggestions));
+    let (id, var) = if lhs.trim() == "y" {
+        (ctx.next_anon(declared_ids, &[]), "x")
+    } else {
+        match split_fn_signature(lhs, line) {
+            Ok((id, var)) => (id.to_owned(), var),
+            Err(orig_err) => {
+                let first_word = stmt.split_whitespace().next().unwrap_or(stmt);
+                let kw_suggestions = suggest_closest(first_word, DSL_KEYWORDS, 2);
+                if !kw_suggestions.is_empty() || !lhs.contains('(') {
+                    return Err(DslError::new(
+                        line,
+                        1,
+                        format!("unrecognized statement starting with `{first_word}`"),
+                    )
+                    .with_code("E_UNKNOWN_KEYWORD")
+                    .with_hint("use a valid DSL keyword or `f(x) = expr` for functions")
+                    .with_suggestions(kw_suggestions));
+                }
+                return Err(orig_err);
             }
-            return Err(orig_err);
         }
     };
     let (expr, domain) = split_on_domain(rhs, line)?;
     let style = attrs.to_stroke(ColorRole::PrimaryCurve);
     Ok(make_node(
-        id,
+        &id,
         NodeKind::FunctionPlot {
             expr: expr.to_owned(),
             var: (var != "x").then(|| var.to_owned()),
@@ -290,12 +299,14 @@ pub(super) fn parse_piecewise_stmt(rest: &str, line: usize) -> Result<SceneNode,
     ))
 }
 
-pub(super) fn parse_implicit_stmt(rest: &str, line: usize) -> Result<SceneNode, DslError> {
+pub(super) fn parse_implicit_stmt(
+    rest: &str,
+    line: usize,
+    declared_ids: &HashSet<String>,
+    ctx: &mut DesugarCtx,
+) -> Result<SceneNode, DslError> {
     let (body, attrs) = split_body_and_attrs(rest, line)?;
-    let (id_part, rhs) = body
-        .split_once(':')
-        .ok_or_else(|| DslError::new(line, 1, "expected `implicit <id>: <lhs> = <rhs>`"))?;
-    let id = id_part.trim();
+    let (id, rhs) = split_opt_colon(&body, ctx, declared_ids);
     let expr = if let Some((l, r)) = rhs.split_once('=') {
         let lt = l.trim();
         let rt = r.trim();
@@ -308,15 +319,21 @@ pub(super) fn parse_implicit_stmt(rest: &str, line: usize) -> Result<SceneNode, 
         rhs.trim().to_owned()
     };
     let style = attrs.to_stroke(ColorRole::PrimaryCurve);
-    Ok(make_node(id, NodeKind::ImplicitPlot { expr, style }, attrs))
+    Ok(make_node(
+        &id,
+        NodeKind::ImplicitPlot { expr, style },
+        attrs,
+    ))
 }
 
-pub(super) fn parse_slope_field_stmt(rest: &str, line: usize) -> Result<SceneNode, DslError> {
+pub(super) fn parse_slope_field_stmt(
+    rest: &str,
+    line: usize,
+    declared_ids: &HashSet<String>,
+    ctx: &mut DesugarCtx,
+) -> Result<SceneNode, DslError> {
     let (body, attrs) = split_body_and_attrs(rest, line)?;
-    let (id_part, rhs) = body
-        .split_once(':')
-        .ok_or_else(|| DslError::new(line, 1, "expected `slope_field <id>: dy/dx = <expr>`"))?;
-    let id = id_part.trim();
+    let (id, rhs) = split_opt_colon(&body, ctx, declared_ids);
     let dy_dx_expr = rhs
         .trim()
         .strip_prefix("dy/dx")
@@ -328,7 +345,7 @@ pub(super) fn parse_slope_field_stmt(rest: &str, line: usize) -> Result<SceneNod
     let length_factor = attrs.length.unwrap_or(0.6);
     let style = attrs.to_stroke(ColorRole::Auxiliary);
     Ok(make_node(
-        id,
+        &id,
         NodeKind::SlopeField {
             dy_dx_expr,
             grid_x,
@@ -373,33 +390,44 @@ pub(super) fn parse_area_stmt(
     rest: &str,
     line: usize,
     declared_ids: &HashSet<String>,
+    ctx: &mut DesugarCtx,
 ) -> Result<SceneNode, DslError> {
     let (body, attrs) = split_body_and_attrs(rest, line)?;
-    let idx_between = find_top_level_str(&body, " between ").ok_or_else(|| {
-        DslError::new(
-            line,
-            1,
-            "expected `area <id> between <upper> and <lower> on <lo>..<hi>`",
-        )
-    })?;
-    let id = body[..idx_between].trim();
-    let after_between = &body[idx_between + " between ".len()..];
-    let idx_and = find_top_level_str(after_between, " and ")
-        .ok_or_else(|| DslError::new(line, 1, "expected `and <lower>` in `area`"))?;
-    let upper_s = after_between[..idx_and].trim();
-    let after_and = &after_between[idx_and + " and ".len()..];
-    let idx_on = find_top_level_str(after_and, " on ")
-        .ok_or_else(|| DslError::new(line, 1, "expected `on <lo>..<hi>` in `area`"))?;
-    let lower_s = after_and[..idx_on].trim();
-    let rng = after_and[idx_on + " on ".len()..].trim();
+    let (id, upper, lower, rng) = match split_interval_area_form(&body, ctx, declared_ids) {
+        Some(IntervalAreaForm::Between { id, rest }) => {
+            let (upper_s, lower_s, rng) = parse_interval_between_args(rest, line, "area", "lower")?;
+            (
+                id,
+                parse_curve_bound(upper_s, declared_ids),
+                parse_curve_bound(lower_s, declared_ids),
+                rng,
+            )
+        }
+        Some(IntervalAreaForm::Of { id, rest }) => {
+            let (curve_s, rng) = parse_interval_of_args(rest, line, "area")?;
+            (
+                id,
+                parse_curve_bound(curve_s, declared_ids),
+                CurveBound::Const(ExprOrNum::Num(0.0)),
+                rng,
+            )
+        }
+        None => {
+            return Err(DslError::new(
+                line,
+                1,
+                "expected `area [<id>] between <upper> and <lower> on <lo>..<hi>` or `area [<id>] of <curve> on <lo>..<hi>`",
+            ));
+        }
+    };
     let (a, b) = split_range_op(rng)
         .ok_or_else(|| DslError::new(line, 1, format!("invalid range `{rng}` in `area`")))?;
     let style = attrs.to_fill(ColorRole::ShadedFill, 0.25);
     Ok(make_node(
-        id,
+        &id,
         NodeKind::AreaBetween {
-            upper: parse_curve_bound(upper_s, declared_ids),
-            lower: parse_curve_bound(lower_s, declared_ids),
+            upper,
+            lower,
             x_range: [parse_scalar_ref(a), parse_scalar_ref(b)],
             style,
             stroke: None,
@@ -413,28 +441,9 @@ pub(super) fn parse_polar_area_stmt(
     rest: &str,
     line: usize,
     declared_ids: &HashSet<String>,
+    ctx: &mut DesugarCtx,
 ) -> Result<SceneNode, DslError> {
     let (body, attrs) = split_body_and_attrs(rest, line)?;
-    let idx_between = find_top_level_str(&body, " between ").ok_or_else(|| {
-        DslError::new(
-            line,
-            1,
-            "expected `polar_area <id> between <outer> and <inner> on <lo>..<hi>`",
-        )
-    })?;
-    let id = body[..idx_between].trim();
-    let after_between = &body[idx_between + " between ".len()..];
-    let idx_and = find_top_level_str(after_between, " and ")
-        .ok_or_else(|| DslError::new(line, 1, "expected `and <inner>` in `polar_area`"))?;
-    let outer_s = after_between[..idx_and].trim();
-    let after_and = &after_between[idx_and + " and ".len()..];
-    let idx_on = find_top_level_str(after_and, " on ")
-        .ok_or_else(|| DslError::new(line, 1, "expected `on <lo>..<hi>` in `polar_area`"))?;
-    let inner_s = after_and[..idx_on].trim();
-    let rng = after_and[idx_on + " on ".len()..].trim();
-    let (a, b) = split_range_op(rng)
-        .ok_or_else(|| DslError::new(line, 1, format!("invalid range `{rng}` in `polar_area`")))?;
-
     let parse_pb = |s: &str| -> PolarBound {
         let t = s.trim();
         if declared_ids.contains(t) {
@@ -447,12 +456,38 @@ pub(super) fn parse_polar_area_stmt(
             PolarBound::Expr(t.to_owned())
         }
     };
+    let (id, r_outer, r_inner, rng) = match split_interval_area_form(&body, ctx, declared_ids) {
+        Some(IntervalAreaForm::Between { id, rest }) => {
+            let (outer_s, inner_s, rng) =
+                parse_interval_between_args(rest, line, "polar_area", "inner")?;
+            (id, parse_pb(outer_s), parse_pb(inner_s), rng)
+        }
+        Some(IntervalAreaForm::Of { id, rest }) => {
+            let (curve_s, rng) = parse_interval_of_args(rest, line, "polar_area")?;
+            (
+                id,
+                parse_pb(curve_s),
+                PolarBound::Const(ExprOrNum::Num(0.0)),
+                rng,
+            )
+        }
+        None => {
+            return Err(DslError::new(
+                line,
+                1,
+                "expected `polar_area [<id>] between <outer> and <inner> on <lo>..<hi>` or `polar_area [<id>] of <curve> on <lo>..<hi>`",
+            ));
+        }
+    };
+    let (a, b) = split_range_op(rng)
+        .ok_or_else(|| DslError::new(line, 1, format!("invalid range `{rng}` in `polar_area`")))?;
+
     let style = attrs.to_fill(ColorRole::ShadedFill, 0.25);
     Ok(make_node(
-        id,
+        &id,
         NodeKind::PolarArea {
-            r_outer: parse_pb(outer_s),
-            r_inner: parse_pb(inner_s),
+            r_outer,
+            r_inner,
             theta_range: [parse_expr_or_num(a), parse_expr_or_num(b)],
             style,
             stroke: None,
@@ -495,12 +530,14 @@ pub(super) fn parse_ineq_constraint(
     )
 }
 
-pub(super) fn parse_region_stmt(rest: &str, line: usize) -> Result<SceneNode, DslError> {
+pub(super) fn parse_region_stmt(
+    rest: &str,
+    line: usize,
+    declared_ids: &HashSet<String>,
+    ctx: &mut DesugarCtx,
+) -> Result<SceneNode, DslError> {
     let (body, attrs) = split_body_and_attrs(rest, line)?;
-    let (id_part, rhs) = body
-        .split_once(':')
-        .ok_or_else(|| DslError::new(line, 1, "expected `region <id>: <c1>, <c2>, ...`"))?;
-    let id = id_part.trim();
+    let (id, rhs) = split_opt_colon(&body, ctx, declared_ids);
     let mut constraints = Vec::new();
     for part in split_top_level(rhs, ',') {
         let part = part.trim();
@@ -517,7 +554,7 @@ pub(super) fn parse_region_stmt(rest: &str, line: usize) -> Result<SceneNode, Ds
     });
     let resolution = attrs.res.unwrap_or(80);
     Ok(make_node(
-        id,
+        &id,
         NodeKind::InequalityRegion {
             constraints,
             style,
@@ -528,12 +565,14 @@ pub(super) fn parse_region_stmt(rest: &str, line: usize) -> Result<SceneNode, Ds
     ))
 }
 
-pub(super) fn parse_band_stmt(rest: &str, line: usize) -> Result<SceneNode, DslError> {
+pub(super) fn parse_band_stmt(
+    rest: &str,
+    line: usize,
+    declared_ids: &HashSet<String>,
+    ctx: &mut DesugarCtx,
+) -> Result<SceneNode, DslError> {
     let (body, attrs) = split_body_and_attrs(rest, line)?;
-    let (id_part, rhs) = body
-        .split_once(':')
-        .ok_or_else(|| DslError::new(line, 1, "expected `band <id>: x|y in <lo>..<hi>`"))?;
-    let id = id_part.trim();
+    let (id, rhs) = split_opt_colon(&body, ctx, declared_ids);
     let tokens = split_space_tokens(rhs);
     if tokens.len() != 3 || tokens[1] != "in" {
         return Err(DslError::new(
@@ -563,7 +602,7 @@ pub(super) fn parse_band_stmt(rest: &str, line: usize) -> Result<SceneNode, DslE
         dash: attrs.border_dash.clone().unwrap_or(DashPattern::Dashed),
         opacity: 0.9,
     });
-    Ok(make_node(id, NodeKind::Band { span, fill, border }, attrs))
+    Ok(make_node(&id, NodeKind::Band { span, fill, border }, attrs))
 }
 
 pub(super) fn parse_interval_bound(s: &str) -> IntervalBound {
@@ -577,12 +616,14 @@ pub(super) fn parse_interval_bound(s: &str) -> IntervalBound {
     }
 }
 
-pub(super) fn parse_interval_stmt(rest: &str, line: usize) -> Result<SceneNode, DslError> {
+pub(super) fn parse_interval_stmt(
+    rest: &str,
+    line: usize,
+    declared_ids: &HashSet<String>,
+    ctx: &mut DesugarCtx,
+) -> Result<SceneNode, DslError> {
     let (body, attrs) = split_body_and_attrs(rest, line)?;
-    let (id_part, rhs) = body
-        .split_once(':')
-        .ok_or_else(|| DslError::new(line, 1, "expected `interval <id>: [a..b]` or `(a..b]`"))?;
-    let id = id_part.trim();
+    let (id, rhs) = split_opt_colon(&body, ctx, declared_ids);
     let dom = rhs.trim();
     let (left_closed, inner) = if let Some(s) = dom.strip_prefix('[') {
         (true, s)
@@ -608,7 +649,7 @@ pub(super) fn parse_interval_stmt(rest: &str, line: usize) -> Result<SceneNode, 
     let fill = attrs.optional_fill();
     let level = attrs.level.unwrap_or(0.5);
     Ok(make_node(
-        id,
+        &id,
         NodeKind::Interval {
             range: [parse_interval_bound(a), parse_interval_bound(b)],
             left_closed,
@@ -681,6 +722,126 @@ pub(super) fn split_opt_eq<'a>(
     } else {
         (ctx.next_anon(declared, &[]), body.trim())
     }
+}
+
+pub(super) fn split_opt_colon<'a>(
+    body: &'a str,
+    ctx: &mut DesugarCtx,
+    declared: &HashSet<String>,
+) -> (String, &'a str) {
+    if let Some(colon_idx) = find_top_level_str(body, ":") {
+        (
+            body[..colon_idx].trim().to_owned(),
+            body[colon_idx + 1..].trim(),
+        )
+    } else {
+        (ctx.next_anon(declared, &[]), body.trim())
+    }
+}
+
+pub(super) fn split_opt_kw<'a>(
+    body: &'a str,
+    kw: &str,
+    ctx: &mut DesugarCtx,
+    declared: &HashSet<String>,
+) -> Option<(String, &'a str)> {
+    let t = body.trim();
+    let lead = format!("{kw} ");
+    if let Some(after_kw) = t.strip_prefix(&lead) {
+        let after_trimmed = after_kw.trim_start();
+        if let Some(after_second) = after_trimmed.strip_prefix(&lead) {
+            return Some((kw.to_owned(), after_second.trim()));
+        }
+        return Some((ctx.next_anon(declared, &[]), after_trimmed));
+    }
+    let mid = format!(" {kw} ");
+    if let Some(idx) = find_top_level_str(t, &mid) {
+        return Some((t[..idx].trim().to_owned(), t[idx + mid.len()..].trim()));
+    }
+    None
+}
+
+enum IntervalAreaForm<'a> {
+    Between { id: String, rest: &'a str },
+    Of { id: String, rest: &'a str },
+}
+
+fn split_interval_area_form<'a>(
+    body: &'a str,
+    ctx: &mut DesugarCtx,
+    declared: &HashSet<String>,
+) -> Option<IntervalAreaForm<'a>> {
+    let t = body.trim();
+    if let Some(idx) = find_top_level_str(t, " between ") {
+        return Some(IntervalAreaForm::Between {
+            id: t[..idx].trim().to_owned(),
+            rest: t[idx + " between ".len()..].trim(),
+        });
+    }
+    if let Some(idx) = find_top_level_str(t, " of ") {
+        return Some(IntervalAreaForm::Of {
+            id: t[..idx].trim().to_owned(),
+            rest: t[idx + " of ".len()..].trim(),
+        });
+    }
+    if let Some(after) = t.strip_prefix("between ") {
+        return Some(IntervalAreaForm::Between {
+            id: ctx.next_anon(declared, &[]),
+            rest: after.trim(),
+        });
+    }
+    if let Some(after) = t.strip_prefix("of ") {
+        return Some(IntervalAreaForm::Of {
+            id: ctx.next_anon(declared, &[]),
+            rest: after.trim(),
+        });
+    }
+    None
+}
+
+fn parse_interval_between_args<'a>(
+    after_between: &'a str,
+    line: usize,
+    stmt_name: &str,
+    lower_noun: &str,
+) -> Result<(&'a str, &'a str, &'a str), DslError> {
+    let idx_and = find_top_level_str(after_between, " and ").ok_or_else(|| {
+        DslError::new(
+            line,
+            1,
+            format!("expected `and <{lower_noun}>` in `{stmt_name}`"),
+        )
+    })?;
+    let upper_s = after_between[..idx_and].trim();
+    let after_and = &after_between[idx_and + " and ".len()..];
+    let idx_on = find_top_level_str(after_and, " on ").ok_or_else(|| {
+        DslError::new(
+            line,
+            1,
+            format!("expected `on <lo>..<hi>` in `{stmt_name}`"),
+        )
+    })?;
+    let lower_s = after_and[..idx_on].trim();
+    let rng = after_and[idx_on + " on ".len()..].trim();
+    Ok((upper_s, lower_s, rng))
+}
+
+fn parse_interval_of_args<'a>(
+    after_of: &'a str,
+    line: usize,
+    stmt_name: &str,
+) -> Result<(&'a str, &'a str), DslError> {
+    let idx_on = find_top_level_str(after_of, " on ").ok_or_else(|| {
+        DslError::new(
+            line,
+            1,
+            format!("expected `on <lo>..<hi>` in `{stmt_name}`"),
+        )
+    })?;
+    Ok((
+        after_of[..idx_on].trim(),
+        after_of[idx_on + " on ".len()..].trim(),
+    ))
 }
 
 pub(super) fn parse_point_stmt(
@@ -1793,17 +1954,20 @@ pub(super) fn parse_vector_field_stmt(
     ))
 }
 
-pub(super) fn parse_scan_arrow_stmt(rest: &str, line: usize) -> Result<SceneNode, DslError> {
+pub(super) fn parse_scan_arrow_stmt(
+    rest: &str,
+    line: usize,
+    declared_ids: &HashSet<String>,
+    ctx: &mut DesugarCtx,
+) -> Result<SceneNode, DslError> {
     let (body, attrs) = split_body_and_attrs(rest, line)?;
-    let in_idx = find_top_level_str(&body, " in ").ok_or_else(|| {
+    let (id, region) = split_opt_kw(&body, "in", ctx, declared_ids).ok_or_else(|| {
         DslError::new(
             line,
             1,
-            "expected `scan_arrow id in <region>, dir=vertical|horizontal|polar, at=<expr>`",
+            "expected `scan_arrow [<id>] in <region>, dir=vertical|horizontal|polar, at=<expr>`",
         )
     })?;
-    let id = body[..in_idx].trim();
-    let region = body[in_idx + 4..].trim();
     let direction = attrs.dir.unwrap_or(ScanDirection::Vertical);
     let at = attrs
         .at
@@ -1814,7 +1978,7 @@ pub(super) fn parse_scan_arrow_stmt(rest: &str, line: usize) -> Result<SceneNode
     let style = attrs.to_stroke(ColorRole::Accent);
 
     Ok(make_node(
-        id,
+        &id,
         NodeKind::ScanArrow {
             region: NodeId(region.to_owned()),
             direction,
@@ -1831,45 +1995,36 @@ pub(super) fn parse_slice_stmt(
     rest: &str,
     line: usize,
     declared_ids: &HashSet<String>,
+    ctx: &mut DesugarCtx,
 ) -> Result<SceneNode, DslError> {
     let (body, attrs) = split_body_and_attrs(rest, line)?;
-    let (id, upper, lower, rng) = if let Some(idx_between) = find_top_level_str(&body, " between ")
-    {
-        let id = body[..idx_between].trim();
-        let after_b = &body[idx_between + " between ".len()..];
-        let idx_and = find_top_level_str(after_b, " and ")
-            .ok_or_else(|| DslError::new(line, 1, "expected `and <lower>` in `slice`"))?;
-        let upper_s = after_b[..idx_and].trim();
-        let after_and = &after_b[idx_and + " and ".len()..];
-        let idx_on = find_top_level_str(after_and, " on ")
-            .ok_or_else(|| DslError::new(line, 1, "expected `on <lo>..<hi>` in `slice`"))?;
-        let lower_s = after_and[..idx_on].trim();
-        let rng = after_and[idx_on + 4..].trim();
-        (
-            id,
-            parse_curve_bound(upper_s, declared_ids),
-            parse_curve_bound(lower_s, declared_ids),
-            rng,
-        )
-    } else if let Some(idx_of) = find_top_level_str(&body, " of ") {
-        let id = body[..idx_of].trim();
-        let after_of = &body[idx_of + 4..];
-        let idx_on = find_top_level_str(after_of, " on ")
-            .ok_or_else(|| DslError::new(line, 1, "expected `on <lo>..<hi>` in `slice`"))?;
-        let curve_s = after_of[..idx_on].trim();
-        let rng = after_of[idx_on + 4..].trim();
-        (
-            id,
-            parse_curve_bound(curve_s, declared_ids),
-            CurveBound::Const(ExprOrNum::Num(0.0)),
-            rng,
-        )
-    } else {
-        return Err(DslError::new(
-            line,
-            1,
-            "expected `slice id of <curve> on a..b` or `slice id between <u> and <l> on a..b`",
-        ));
+    let (id, upper, lower, rng) = match split_interval_area_form(&body, ctx, declared_ids) {
+        Some(IntervalAreaForm::Between { id, rest }) => {
+            let (upper_s, lower_s, rng) =
+                parse_interval_between_args(rest, line, "slice", "lower")?;
+            (
+                id,
+                parse_curve_bound(upper_s, declared_ids),
+                parse_curve_bound(lower_s, declared_ids),
+                rng,
+            )
+        }
+        Some(IntervalAreaForm::Of { id, rest }) => {
+            let (curve_s, rng) = parse_interval_of_args(rest, line, "slice")?;
+            (
+                id,
+                parse_curve_bound(curve_s, declared_ids),
+                CurveBound::Const(ExprOrNum::Num(0.0)),
+                rng,
+            )
+        }
+        None => {
+            return Err(DslError::new(
+                line,
+                1,
+                "expected `slice [<id>] of <curve> on a..b` or `slice [<id>] between <u> and <l> on a..b`",
+            ));
+        }
     };
     let (a, b) = split_range_op(rng)
         .ok_or_else(|| DslError::new(line, 1, format!("invalid range `{rng}` in `slice`")))?;
@@ -1885,7 +2040,7 @@ pub(super) fn parse_slice_stmt(
         opacity: 1.0,
     });
     Ok(make_node(
-        id,
+        &id,
         NodeKind::AreaBetween {
             upper,
             lower,
@@ -1902,6 +2057,7 @@ pub(super) fn parse_polar_slice_stmt(
     rest: &str,
     line: usize,
     declared_ids: &HashSet<String>,
+    ctx: &mut DesugarCtx,
 ) -> Result<SceneNode, DslError> {
     let (body, attrs) = split_body_and_attrs(rest, line)?;
     let parse_pb = |s: &str| -> PolarBound {
@@ -1916,39 +2072,28 @@ pub(super) fn parse_polar_slice_stmt(
             PolarBound::Expr(t.to_owned())
         }
     };
-    let (id, r_outer, r_inner, rng) = if let Some(idx_between) =
-        find_top_level_str(&body, " between ")
-    {
-        let id = body[..idx_between].trim();
-        let after_b = &body[idx_between + " between ".len()..];
-        let idx_and = find_top_level_str(after_b, " and ")
-            .ok_or_else(|| DslError::new(line, 1, "expected `and <inner>` in `polar_slice`"))?;
-        let outer_s = after_b[..idx_and].trim();
-        let after_and = &after_b[idx_and + " and ".len()..];
-        let idx_on = find_top_level_str(after_and, " on ")
-            .ok_or_else(|| DslError::new(line, 1, "expected `on <lo>..<hi>` in `polar_slice`"))?;
-        let inner_s = after_and[..idx_on].trim();
-        let rng = after_and[idx_on + 4..].trim();
-        (id, parse_pb(outer_s), parse_pb(inner_s), rng)
-    } else if let Some(idx_of) = find_top_level_str(&body, " of ") {
-        let id = body[..idx_of].trim();
-        let after_of = &body[idx_of + 4..];
-        let idx_on = find_top_level_str(after_of, " on ")
-            .ok_or_else(|| DslError::new(line, 1, "expected `on <lo>..<hi>` in `polar_slice`"))?;
-        let curve_s = after_of[..idx_on].trim();
-        let rng = after_of[idx_on + 4..].trim();
-        (
-            id,
-            parse_pb(curve_s),
-            PolarBound::Const(ExprOrNum::Num(0.0)),
-            rng,
-        )
-    } else {
-        return Err(DslError::new(
-            line,
-            1,
-            "expected `polar_slice id of <curve> on a..b` or `polar_slice id between <o> and <i> on a..b`",
-        ));
+    let (id, r_outer, r_inner, rng) = match split_interval_area_form(&body, ctx, declared_ids) {
+        Some(IntervalAreaForm::Between { id, rest }) => {
+            let (outer_s, inner_s, rng) =
+                parse_interval_between_args(rest, line, "polar_slice", "inner")?;
+            (id, parse_pb(outer_s), parse_pb(inner_s), rng)
+        }
+        Some(IntervalAreaForm::Of { id, rest }) => {
+            let (curve_s, rng) = parse_interval_of_args(rest, line, "polar_slice")?;
+            (
+                id,
+                parse_pb(curve_s),
+                PolarBound::Const(ExprOrNum::Num(0.0)),
+                rng,
+            )
+        }
+        None => {
+            return Err(DslError::new(
+                line,
+                1,
+                "expected `polar_slice [<id>] of <curve> on a..b` or `polar_slice [<id>] between <o> and <i> on a..b`",
+            ));
+        }
     };
     let (a, b) = split_range_op(rng)
         .ok_or_else(|| DslError::new(line, 1, format!("invalid range `{rng}` in `polar_slice`")))?;
@@ -1964,7 +2109,7 @@ pub(super) fn parse_polar_slice_stmt(
         opacity: 1.0,
     });
     Ok(make_node(
-        id,
+        &id,
         NodeKind::PolarArea {
             r_outer,
             r_inner,
@@ -2004,17 +2149,19 @@ pub(super) fn parse_point2d_list(s: &str, line: usize) -> Result<Vec<[ExprOrNum;
     Ok(out)
 }
 
-pub(super) fn parse_pmf_stmt(rest: &str, line: usize) -> Result<SceneNode, DslError> {
+pub(super) fn parse_pmf_stmt(
+    rest: &str,
+    line: usize,
+    declared_ids: &HashSet<String>,
+    ctx: &mut DesugarCtx,
+) -> Result<SceneNode, DslError> {
     let (body, attrs) = split_body_and_attrs(rest, line)?;
-    let (id_part, rhs) = body
-        .split_once('=')
-        .ok_or_else(|| DslError::new(line, 1, "expected `pmf id = [(x1, y1), ...]`"))?;
-    let id = id_part.trim();
+    let (id, rhs) = split_opt_eq(&body, ctx, declared_ids);
     let points = parse_point2d_list(rhs, line)?;
     let dot_radius_px = attrs.dot_radius.unwrap_or(4.0);
     let style = attrs.to_stroke(ColorRole::PrimaryCurve);
     Ok(make_node(
-        id,
+        &id,
         NodeKind::StemPlot {
             points,
             dot_radius_px,
@@ -2024,18 +2171,20 @@ pub(super) fn parse_pmf_stmt(rest: &str, line: usize) -> Result<SceneNode, DslEr
     ))
 }
 
-pub(super) fn parse_cdf_stmt(rest: &str, line: usize) -> Result<SceneNode, DslError> {
+pub(super) fn parse_cdf_stmt(
+    rest: &str,
+    line: usize,
+    declared_ids: &HashSet<String>,
+    ctx: &mut DesugarCtx,
+) -> Result<SceneNode, DslError> {
     let (body, attrs) = split_body_and_attrs(rest, line)?;
-    let (id_part, rhs) = body
-        .split_once('=')
-        .ok_or_else(|| DslError::new(line, 1, "expected `cdf id = [(x1, y1), ...] [on a..b]`"))?;
-    let id = id_part.trim();
+    let (id, rhs) = split_opt_eq(&body, ctx, declared_ids);
     let (list_s, domain) = split_on_domain(rhs, line)?;
     let points = parse_point2d_list(list_s, line)?;
     let show_jumps = attrs.show_jumps.unwrap_or(true);
     let style = attrs.to_stroke(ColorRole::SecondaryCurve);
     Ok(make_node(
-        id,
+        &id,
         NodeKind::StepPlot {
             points,
             domain,
@@ -2066,16 +2215,14 @@ pub(super) fn parse_vec2_endpoint(s: &str, line: usize) -> Result<VecEndpoint2d,
     }
 }
 
-pub(super) fn parse_vector2d_stmt(rest: &str, line: usize) -> Result<SceneNode, DslError> {
+pub(super) fn parse_vector2d_stmt(
+    rest: &str,
+    line: usize,
+    declared_ids: &HashSet<String>,
+    ctx: &mut DesugarCtx,
+) -> Result<SceneNode, DslError> {
     let (body, attrs) = split_body_and_attrs(rest, line)?;
-    let (id_part, rhs) = body.split_once('=').ok_or_else(|| {
-        DslError::new(
-            line,
-            1,
-            "expected `vector id = (x, y)` or `vector id = A -> B`",
-        )
-    })?;
-    let id = id_part.trim();
+    let (id, rhs) = split_opt_eq(&body, ctx, declared_ids);
     let (from, to) = if let Some((a, b)) = rhs.split_once("->") {
         (parse_vec2_endpoint(a, line)?, parse_vec2_endpoint(b, line)?)
     } else {
@@ -2087,7 +2234,7 @@ pub(super) fn parse_vector2d_stmt(rest: &str, line: usize) -> Result<SceneNode, 
     let arrow_size_px = attrs.arrow.unwrap_or(7.5);
     let style = attrs.to_stroke(ColorRole::Accent);
     Ok(make_node(
-        id,
+        &id,
         NodeKind::Segment {
             a: from,
             b: to,

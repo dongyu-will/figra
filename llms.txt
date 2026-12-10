@@ -1,10 +1,10 @@
 # Figra — LLM Quick Reference (`llms.txt`)
 
-Figra is an AI-native declarative math diagram language and pure Rust/WASM engine ("Mermaid for Math").
+Figra is an AI-native declarative math & STEM scientific diagram language and pure Rust/WASM engine ("Mermaid for Math & STEM").
 
 ## 1. When to Draw
-- **Draw**: function monotonicity, extrema/inflection, tangents/normals, asymptotes, definite/double/polar integral regions, solids of revolution, 3D surfaces & projections, space curves/vectors, PMF/CDF, normal curves, ODE slope fields, inequalities, piecewise functions.
-- **Skip**: purely algebraic simplifications, determinant expansions, or abstract proofs with no concrete curve/region/geometry.
+- **Draw**: math (monotonicity, extrema, tangents/normals, asymptotes, definite/double/polar integrals, solids of revolution, 3D surfaces & projections, ODE slope fields, PMF/CDF, inequalities, piecewise functions) and STEM diagrams grounded in coordinates, equations, fields, or geometry (physics free-body diagrams, dipole/vector fields, Snell optics rays, AM/signal envelopes, damped phase portraits, 3D loss surfaces, linear SVM margins, elliptical orbits).
+- **Skip**: purely algebraic simplifications/proofs with no concrete geometry; topology/auto-routed diagrams (flowcharts, UML, system architecture, complex circuit netlists); domain-symbol diagrams (chemical structures, bio pathways); and commercial BI charts.
 
 ## 2. Golden Rules for First-Pass Success
 1. Prefer `range auto` or `range x <lo>..<hi> y auto` — never hand-compute function ranges.
@@ -19,101 +19,97 @@ Figra is an AI-native declarative math diagram language and pure Rust/WASM engin
 
 ### Global Directives
 ```text
-size 540 360
-range auto                       # or: range x 0..3*pi y auto aspect=lock
-axes grid=true x="x" y="y" origin="O" ticks=auto   # opt-in axis labels & ticks (supports xticks=pi, xticks=step(pi/2)); or axes polar / axes numberline / axes off
-camera auto yaw=-52 pitch=24 proj=persp(10) axes=true
+range auto                       # or: range x=-3..3 y=auto lock (omit `size` to use 560x360 default)
+axes xy ticks                    # opt-in preset (`x="x" y="y" origin="O" ticks=auto`); omit `axes` for 0 text; supports `nogrid`/`noticks`/`noarrows`, `xticks=pi`, `axes polar`, `axes numberline [xy]`
+camera auto yaw=-52 pitch=24     # optional for 3D (auto-enabled when 3D nodes appear, and 2D axes auto-off unless `axes` is set); supports `ortho`/`persp`, `axes`/`noaxes`
 param a = 1.0 in -2..2 step 0.05
 ```
 
 ### 2D Curves, Regions & Calculus
 ```text
-f(x) = x^2 on -2..2, color=primary_curve, label="y=x^2", param=1.4
-piecewise pw(x) = { x + 1 on [-2..0); x^2 on [0..2] }, color=primary_curve
+y = x^2 on -2..2, "y=x^2"                              # anonymous curve shorthand (or named: f(x) = x^2 on -2..2, c=primary, op=0.9, param=1.4)
+piecewise pw(x) = { x + 1 on [-2..0); x^2 on [0..2] }
 parametric c(t) = (cos(t), sin(t)) on 0..2*pi
 polar r(theta) = 1 + cos(theta) on 0..2*pi
-implicit imp: x^3 + y^3 - 3*x*y = 0
+implicit x^3 + y^3 - 3*x*y = 0                         # ID optional (`<id>:` when referenced)
 
-area D between g and f on -1..2, fill=shaded_fill, fill_opacity=0.28, label="D"
-polar_area L between 2 and 2*cos(theta) on 0..pi/2, fill=shaded_fill, fill_opacity=0.28
-region R: x >= 0, y >= 0, x + y <= 4, fill=shaded_fill, pattern=hatch(45,7), border=primary_curve
-scan_arrow s in D, dir=horizontal, at=0.6, color=accent
-slice dx between g and f on 0.45..0.6, fill=accent, fill_opacity=0.38
-polar_slice dth of r on 0.5..0.75, fill=accent, fill_opacity=0.38
-riemann R of f on 0..2, n=6, mode=mid, fill=shaded_fill, fill_opacity=0.25   # mode=left|right|mid|trapezoid; ID optional
-normal N of f at P, span=local(0.7, 0.7), color=secondary_curve            # curve normal (shorthand for tangent normal=true)
-vector_field vf: (-y, x), grid=11x11, normalize=false, scale=0.72          # 2D vector field (supports normalize=true)
+area of f on 0..2, f=shaded, fop=0.28, "D"             # or named: area D between g and f on -1..2
+polar_area of r on 0..pi/2, f=shaded, fop=0.28         # or: polar_area L between 2 and 2*cos(theta) on 0..pi/2
+region x >= 0, y >= 0, x + y <= 4, pattern=hatch(45,7), border=primary
+scan_arrow in D, dir=horizontal, at=0.6
+slice of f on 0.45..0.6, f=accent, fop=0.38            # or: slice [dx] between g and f on 0.45..0.6
+polar_slice of r on 0.5..0.75, f=accent, fop=0.38
+riemann of f on 0..2, n=6, mode=mid                    # mode=left|right|mid|trapezoid
+normal of f at P, span=0.7, c=secondary                # symmetric `span=0.7` / `span=local(0.7)` / `span=inf`
+vector_field vf: (-y, x), grid=11x11, normalize
 ```
 
 ### 2D Geometry, Probability & Vectors
 ```text
-point P = (1, 1), label="P", pos=ne, radius=4.5, drops=xy   # drops=x|y|xy emits dashed perpendicular drops to axes
-point Q = on(f, a), color=accent
-point I = intersect(f, g, nearest(2, 3)), label="I"        # selectors: unique|leftmost|rightmost|topmost|bottommost|index(i)|bracket(lo..hi)|nearest(x,y)
-point H = foot(P, x_axis), marker=hollow
-point M = lerp(A, B, 0.3)                                  # also mid(A,B), polar([O,] r, theta), reflect(P, line), rotate(P, C, ang)
-point G = centroid(A, B, C)                                # centroid, circumcenter, incenter, orthocenter
-tangent T of f at Q, span=local(0.8, 0.8), color=accent
-segment A -- B, ticks=2, parallel=1                        # ID optional; ticks=1..3, parallel=1..2, arrow=true|7.5
-circle C = incircle(A, B, C)                               # center_radius|through|diameter|circumcircle|incircle; ID optional
-arc a1 = (O, 2, 0..pi/2), arrow=true, fill=accent, label="\\theta"
-ellipse E = ((0, 0), 3, 1.5), rot=pi/6, fill=shaded_fill   # rotated ellipse; supports on(E, t) and inline (x, y) centers
-asymptote x = 1                                            # ID optional on decorative statements (asymptote/segment/circle/arc/ellipse/polygon/angle/right_angle/brace/label/callout)
+point P = (1, 1), "P", pos=ne, radius=4.5, drops=xy    # drops=x|y|xy; bare `"label"` sets label text
+point Q = on(f, a), c=accent
+point I = intersect(f, g, nearest(2, 3)), "I"          # selectors: unique|leftmost|rightmost|topmost|bottommost|index(i)|bracket(lo..hi)|nearest(x,y)
+point H = foot(P, x_axis), hollow                      # bare flags: dashed|dotted|hollow|nomarker|arrow|interactive|caps|nocaps|wireframe|nowireframe|normalize
+point M = lerp(A, B, 0.3)                              # also mid(A,B), polar([O,] r, theta), reflect(P, line), rotate(P, C, ang)
+point G = centroid(A, B, C)                            # centroid, circumcenter, incenter, orthocenter
+tangent of f at Q, span=0.8, c=accent                  # ID optional on decorative/single-use nodes
+segment A -- B, ticks=2, parallel=1                    # `--`, `->`, `<-`, or `<->`; `arrow` / `arrow=7.5`
+circle incircle(A, B, C)                               # center_radius|through|diameter|circumcircle|incircle
+arc (O, 2, 0..pi/2), arrow, f=accent, "\\theta"
+ellipse ((0, 0), 3, 1.5), rot=pi/6, f=shaded
+asymptote x = 1, dashed
 angle (A, B, C), marks=2, radius=24
 right_angle (P, H, O), size=11
-brace (O, H), side=right, offset=12, label="x"
-callout at P "local max", pos=ne, offset=28                # leader-line annotation with arrowhead; supports explicit from=(x,y)
-pmf dist = [(0, 0.25), (1, 0.5), (2, 0.25)], color=primary_curve, label="P(X=k)"
-cdf F = [(0, 0.25), (1, 0.75), (2, 1.0)] on -1..3, color=secondary_curve, label="F(x)"
-vector v = (0, 0) -> (3, 2), color=accent, label="\\vec{a}"
-slope_field sf: dy/dx = y - x, grid=14x12, color=auxiliary
-interval iv: [0..2), level=0.7, color=primary_curve
+brace (O, H), side=right, offset=12, "x"
+callout at P "local max", pos=ne, offset=28
+pmf [(0, 0.25), (1, 0.5), (2, 0.25)], "P(X=k)"
+cdf [(0, 0.25), (1, 0.75), (2, 1.0)] on -1..3, "F(x)"
+vector (3, 2), "\\vec{a}"                              # or: vector A -> B (ID optional)
+slope_field dy/dx = y - x, grid=14x12, c=aux
+interval [0..2), level=0.7
 ```
 
 ### 3D Surfaces, Solids, Curves & Projections
 ```text
-surface3d par: z = x^2 + y^2 on x=-1.4..1.4, y=-1.4..1.4, grid=14x14, label="z=x^2+y^2"
-revolve3d rev: sqrt(x) on 0..4 around x, grid=14x18, caps=true, label="V_x"
-curve3d helix(t) = (cos(t), sin(t), 0.25*t) on 0..4*pi, res=96, arrow=7.5
-projection3d Dxy of par onto xy, coord=0, drops=4, drop_dash=dashed, label="D_{xy}"
-solid box1 = box((0,0,0), (1,1,1)), hidden_dash=dashed
-solid pyr = pyramid(base=[A, B, C], apex=S), fill=primary_curve, fill_opacity=0.22    # prism/pyramid also accept point3d IDs
-solid tet = polyhedron(verts=[A, B, C, S], faces=[[0,1,2],[0,1,3],[1,2,3],[2,0,3]])
-point3d A = (1, 0, 1), label="A"
-segment3d s3 = O -- A, dash=dashed
-polygon3d sec = (A, B, C), fill=accent, fill_opacity=0.25
-right_angle3d (S, M, A), color=accent, hidden_dash=dashed                            # 3D right-angle square with occlusion splitting
-vector3d n = (0, 0, 0) -> (1, 1, 2), color=accent, label="\\vec{n}"
+surface3d z = x^2 + y^2 on -1.4..1.4, grid=14x14, "z=x^2+y^2"       # single `on lo..hi` applies to both x & y; `camera auto` & `axes off` automatic
+revolve3d sqrt(x) on 0..4 around x, grid=14x18, caps, "V_x"
+curve3d helix(t) = (cos(t), sin(t), 0.25*t) on 0..4*pi, res=96, arrow
+projection3d of par onto xy, drops=4, drop_dash=dashed, "D_{xy}"
+solid box((0,0,0), (1,1,1)), hidden_dash=dashed
+solid pyramid(base=[A, B, C], apex=S), f=primary, fop=0.22
+solid polyhedron(verts=[A, B, C, S], faces=[[0,1,2],[0,1,3],[1,2,3],[2,0,3]])
+point3d A = (1, 0, 1), "A"
+segment3d O -- A, dashed
+polygon3d (A, B, C), f=accent, fop=0.25
+right_angle3d (S, M, A), c=accent, hidden_dash=dashed
+vector3d (1, 1, 2), "\\vec{n}"
 ```
 
 ## 4. Complete Runnable Examples
 
 ### 2D Calculus & Intersection
 ```figra
-size 540 360
 range auto
-axes grid=true x="x" y="y" origin="O"
-f(x) = x^2 on -1.3..2.3, color=primary_curve, label="y=x^2", param=1.8
-g(x) = x + 2 on -1.3..2.3, color=secondary_curve, label="y=x+2", param=-0.8
-area D between g and f on -1..2, fill=shaded_fill, fill_opacity=0.24, label="D"
-point I = intersect(f, g, rightmost), color=accent, label="I(2,4)", pos=nw
-tangent T of f at I, span=local(0.6, 0.6), color=accent
+axes xy
+f(x) = x^2 on -1.3..2.3, "y=x^2", param=1.8
+g(x) = x + 2 on -1.3..2.3, c=secondary, "y=x+2", param=-0.8
+area D between g and f on -1..2, fop=0.24, "D"
+point I = intersect(f, g, rightmost), c=accent, "I(2,4)", pos=nw
+tangent of f at I, span=0.6, c=accent
 ```
 
 ### 3D Surface, Projection & Normal Vector
 ```figra
-size 540 380
-range x -2..2 y -2..2 aspect=lock
-axes off
-camera auto yaw=-52 pitch=25 proj=persp(10) axes=true axis_len=2.2
-surface3d par: z = x^2 + y^2 on x=-1.2..1.2, y=-1.2..1.2, grid=12x12, color=primary_curve, fill=primary_curve, fill_opacity=0.16, label="z=x^2+y^2"
-projection3d Dxy of par onto xy, coord=0, drops=4, drop_dash=dashed, color=secondary_curve, fill=shaded_fill, fill_opacity=0.24, label="D_{xy}"
-point3d P = (0, 0, 0), color=accent, label="O", pos=sw
-vector3d n = (0, 0, 0) -> (0, 0, 1.4), color=accent, label="\\vec{n}"
+camera auto yaw=-52 pitch=25 axis_len=2.2
+surface3d par: z = x^2 + y^2 on -1.2..1.2, grid=12x12, "z=x^2+y^2"
+projection3d of par onto xy, drops=4, drop_dash=dashed, "D_{xy}"
+point3d P = (0, 0, 0), c=accent, "O", pos=sw
+vector3d (0, 0, 1.4), "\\vec{n}"
 ```
 
-## 5. Semantic Colors & Label Positions
-- Colors: `primary_curve`, `secondary_curve`, `tertiary_curve`, `accent`, `auxiliary`, `shaded_fill`, `axis`, `label_text` (or `#RRGGBB`).
+## 5. Semantic Colors & Short Attributes
+- Colors (`color=` or `c=`): `primary` (`primary_curve`), `secondary` (`secondary_curve`), `tertiary` (`tertiary_curve`), `accent`, `aux` (`auxiliary`), `shaded` (`shaded_fill`), `axis`, `text` (`label_text`), `bg` (`canvas_bg`), or `#RRGGBB`.
+- Attribute aliases: `c=` (`color`), `f=` (`fill`), `op=` (`opacity`), `fop=` (`fill_opacity`), `w=` (`width`), `lbl=` (`label`), bare `"text"` (`label="..."`), bare flags (`dashed`, `dotted`, `hollow`, `nomarker`, `arrow`, `interactive`, `caps`/`nocaps`, `wireframe`/`nowireframe`, `normalize`).
 - Label `pos`: `n`, `ne`, `e`, `se`, `s`, `sw`, `w`, `nw`.
 
 ## 6. Deterministic Audit & Self-Correction Loop

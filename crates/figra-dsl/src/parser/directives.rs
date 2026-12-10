@@ -19,6 +19,32 @@ pub(super) fn parse_size(rest: &str, line: usize, vp: &mut Viewport) -> Result<(
     Ok(())
 }
 
+fn apply_axis_range(
+    tok: &str,
+    axis_name: &str,
+    line: usize,
+    range: &mut [f64; 2],
+    auto: &mut bool,
+) -> Result<(), DslError> {
+    if tok == "auto" {
+        *auto = true;
+        return Ok(());
+    }
+    let (a, b) = split_range_op(tok).ok_or_else(|| {
+        DslError::new(
+            line,
+            1,
+            format!("expected `{axis_name} lo..hi` or `auto`, got `{tok}`"),
+        )
+    })?;
+    *range = [
+        parse_const_expr_f64(a, line, &format!("{axis_name}_min"))?,
+        parse_const_expr_f64(b, line, &format!("{axis_name}_max"))?,
+    ];
+    *auto = false;
+    Ok(())
+}
+
 pub(super) fn parse_range(rest: &str, line: usize, vp: &mut Viewport) -> Result<(), DslError> {
     let tokens = split_space_tokens(rest);
     if tokens.is_empty() {
@@ -40,36 +66,20 @@ pub(super) fn parse_range(rest: &str, line: usize, vp: &mut Viewport) -> Result<
                 let tok = tokens.get(i).ok_or_else(|| {
                     DslError::new(line, 1, "expected `lo..hi` or `auto` after `x`")
                 })?;
-                if *tok == "auto" {
-                    vp.auto_x = true;
-                } else {
-                    let (a, b) = split_range_op(tok).ok_or_else(|| {
-                        DslError::new(line, 1, format!("expected `lo..hi` or `auto`, got `{tok}`"))
-                    })?;
-                    vp.x_range = [
-                        parse_const_expr_f64(a, line, "x_min")?,
-                        parse_const_expr_f64(b, line, "x_max")?,
-                    ];
-                    vp.auto_x = false;
-                }
+                apply_axis_range(tok, "x", line, &mut vp.x_range, &mut vp.auto_x)?;
             }
             "y" => {
                 i += 1;
                 let tok = tokens.get(i).ok_or_else(|| {
                     DslError::new(line, 1, "expected `lo..hi` or `auto` after `y`")
                 })?;
-                if *tok == "auto" {
-                    vp.auto_y = true;
-                } else {
-                    let (a, b) = split_range_op(tok).ok_or_else(|| {
-                        DslError::new(line, 1, format!("expected `lo..hi` or `auto`, got `{tok}`"))
-                    })?;
-                    vp.y_range = [
-                        parse_const_expr_f64(a, line, "y_min")?,
-                        parse_const_expr_f64(b, line, "y_max")?,
-                    ];
-                    vp.auto_y = false;
-                }
+                apply_axis_range(tok, "y", line, &mut vp.y_range, &mut vp.auto_y)?;
+            }
+            tok if tok.starts_with("x=") => {
+                apply_axis_range(&tok[2..], "x", line, &mut vp.x_range, &mut vp.auto_x)?;
+            }
+            tok if tok.starts_with("y=") => {
+                apply_axis_range(&tok[2..], "y", line, &mut vp.y_range, &mut vp.auto_y)?;
             }
             "lock" | "aspect=lock" => vp.aspect_lock = true,
             "aspect=free" => vp.aspect_lock = false,
@@ -108,21 +118,58 @@ pub(super) fn parse_axes(rest: &str, line: usize) -> Result<Option<AxesConfig>, 
         return Ok(None);
     }
     let mut cfg = dsl_default_axes();
+    let mut labeled_preset = false;
+    let mut has_x = false;
+    let mut has_y = false;
+    let mut has_origin = false;
     for tok in split_space_tokens(t) {
-        if tok == "numberline" || tok == "number_line" {
-            cfg.mode = AxesMode::NumberLine;
-            cfg.grid = false;
-            cfg.y_label = None;
-            continue;
-        }
-        if tok == "polar" {
-            cfg.mode = AxesMode::Polar;
-            cfg.grid = true;
-            continue;
-        }
-        if tok == "on" || tok == "cartesian" {
-            cfg.mode = AxesMode::Cartesian2d;
-            continue;
+        match tok {
+            "numberline" | "number_line" => {
+                cfg.mode = AxesMode::NumberLine;
+                cfg.grid = false;
+                cfg.y_label = None;
+                continue;
+            }
+            "polar" => {
+                cfg.mode = AxesMode::Polar;
+                cfg.grid = true;
+                continue;
+            }
+            "on" | "cartesian" => {
+                cfg.mode = AxesMode::Cartesian2d;
+                continue;
+            }
+            "xy" | "labeled" => {
+                labeled_preset = true;
+                continue;
+            }
+            "grid" => {
+                cfg.grid = true;
+                continue;
+            }
+            "nogrid" => {
+                cfg.grid = false;
+                continue;
+            }
+            "ticks" => {
+                cfg.x_ticks = TickSpec::Auto;
+                cfg.y_ticks = TickSpec::Auto;
+                continue;
+            }
+            "noticks" => {
+                cfg.x_ticks = TickSpec::None;
+                cfg.y_ticks = TickSpec::None;
+                continue;
+            }
+            "arrows" => {
+                cfg.arrows = true;
+                continue;
+            }
+            "noarrows" => {
+                cfg.arrows = false;
+                continue;
+            }
+            _ => {}
         }
         let Some((k, v)) = tok.split_once('=') else {
             return Err(DslError::new(
@@ -135,14 +182,17 @@ pub(super) fn parse_axes(rest: &str, line: usize) -> Result<Option<AxesConfig>, 
             "grid" => cfg.grid = parse_bool(v, line, "grid")?,
             "arrows" => cfg.arrows = parse_bool(v, line, "arrows")?,
             "x" => {
+                has_x = true;
                 let u = unquote(v);
                 cfg.x_label = (!u.is_empty() && u != "none").then_some(u);
             }
             "y" => {
+                has_y = true;
                 let u = unquote(v);
                 cfg.y_label = (!u.is_empty() && u != "none").then_some(u);
             }
             "origin" => {
+                has_origin = true;
                 let u = unquote(v);
                 cfg.origin_label = (!u.is_empty() && u != "none").then_some(u);
             }
@@ -160,6 +210,23 @@ pub(super) fn parse_axes(rest: &str, line: usize) -> Result<Option<AxesConfig>, 
                     1,
                     format!("unknown axes option `{other}`"),
                 ));
+            }
+        }
+    }
+    if labeled_preset {
+        if !has_x {
+            cfg.x_label = Some("x".to_owned());
+        }
+        if cfg.mode == AxesMode::NumberLine {
+            if !has_origin {
+                cfg.origin_label = Some("0".to_owned());
+            }
+        } else {
+            if !has_y {
+                cfg.y_label = Some("y".to_owned());
+            }
+            if !has_origin {
+                cfg.origin_label = Some("O".to_owned());
             }
         }
     }
@@ -206,9 +273,28 @@ pub(super) fn parse_ticks(v: &str, line: usize) -> Result<TickSpec, DslError> {
 pub(super) fn parse_camera3d(rest: &str, line: usize) -> Result<Camera3D, DslError> {
     let mut cam = Camera3D::default();
     for tok in split_space_tokens(rest) {
-        if tok == "auto" {
-            cam.auto_fit = true;
-            continue;
+        match tok {
+            "auto" => {
+                cam.auto_fit = true;
+                continue;
+            }
+            "axes" => {
+                cam.show_axes = true;
+                continue;
+            }
+            "noaxes" => {
+                cam.show_axes = false;
+                continue;
+            }
+            "ortho" | "orthographic" => {
+                cam.projection = Projection3D::Orthographic;
+                continue;
+            }
+            "persp" | "perspective" => {
+                cam.projection = Projection3D::Perspective { distance: 10.0 };
+                continue;
+            }
+            _ => {}
         }
         let Some((k, v)) = tok.split_once('=') else {
             return Err(DslError::new(

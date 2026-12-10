@@ -396,11 +396,28 @@ pub(super) fn parse_named_range_pair(
     line: usize,
 ) -> Result<(String, [ExprOrNum; 2], String, [ExprOrNum; 2]), DslError> {
     let parts = split_top_level(dom_str, ',');
+    if parts.len() == 1 {
+        let rng = parts[0].trim();
+        let (a, b) = split_range_op(rng).ok_or_else(|| {
+            DslError::new(
+                line,
+                1,
+                "expected `u=lo..hi, v=lo..hi` or shared `lo..hi` bounds",
+            )
+        })?;
+        let pair = [parse_expr_or_num(a), parse_expr_or_num(b)];
+        return Ok((
+            default_u.to_owned(),
+            pair.clone(),
+            default_v.to_owned(),
+            pair,
+        ));
+    }
     if parts.len() != 2 {
         return Err(DslError::new(
             line,
             1,
-            "expected two domain bounds `u=lo..hi, v=lo..hi`",
+            "expected two domain bounds `u=lo..hi, v=lo..hi` or shared `lo..hi`",
         ));
     }
     let parse_one = |seg: &str, fallback_var: &str| -> Result<(String, [ExprOrNum; 2]), DslError> {
