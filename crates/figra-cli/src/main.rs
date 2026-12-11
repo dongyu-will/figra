@@ -4,7 +4,7 @@ use figra_cli::{
     SemanticCheck, evaluate_dsl_item_with_checks, evaluate_jsonl, render_source_to_svg,
 };
 use figra_core::QualityStatus;
-use figra_scene::ThemeMode;
+use figra_scene::{MAX_SCENE_JSON_BYTES, ThemeMode};
 use figra_svg::{LabelVisibility, SvgLabelMode, SvgOptions};
 use std::io::{Read, Write};
 use std::path::Path;
@@ -232,6 +232,20 @@ fn cmd_eval(args: &[String]) -> ExitCode {
     }
 }
 
+fn read_bounded_utf8<R: Read>(reader: R, max_bytes: usize) -> Result<String, String> {
+    let mut buf = Vec::new();
+    reader
+        .take((max_bytes as u64).saturating_add(1))
+        .read_to_end(&mut buf)
+        .map_err(|e| format!("failed to read input: {e}"))?;
+    if buf.len() > max_bytes {
+        return Err(format!(
+            "resource limit exceeded: input size exceeds limit ({max_bytes} bytes)"
+        ));
+    }
+    String::from_utf8(buf).map_err(|e| format!("input is not valid UTF-8: {e}"))
+}
+
 fn cmd_render(args: &[String]) -> ExitCode {
     let Some(input_path) = args.first() else {
         eprintln!("missing <input.figra | input.json | ->");
@@ -308,18 +322,34 @@ fn cmd_render(args: &[String]) -> ExitCode {
     }
 
     let source = if input_path == "-" {
-        let mut buf = String::new();
-        if let Err(e) = std::io::stdin().read_to_string(&mut buf) {
-            eprintln!("failed to read stdin: {e}");
-            return ExitCode::from(2);
-        }
-        buf
-    } else {
-        match std::fs::read_to_string(input_path) {
+        match read_bounded_utf8(std::io::stdin(), MAX_SCENE_JSON_BYTES) {
             Ok(s) => s,
+            Err(e) => {
+                eprintln!("{e}");
+                return ExitCode::from(if e.contains("resource limit exceeded") {
+                    1
+                } else {
+                    2
+                });
+            }
+        }
+    } else {
+        let file = match std::fs::File::open(input_path) {
+            Ok(f) => f,
             Err(e) => {
                 eprintln!("failed to read `{input_path}`: {e}");
                 return ExitCode::from(2);
+            }
+        };
+        match read_bounded_utf8(file, MAX_SCENE_JSON_BYTES) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("{e}");
+                return ExitCode::from(if e.contains("resource limit exceeded") {
+                    1
+                } else {
+                    2
+                });
             }
         }
     };

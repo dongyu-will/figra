@@ -6,10 +6,14 @@ use figra_dsl::compile_dsl_with_diagnostics;
 use figra_scene::ThemeMode;
 use figra_svg::{LabelVisibility, SvgLabelMode, SvgOptions};
 use serde_json::{Map, Value, json};
+use std::io::{BufRead, Write};
 
 const LLMS_SPEC: &str = include_str!("../llms.txt");
 const DEFAULT_PROTOCOL_VERSION: &str = "2025-03-26";
 const SUPPORTED_PROTOCOL_VERSIONS: &[&str] = &["2025-03-26", "2024-11-05"];
+pub const MAX_MCP_LINE_BYTES: usize = 4 * 1024 * 1024;
+const MAX_OVERSIZED_DRAIN_BYTES: usize = 16 * 1024 * 1024;
+const OVERSIZED_ID_PREFIX_BYTES: usize = 4096;
 
 fn jsonrpc_ok(id: Value, result: Value) -> String {
     serde_json::to_string(&json!({
@@ -89,6 +93,25 @@ fn extract_section(section: &str) -> Result<&'static str, String> {
     Ok(rest.trim_end())
 }
 
+fn optional_str_arg<'a>(
+    args: &'a Map<String, Value>,
+    key: &str,
+) -> Result<Option<&'a str>, (i64, String)> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) => Ok(Some(s.as_str())),
+        Some(_) => Err((-32602, format!("invalid `{key}` (expected string)"))),
+    }
+}
+
+fn optional_bool_arg(args: &Map<String, Value>, key: &str) -> Result<bool, (i64, String)> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(false),
+        Some(Value::Bool(b)) => Ok(*b),
+        Some(_) => Err((-32602, format!("invalid `{key}` (expected boolean)"))),
+    }
+}
+
 fn handle_tool_call(name: &str, args: &Map<String, Value>) -> Result<Value, (i64, String)> {
     match name {
         "figra_compile" => {
@@ -130,7 +153,7 @@ fn handle_tool_call(name: &str, args: &Map<String, Value>) -> Result<Value, (i64
                 -32602,
                 "missing required string argument `source`".to_owned(),
             ))?;
-            let is_json = match args.get("format").and_then(Value::as_str) {
+            let is_json = match optional_str_arg(args, "format")? {
                 None | Some("dsl") => false,
                 Some("json") => true,
                 Some(other) => {
@@ -140,7 +163,7 @@ fn handle_tool_call(name: &str, args: &Map<String, Value>) -> Result<Value, (i64
                     ));
                 }
             };
-            let theme = match args.get("theme").and_then(Value::as_str) {
+            let theme = match optional_str_arg(args, "theme")? {
                 None => None,
                 Some("light") => Some(ThemeMode::Light),
                 Some("dark") => Some(ThemeMode::Dark),
@@ -151,14 +174,8 @@ fn handle_tool_call(name: &str, args: &Map<String, Value>) -> Result<Value, (i64
                     ));
                 }
             };
-            let transparent = args
-                .get("transparent")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
-            let raw_latex = args
-                .get("raw_latex")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
+            let transparent = optional_bool_arg(args, "transparent")?;
+            let raw_latex = optional_bool_arg(args, "raw_latex")?;
             let labels = match args.get("labels") {
                 None => LabelVisibility::All,
                 Some(Value::String(s)) => match s.as_str() {
@@ -179,8 +196,8 @@ fn handle_tool_call(name: &str, args: &Map<String, Value>) -> Result<Value, (i64
                     ));
                 }
             };
-            let strict = args.get("strict").and_then(Value::as_bool).unwrap_or(false);
-            let title = args.get("title").and_then(Value::as_str).map(str::to_owned);
+            let strict = optional_bool_arg(args, "strict")?;
+            let title = optional_str_arg(args, "title")?.map(str::to_owned);
 
             let svg_options = SvgOptions {
                 title,
@@ -220,7 +237,7 @@ fn handle_tool_call(name: &str, args: &Map<String, Value>) -> Result<Value, (i64
             }
         }
         "figra_dsl_spec" => {
-            let section = args.get("section").and_then(Value::as_str).unwrap_or("all");
+            let section = optional_str_arg(args, "section")?.unwrap_or("all");
             let text = extract_section(section).map_err(|msg| (-32602, msg))?;
             Ok(tool_result(
                 text.to_owned(),
@@ -297,7 +314,271 @@ fn tools_list_payload() -> Value {
     })
 }
 
+enum BoundedLine {
+    Eof,
+    Line(String),
+    Oversized {
+        bytes: usize,
+        drained_to_newline: bool,
+        id: Option<Value>,
+    },
+    InvalidUtf8(std::string::FromUtf8Error),
+}
+
+fn parse_json_string_end(bytes: &[u8], start: usize) -> Option<usize> {
+    if bytes.get(start) != Some(&b'"') {
+        return None;
+    }
+    let mut i = start + 1;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'"' => return Some(i + 1),
+            b'\\' => {
+                i += 2;
+            }
+            0x00..=0x1f => return None,
+            _ => i += 1,
+        }
+    }
+    None
+}
+
+fn skip_json_value_end(bytes: &[u8], start: usize) -> Option<usize> {
+    let &first = bytes.get(start)?;
+    match first {
+        b'"' => parse_json_string_end(bytes, start),
+        b'{' | b'[' => {
+            let mut depth = 0usize;
+            let mut i = start;
+            while i < bytes.len() {
+                match bytes[i] {
+                    b'"' => i = parse_json_string_end(bytes, i)?,
+                    b'{' | b'[' => {
+                        depth += 1;
+                        i += 1;
+                    }
+                    b'}' | b']' => {
+                        depth = depth.checked_sub(1)?;
+                        i += 1;
+                        if depth == 0 {
+                            return Some(i);
+                        }
+                    }
+                    _ => i += 1,
+                }
+            }
+            None
+        }
+        _ => {
+            let mut i = start;
+            while i < bytes.len()
+                && !matches!(bytes[i], b',' | b'}' | b']' | b' ' | b'\t' | b'\r' | b'\n')
+            {
+                i += 1;
+            }
+            if i == start { None } else { Some(i) }
+        }
+    }
+}
+
+fn extract_top_level_jsonrpc_id(prefix: &[u8]) -> Option<Value> {
+    let mut i = 0usize;
+    let skip_ws = |idx: &mut usize| {
+        while *idx < prefix.len() && prefix[*idx].is_ascii_whitespace() {
+            *idx += 1;
+        }
+    };
+    skip_ws(&mut i);
+    if prefix.get(i) != Some(&b'{') {
+        return None;
+    }
+    i += 1;
+    loop {
+        skip_ws(&mut i);
+        if i >= prefix.len() || prefix[i] == b'}' {
+            return None;
+        }
+        let key_end = parse_json_string_end(prefix, i)?;
+        let key: String = serde_json::from_slice(&prefix[i..key_end]).ok()?;
+        i = key_end;
+        skip_ws(&mut i);
+        if prefix.get(i) != Some(&b':') {
+            return None;
+        }
+        i += 1;
+        skip_ws(&mut i);
+        let val_start = i;
+        let val_end = skip_json_value_end(prefix, val_start)?;
+        if key == "id" {
+            let v: Value = serde_json::from_slice(&prefix[val_start..val_end]).ok()?;
+            return match v {
+                Value::Number(_) | Value::String(_) => Some(v),
+                _ => None,
+            };
+        }
+        i = val_end;
+        skip_ws(&mut i);
+        if prefix.get(i) == Some(&b',') {
+            i += 1;
+        } else {
+            return None;
+        }
+    }
+}
+
+fn read_bounded_line<R: BufRead>(
+    reader: &mut R,
+    max_bytes: usize,
+    max_drain_bytes: usize,
+) -> std::io::Result<BoundedLine> {
+    let mut buf = Vec::new();
+    let mut id_prefix = Vec::with_capacity(OVERSIZED_ID_PREFIX_BYTES);
+    let mut total_bytes = 0usize;
+    let mut oversized = false;
+    let mut found_newline = false;
+
+    loop {
+        let available = match reader.fill_buf() {
+            Ok(chunk) => chunk,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        };
+        if available.is_empty() {
+            if total_bytes == 0 {
+                return Ok(BoundedLine::Eof);
+            }
+            break;
+        }
+
+        let (slice, hit_nl, to_consume) = match available.iter().position(|&b| b == b'\n') {
+            Some(pos) => (&available[..pos], true, pos + 1),
+            None => (available, false, available.len()),
+        };
+
+        if id_prefix.len() < OVERSIZED_ID_PREFIX_BYTES {
+            let take = slice.len().min(OVERSIZED_ID_PREFIX_BYTES - id_prefix.len());
+            id_prefix.extend_from_slice(&slice[..take]);
+        }
+
+        total_bytes = total_bytes.saturating_add(slice.len());
+        if !oversized {
+            if buf.len().saturating_add(slice.len()) > max_bytes.saturating_add(1) {
+                oversized = true;
+                buf.clear();
+                buf.shrink_to_fit();
+            } else {
+                buf.extend_from_slice(slice);
+            }
+        }
+
+        reader.consume(to_consume);
+
+        if hit_nl {
+            found_newline = true;
+            break;
+        }
+
+        if oversized && total_bytes >= max_drain_bytes {
+            break;
+        }
+    }
+
+    if !oversized {
+        if found_newline && buf.last() == Some(&b'\r') {
+            buf.pop();
+            total_bytes = total_bytes.saturating_sub(1);
+        }
+        if buf.len() > max_bytes {
+            oversized = true;
+            buf.clear();
+        }
+    }
+
+    if oversized {
+        return Ok(BoundedLine::Oversized {
+            bytes: total_bytes,
+            drained_to_newline: found_newline,
+            id: extract_top_level_jsonrpc_id(&id_prefix),
+        });
+    }
+
+    match String::from_utf8(buf) {
+        Ok(s) => Ok(BoundedLine::Line(s)),
+        Err(e) => Ok(BoundedLine::InvalidUtf8(e)),
+    }
+}
+
+pub fn serve_stdio<R: BufRead, W: Write>(mut reader: R, mut writer: W) -> std::io::Result<()> {
+    serve_stdio_with_limits(
+        &mut reader,
+        &mut writer,
+        MAX_MCP_LINE_BYTES,
+        MAX_OVERSIZED_DRAIN_BYTES,
+    )
+}
+
+fn serve_stdio_with_limits<R: BufRead, W: Write>(
+    reader: &mut R,
+    writer: &mut W,
+    max_line_bytes: usize,
+    max_drain_bytes: usize,
+) -> std::io::Result<()> {
+    loop {
+        match read_bounded_line(reader, max_line_bytes, max_drain_bytes)? {
+            BoundedLine::Eof => break,
+            BoundedLine::Oversized {
+                bytes,
+                drained_to_newline,
+                id,
+            } => {
+                let msg = format!(
+                    "invalid request: message size {bytes} bytes exceeds limit ({max_line_bytes})"
+                );
+                if drained_to_newline && let Some(req_id) = id {
+                    let err = jsonrpc_err(req_id, -32600, msg);
+                    writeln!(writer, "{err}")?;
+                    writer.flush()?;
+                    continue;
+                }
+                let err = jsonrpc_err(Value::Null, -32600, msg);
+                writeln!(writer, "{err}")?;
+                writer.flush()?;
+                break;
+            }
+            BoundedLine::InvalidUtf8(e) => {
+                let err = jsonrpc_err(
+                    Value::Null,
+                    -32700,
+                    format!("parse error: invalid UTF-8 input: {e}"),
+                );
+                writeln!(writer, "{err}")?;
+                writer.flush()?;
+            }
+            BoundedLine::Line(line) => {
+                if let Some(resp) = handle_jsonrpc_line(&line) {
+                    writeln!(writer, "{resp}")?;
+                    writer.flush()?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 pub fn handle_jsonrpc_line(line: &str) -> Option<String> {
+    if line.len() > MAX_MCP_LINE_BYTES {
+        let prefix = &line.as_bytes()[..line.len().min(OVERSIZED_ID_PREFIX_BYTES)];
+        let id = extract_top_level_jsonrpc_id(prefix).unwrap_or(Value::Null);
+        return Some(jsonrpc_err(
+            id,
+            -32600,
+            format!(
+                "invalid request: message size {} bytes exceeds limit ({MAX_MCP_LINE_BYTES})",
+                line.len()
+            ),
+        ));
+    }
+
     let trimmed = line.trim();
     if trimmed.is_empty() {
         return None;
@@ -578,5 +859,183 @@ mod tests {
         } else {
             assert!(!LLMS_SPEC.is_empty());
         }
+    }
+
+    #[test]
+    fn rejects_wrong_typed_optional_arguments_and_accepts_null_defaults() {
+        let bad_render_cases = [
+            ("format", "123"),
+            ("format", "true"),
+            ("theme", "42"),
+            ("theme", "false"),
+            ("transparent", "\"true\""),
+            ("transparent", "1"),
+            ("raw_latex", "\"yes\""),
+            ("raw_latex", "0"),
+            ("strict", "\"true\""),
+            ("strict", "1"),
+            ("title", "123"),
+            ("title", "false"),
+            ("title", "[]"),
+        ];
+        for (key, val) in bad_render_cases {
+            let line = format!(
+                r#"{{"jsonrpc":"2.0","id":20,"method":"tools/call","params":{{"name":"figra_render_svg","arguments":{{"source":"size 480 320\nrange auto\nf(x)=x^2 on -2..2","{key}":{val}}}}}}}"#
+            );
+            let resp: Value = serde_json::from_str(&handle_jsonrpc_line(&line).unwrap()).unwrap();
+            assert_eq!(
+                resp["error"]["code"], -32602,
+                "expected -32602 for {key}={val}, got {resp}"
+            );
+        }
+
+        for bad_section in ["123", "true", "{}", "[]"] {
+            let line = format!(
+                r#"{{"jsonrpc":"2.0","id":21,"method":"tools/call","params":{{"name":"figra_dsl_spec","arguments":{{"section":{bad_section}}}}}}}"#
+            );
+            let resp: Value = serde_json::from_str(&handle_jsonrpc_line(&line).unwrap()).unwrap();
+            assert_eq!(
+                resp["error"]["code"], -32602,
+                "expected -32602 for section={bad_section}, got {resp}"
+            );
+        }
+
+        // Explicit JSON null falls back to defaults for these optional arguments
+        let null_render = handle_jsonrpc_line(
+            r#"{"jsonrpc":"2.0","id":22,"method":"tools/call","params":{"name":"figra_render_svg","arguments":{"source":"size 480 320\nrange auto\nf(x)=x^2 on -2..2","format":null,"theme":null,"transparent":null,"raw_latex":null,"strict":null,"title":null}}}"#,
+        )
+        .unwrap();
+        let null_render_v: Value = serde_json::from_str(&null_render).unwrap();
+        assert!(null_render_v.get("error").is_none(), "{null_render_v}");
+        assert!(
+            null_render_v["result"]["structuredContent"]["svg"]
+                .as_str()
+                .unwrap()
+                .starts_with("<svg ")
+        );
+
+        let null_spec = handle_jsonrpc_line(
+            r#"{"jsonrpc":"2.0","id":23,"method":"tools/call","params":{"name":"figra_dsl_spec","arguments":{"section":null}}}"#,
+        )
+        .unwrap();
+        let null_spec_v: Value = serde_json::from_str(&null_spec).unwrap();
+        assert!(null_spec_v.get("error").is_none(), "{null_spec_v}");
+        assert_eq!(null_spec_v["result"]["structuredContent"]["section"], "all");
+    }
+
+    #[test]
+    fn rejects_oversized_scene_json_via_render_svg() {
+        let oversized_scene = format!(
+            "{{\"pad\":\"{}\"}}",
+            "x".repeat(figra_scene::MAX_SCENE_JSON_BYTES)
+        );
+        let req = json!({
+            "jsonrpc": "2.0",
+            "id": 30,
+            "method": "tools/call",
+            "params": {
+                "name": "figra_render_svg",
+                "arguments": {
+                    "source": oversized_scene,
+                    "format": "json"
+                }
+            }
+        });
+        let line = serde_json::to_string(&req).unwrap();
+        assert!(line.len() < MAX_MCP_LINE_BYTES);
+        let resp: Value = serde_json::from_str(&handle_jsonrpc_line(&line).unwrap()).unwrap();
+        assert_eq!(resp["result"]["isError"], true);
+        let err_text = resp["result"]["structuredContent"]["error"]
+            .as_str()
+            .unwrap();
+        assert!(
+            err_text.contains("resource limit exceeded"),
+            "unexpected error: {err_text}"
+        );
+    }
+
+    #[test]
+    fn serve_stdio_bounds_oversized_lines_and_recovers_or_aborts() {
+        // 1. Direct handle_jsonrpc_line rejects oversized line with -32600 (correlating id if recoverable)
+        let huge_direct = format!(
+            r#"{{"jsonrpc":"2.0","id":39,"method":"ping","pad":"{}"}}"#,
+            "a".repeat(MAX_MCP_LINE_BYTES + 1)
+        );
+        let direct_resp: Value =
+            serde_json::from_str(&handle_jsonrpc_line(&huge_direct).unwrap()).unwrap();
+        assert_eq!(direct_resp["id"], 39);
+        assert_eq!(direct_resp["error"]["code"], -32600);
+
+        // 2. Oversized newline-terminated request with recoverable top-level id drains cleanly,
+        // replies with correlated id + -32600, and keeps transport open for subsequent ping.
+        let mut input = Vec::with_capacity(MAX_MCP_LINE_BYTES + 256);
+        input.extend_from_slice(br#"{"jsonrpc":"2.0","id":40,"pad":""#);
+        input.extend(std::iter::repeat_n(b'x', MAX_MCP_LINE_BYTES + 64));
+        input.extend_from_slice(br#""}"#);
+        input.push(b'\n');
+        input.extend_from_slice(br#"{"jsonrpc":"2.0","id":41,"method":"ping"}"#);
+        input.push(b'\n');
+
+        let mut output = Vec::new();
+        serve_stdio(std::io::Cursor::new(input), &mut output).unwrap();
+        let out_str = String::from_utf8(output).unwrap();
+        let lines: Vec<&str> = out_str.lines().collect();
+        assert_eq!(
+            lines.len(),
+            2,
+            "expected correlated error + ping reply, got: {out_str}"
+        );
+        let err_v: Value = serde_json::from_str(lines[0]).unwrap();
+        assert_eq!(err_v["id"], 40);
+        assert_eq!(err_v["error"]["code"], -32600);
+        let ok_v: Value = serde_json::from_str(lines[1]).unwrap();
+        assert_eq!(ok_v["id"], 41);
+        assert_eq!(ok_v["result"], json!({}));
+
+        // 3. Oversized newline-terminated request without recoverable id emits id: null and closes
+        // transport promptly instead of leaving callers waiting.
+        let mut uncorr_in = Vec::with_capacity(MAX_MCP_LINE_BYTES + 256);
+        uncorr_in.extend(std::iter::repeat_n(b'x', MAX_MCP_LINE_BYTES + 64));
+        uncorr_in.push(b'\n');
+        uncorr_in.extend_from_slice(br#"{"jsonrpc":"2.0","id":42,"method":"ping"}"#);
+        uncorr_in.push(b'\n');
+        let mut uncorr_out = Vec::new();
+        serve_stdio(std::io::Cursor::new(uncorr_in), &mut uncorr_out).unwrap();
+        let uncorr_str = String::from_utf8(uncorr_out).unwrap();
+        let uncorr_lines: Vec<&str> = uncorr_str.lines().collect();
+        assert_eq!(
+            uncorr_lines.len(),
+            1,
+            "expected uncorrelated error and closed transport, got: {uncorr_str}"
+        );
+        let uncorr_v: Value = serde_json::from_str(uncorr_lines[0]).unwrap();
+        assert_eq!(uncorr_v["id"], Value::Null);
+        assert_eq!(uncorr_v["error"]["code"], -32600);
+
+        // 4. Unbounded stream with no newline aborts safely after drain budget without hanging/OOM
+        let infinite = std::io::BufReader::new(std::io::repeat(b'z'));
+        let mut abort_out = Vec::new();
+        serve_stdio(infinite, &mut abort_out).unwrap();
+        let abort_str = String::from_utf8(abort_out).unwrap();
+        let abort_lines: Vec<&str> = abort_str.lines().collect();
+        assert_eq!(abort_lines.len(), 1);
+        let abort_v: Value = serde_json::from_str(abort_lines[0]).unwrap();
+        assert_eq!(abort_v["error"]["code"], -32600);
+
+        // 5. CRLF line right at MAX_MCP_LINE_BYTES succeeds
+        let base_ping = r#"{"jsonrpc":"2.0","id":43,"method":"ping"}"#;
+        let mut exact = Vec::with_capacity(MAX_MCP_LINE_BYTES + 2);
+        exact.extend_from_slice(base_ping.as_bytes());
+        exact.extend(std::iter::repeat_n(
+            b' ',
+            MAX_MCP_LINE_BYTES - base_ping.len(),
+        ));
+        exact.extend_from_slice(b"\r\n");
+        let mut exact_out = Vec::new();
+        serve_stdio(std::io::Cursor::new(exact), &mut exact_out).unwrap();
+        let exact_v: Value =
+            serde_json::from_str(std::str::from_utf8(&exact_out).unwrap().trim()).unwrap();
+        assert_eq!(exact_v["id"], 43);
+        assert_eq!(exact_v["result"], json!({}));
     }
 }

@@ -1,7 +1,6 @@
 #![forbid(unsafe_code)]
 
-use figra_mcp::handle_jsonrpc_line;
-use std::io::{BufRead, Write};
+use figra_mcp::serve_stdio;
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
@@ -22,18 +21,8 @@ fn main() -> ExitCode {
 
     let stdin = std::io::stdin();
     let stdout = std::io::stdout();
-    let mut out = std::io::BufWriter::new(stdout.lock());
-
-    for line_res in stdin.lock().lines() {
-        let Ok(line) = line_res else {
-            break;
-        };
-        if let Some(resp) = handle_jsonrpc_line(&line)
-            && (writeln!(out, "{resp}").is_err() || out.flush().is_err())
-        {
-            break;
-        }
-    }
+    let out = std::io::BufWriter::new(stdout.lock());
+    let _ = serve_stdio(stdin.lock(), out);
 
     ExitCode::SUCCESS
 }

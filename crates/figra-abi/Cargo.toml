@@ -1,0 +1,23 @@
+[package]
+name = "figra-abi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Pure Rust and WASM ABI combining Figra diagram rendering with RaTeX math typesetting"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+figra-core = { workspace = true }
+figra-dsl = { workspace = true }
+figra-scene = { workspace = true }
+figra-svg = { workspace = true }
+ratex-layout = "0.1.16"
+ratex-parser = "0.1.16"
+ratex-types = "0.1.16"
+serde = { workspace = true }
+serde_json = { workspace = true }

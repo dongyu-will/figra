@@ -854,4 +854,43 @@ mod tests {
             0.01,
         ));
     }
+
+    #[test]
+    fn render_source_to_svg_rejects_oversized_scene_json() {
+        let oversized = format!(
+            "{{\"viewport\":{{\"width\":400,\"height\":300,\"x_range\":[-1,1],\"y_range\":[-1,1]}},\"nodes\":[],\"pad\":\"{}\"}}",
+            "a".repeat(figra_scene::MAX_SCENE_JSON_BYTES)
+        );
+        let err = render_source_to_svg(&oversized, true, None, &SvgOptions::default())
+            .expect_err("oversized scene JSON must fail");
+        assert!(
+            err.contains("resource limit exceeded"),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[test]
+    fn compile_to_scene_json_round_trip_supports_dense_spring_diagram() {
+        let mut dsl = String::from("size 800 600\nrange x 0..10 y -2..2\n");
+        for i in 0..252 {
+            let x0 = (i % 10) as f64;
+            dsl.push_str(&format!(
+                "spring s{i} = ({x0:.1}, -1.0) -- ({x0:.1}, 1.0), coils=32\n"
+            ));
+        }
+        let report = figra_dsl::compile_dsl_with_diagnostics(&dsl);
+        let scene = report
+            .scene
+            .unwrap_or_else(|| panic!("dense DSL should compile: {:?}", report.errors));
+        let compact_json = serde_json::to_string(&scene).unwrap();
+        assert!(
+            compact_json.len() > 512 * 1024
+                && compact_json.len() <= figra_scene::MAX_SCENE_JSON_BYTES,
+            "expected compact Scene JSON between 512 KiB and MAX_SCENE_JSON_BYTES, got {} bytes",
+            compact_json.len()
+        );
+        let res = render_source_to_svg(&compact_json, true, None, &SvgOptions::default())
+            .expect("compiled dense Scene JSON must remain renderable");
+        assert!(res.svg.starts_with("<svg "));
+    }
 }

@@ -259,7 +259,6 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-          registry-url: 'https://registry.npmjs.org'
 
       - uses: actions/download-artifact@v4
         with:
@@ -276,12 +275,31 @@ jobs:
             echo "::warning::Neither NPM_TOKEN secret nor NPM_TRUSTED_PUBLISHING=true is configured; skipping npm publish."
             exit 0
           fi
-          if [ -z "${NODE_AUTH_TOKEN:-}" ]; then
+
+          TMP_NPMRC=""
+          cleanup() {
+            if [ -n "${TMP_NPMRC}" ] && [ -f "${TMP_NPMRC}" ]; then
+              rm -f "${TMP_NPMRC}"
+            fi
+          }
+          trap cleanup EXIT
+
+          if [ -n "${NODE_AUTH_TOKEN:-}" ]; then
+            TMP_NPMRC="$(mktemp "${RUNNER_TEMP:-/tmp}/figra-npmrc.XXXXXX")"
+            chmod 600 "${TMP_NPMRC}"
+            printf '%s\n' \
+              'registry=https://registry.npmjs.org/' \
+              '//registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}' \
+              > "${TMP_NPMRC}"
+            export NPM_CONFIG_USERCONFIG="${TMP_NPMRC}"
+          else
             unset NODE_AUTH_TOKEN
+            unset NPM_CONFIG_USERCONFIG
             npm install -g npm@latest
           fi
-          TAG_FLAG=""
+
+          PUBLISH_ARGS=(--provenance --access public --registry https://registry.npmjs.org)
           if [ "${IS_PRE}" = "true" ]; then
-            TAG_FLAG="--tag next"
+            PUBLISH_ARGS+=(--tag next)
           fi
-          npm publish dist-npm/*.tgz --provenance --access public ${TAG_FLAG}
+          npm publish dist-npm/*.tgz "${PUBLISH_ARGS[@]}"

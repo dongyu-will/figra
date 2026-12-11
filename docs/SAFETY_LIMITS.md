@@ -35,6 +35,7 @@ Exceeding any compile or structural cap fails cleanly with `"E_RESOURCE_LIMIT"` 
 
 | Constant | Value | Protects Against |
 | --- | --- | --- |
+| `MAX_SCENE_JSON_BYTES` | `1,048,576` (`1 MiB`) | Oversized Scene JSON payloads parsed via `Scene::from_json_str` / CLI / MCP |
 | `MAX_NODES` | `256` | Excessive `SceneNode` count |
 | `MAX_VIEWPORT_WIDTH` | `4,096` | Oversized canvas width (CSS px) |
 | `MAX_VIEWPORT_HEIGHT` | `4,096` | Oversized canvas height (CSS px) |
@@ -80,6 +81,16 @@ Exceeding any compile or structural cap fails cleanly with `"E_RESOURCE_LIMIT"` 
 | `MAX_WASM_INPUT_BYTES` | `524,288` (`512 KiB`) | Oversized string/JSON payloads across WASM FFI |
 | `MAX_ACTIVE_SESSIONS` | `128` | Session handle leaks in long-lived browser tabs |
 | `MAX_METRICS_ENTRIES` | `512` | Oversized batch `LabelMetrics` tables passed from JS |
+
+---
+
+## 6. MCP & CLI Stdio Boundaries (`crates/figra-mcp/src/lib.rs`, `crates/figra-cli/src/main.rs`)
+
+| Constant | Value | Protects Against |
+| --- | --- | --- |
+| `MAX_MCP_LINE_BYTES` | `4,194,304` (`4 MiB`) | Oversized JSON-RPC lines over MCP stdio (accommodates escaped `1 MiB` Scene JSON) |
+| `MAX_OVERSIZED_DRAIN_BYTES` | `16,777,216` (`16 MiB`) | Unterminated oversized stdio streams without `\n` |
+| `MAX_SCENE_JSON_BYTES` | `1,048,576` (`1 MiB`) | Oversized `figra-cli render` stdin/file payloads and Scene JSON parsing |
 
 ---
 

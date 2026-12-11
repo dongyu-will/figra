@@ -23,9 +23,10 @@ pub use limits::{
     MAX_EXPLICIT_TICKS, MAX_INEQUALITY_CONSTRAINTS, MAX_LABEL_BYTES, MAX_NODES,
     MAX_PIECEWISE_BRANCHES, MAX_POLYGON_VERTICES, MAX_POLYGON3D_VERTICES,
     MAX_POLYHEDRON_FACE_VERTICES, MAX_POLYHEDRON_FACES, MAX_POLYHEDRON_VERTICES,
-    MAX_PROJECTION_DROP_LINES, MAX_SCENE_WORK_UNITS, MAX_SOLID3D_BASE_VERTICES,
-    MAX_STEP_TITLE_BYTES, MAX_STEPS, MAX_VIEWPORT_HEIGHT, MAX_VIEWPORT_PIXELS, MAX_VIEWPORT_WIDTH,
-    SceneLimits, estimate_node_3d_triangles, estimate_node_work_units,
+    MAX_PROJECTION_DROP_LINES, MAX_SCENE_JSON_BYTES, MAX_SCENE_WORK_UNITS,
+    MAX_SOLID3D_BASE_VERTICES, MAX_STEP_TITLE_BYTES, MAX_STEPS, MAX_VIEWPORT_HEIGHT,
+    MAX_VIEWPORT_PIXELS, MAX_VIEWPORT_WIDTH, SceneLimits, estimate_node_3d_triangles,
+    estimate_node_work_units,
 };
 pub use node::{
     AngleMarkKind, AsymptoteKind, BandSpan, BraceEndpoint, BraceSide, CalloutStyle, CircleDef,
@@ -72,6 +73,12 @@ impl Scene {
     }
 
     pub fn from_json_str(json: &str) -> Result<Self, serde_json::Error> {
+        if json.len() > MAX_SCENE_JSON_BYTES {
+            return Err(serde::de::Error::custom(format!(
+                "resource limit exceeded: scene JSON size {} bytes exceeds limit ({MAX_SCENE_JSON_BYTES})",
+                json.len()
+            )));
+        }
         serde_json::from_str(json)
     }
 }
@@ -684,5 +691,26 @@ mod tests {
             Scene::from_json_str(&bad_title).unwrap().validate(),
             Err(SceneError::LimitExceeded(_))
         ));
+    }
+
+    #[test]
+    fn rejects_oversized_scene_json_before_parsing() {
+        let oversized = format!("{{\"pad\":\"{}\"}}", "x".repeat(MAX_SCENE_JSON_BYTES));
+        assert!(oversized.len() > MAX_SCENE_JSON_BYTES);
+        let err = Scene::from_json_str(&oversized).expect_err("must reject oversized scene JSON");
+        let msg = err.to_string();
+        assert!(
+            msg.contains("resource limit exceeded"),
+            "unexpected err: {msg}"
+        );
+        assert!(
+            msg.contains(&MAX_SCENE_JSON_BYTES.to_string()),
+            "unexpected err: {msg}"
+        );
+
+        let base = minimal_scene_json();
+        let padded_ok = format!("{base}{}", " ".repeat(MAX_SCENE_JSON_BYTES - base.len()));
+        assert_eq!(padded_ok.len(), MAX_SCENE_JSON_BYTES);
+        Scene::from_json_str(&padded_ok).expect("scene JSON at exact limit parses");
     }
 }

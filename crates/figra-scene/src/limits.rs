@@ -1,5 +1,6 @@
 use crate::{NodeKind, SceneNode, Solid3dDef};
 
+pub const MAX_SCENE_JSON_BYTES: usize = 1024 * 1024;
 pub const MAX_NODES: usize = 256;
 pub const MAX_VIEWPORT_WIDTH: f64 = 4_096.0;
 pub const MAX_VIEWPORT_HEIGHT: f64 = 4_096.0;
