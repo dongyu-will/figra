@@ -176,23 +176,14 @@ fn handle_tool_call(name: &str, args: &Map<String, Value>) -> Result<Value, (i64
             };
             let transparent = optional_bool_arg(args, "transparent")?;
             let raw_latex = optional_bool_arg(args, "raw_latex")?;
-            let labels = match args.get("labels") {
-                None => LabelVisibility::All,
-                Some(Value::String(s)) => match s.as_str() {
-                    "all" => LabelVisibility::All,
-                    "axes" => LabelVisibility::Axes,
-                    "none" | "off" => LabelVisibility::None,
-                    other => {
-                        return Err((
-                            -32602,
-                            format!("invalid labels `{other}` (expected `all`, `axes`, or `none`)"),
-                        ));
-                    }
-                },
-                Some(_) => {
+            let labels = match optional_str_arg(args, "labels")? {
+                None | Some("all") => LabelVisibility::All,
+                Some("axes") => LabelVisibility::Axes,
+                Some("none" | "off") => LabelVisibility::None,
+                Some(other) => {
                     return Err((
                         -32602,
-                        "invalid labels (expected string: `all`, `axes`, or `none`)".to_owned(),
+                        format!("invalid labels `{other}` (expected `all`, `axes`, or `none`)"),
                     ));
                 }
             };
@@ -826,7 +817,7 @@ mod tests {
                 .contains("<text ")
         );
 
-        for invalid_arg in ["false", "null", "123"] {
+        for invalid_arg in ["false", "123", "[]"] {
             let bad_labels: Value = serde_json::from_str(
                 &handle_jsonrpc_line(&format!(
                     r#"{{"jsonrpc":"2.0","id":18,"method":"tools/call","params":{{"name":"figra_render_svg","arguments":{{"source":"f(x)=x","labels":{invalid_arg}}}}}}}"#
@@ -902,17 +893,16 @@ mod tests {
 
         // Explicit JSON null falls back to defaults for these optional arguments
         let null_render = handle_jsonrpc_line(
-            r#"{"jsonrpc":"2.0","id":22,"method":"tools/call","params":{"name":"figra_render_svg","arguments":{"source":"size 480 320\nrange auto\nf(x)=x^2 on -2..2","format":null,"theme":null,"transparent":null,"raw_latex":null,"strict":null,"title":null}}}"#,
+            r#"{"jsonrpc":"2.0","id":22,"method":"tools/call","params":{"name":"figra_render_svg","arguments":{"source":"size 480 320\nrange auto\naxes grid=true x=\"x\" y=\"y\" ticks=auto\nf(x)=x^2 on -2..2, label=\"f\"","format":null,"theme":null,"transparent":null,"raw_latex":null,"labels":null,"strict":null,"title":null}}}"#,
         )
         .unwrap();
         let null_render_v: Value = serde_json::from_str(&null_render).unwrap();
         assert!(null_render_v.get("error").is_none(), "{null_render_v}");
-        assert!(
-            null_render_v["result"]["structuredContent"]["svg"]
-                .as_str()
-                .unwrap()
-                .starts_with("<svg ")
-        );
+        let null_svg = null_render_v["result"]["structuredContent"]["svg"]
+            .as_str()
+            .unwrap();
+        assert!(null_svg.starts_with("<svg "));
+        assert!(null_svg.contains("<text "));
 
         let null_spec = handle_jsonrpc_line(
             r#"{"jsonrpc":"2.0","id":23,"method":"tools/call","params":{"name":"figra_dsl_spec","arguments":{"section":null}}}"#,

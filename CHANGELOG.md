@@ -17,7 +17,8 @@ renames `## [Unreleased]` to the target version + date and starts a fresh
 - Protocol and boundary documentation (`docs/PROTOCOL.md`, `docs/SAFETY_LIMITS.md`) plus `Cargo.lock` lockfile verification in `.github/workflows/ci.yml`.
 - Support for tokenless npm OIDC Trusted Publishing (`vars.NPM_TRUSTED_PUBLISHING`) alongside `secrets.NPM_TOKEN` in `.github/workflows/release.yml` and documented setup steps in `RELEASING.md`.
 - Unified version synchronization and check script (`scripts/set-version.mjs`, wired into `pnpm version:sync` / `pnpm version:check` and `.github/workflows/release.yml`).
-- Workspace-inherited `crates.io` package metadata (`authors`, `repository`, `homepage`, `documentation`, `keywords`, `categories`, `description`) and unified internal workspace dependencies across `Cargo.toml` and all 8 `crates/*/Cargo.toml` manifests.
+- Workspace-inherited `crates.io` package metadata (`authors`, `repository`, `homepage`, `documentation`, `keywords`, `categories`, `description`) and unified internal workspace dependencies across `Cargo.toml` and all 9 `crates/*/Cargo.toml` manifests.
+- Unified pure Rust and `wasm32` ABI crate (`figra-abi`) combining Figra diagram/session rendering with RaTeX math typesetting, with `wasm32-unknown-unknown` clippy coverage in `scripts/check.sh`.
 
 ### Changed
 
@@ -28,6 +29,7 @@ renames `## [Unreleased]` to the target version + date and starts a fresh
 ### Fixed
 
 - Bundled `llms.txt` inside `crates/figra-mcp/llms.txt` (with a workspace sync test) so `figra-mcp` packages cleanly via `cargo package` for `crates.io` without referencing files outside the crate root.
+- Hardened Scene JSON size caps, bounded MCP stdio line reading, and consistent `null`-default handling for all optional `figra_render_svg` arguments (including `labels: null`) in `figra-mcp`.
 
 ## [0.3.0] - 2026-12-10
 

@@ -94,6 +94,16 @@ Exceeding any compile or structural cap fails cleanly with `"E_RESOURCE_LIMIT"` 
 
 ---
 
+## 7. Unified Math/Diagram ABI Boundary (`crates/figra-abi/src/{lib,wasm_abi}.rs`)
+
+| Constant | Value | Protects Against |
+| --- | --- | --- |
+| `MAX_ABI_REQUEST_BYTES` | `2,097,152` (`2 MiB`) | Oversized JSON request payloads and `wasm32` linear-memory allocations (`figra_alloc`, `read_input`, `render_dsl_json`, `session_*_json`) |
+| `MAX_MATH_LATEX_BYTES` | `32,768` (`32 KiB`) | Oversized LaTeX formula strings passed to RaTeX parsing/layout (`render_math`) |
+| `MAX_ABI_SESSIONS` | `32` | Active ABI session handle leaks (`session_create_json`) |
+
+---
+
 ## Contributor Rules & Regression Tests
 
 When modifying recursive syntax, normalization, sampling loops, or `NodeKind` variants:
@@ -104,4 +114,5 @@ When modifying recursive syntax, normalization, sampling loops, or `NodeKind` va
    - [`crates/figra-dsl/src/lib.rs`](../crates/figra-dsl/src/lib.rs) (`E_RESOURCE_LIMIT` parser/expression/axes cases)
    - [`crates/figra-core/tests/quality_audit.rs`](../crates/figra-core/tests/quality_audit.rs) (viewport and `DisplayList` runtime budgets)
    - [`crates/figra-wasm/src/lib.rs`](../crates/figra-wasm/src/lib.rs) (WASM input, metrics, and session limits)
+   - [`crates/figra-abi/src/lib.rs`](../crates/figra-abi/src/lib.rs) (ABI request size, LaTeX input size, and active session limits)
    - [`packages/figra/tests/sdk.test.mjs`](../packages/figra/tests/sdk.test.mjs) (end-to-end WASM rejection of pathological DSL)

@@ -6,6 +6,10 @@ license.workspace = true
 rust-version.workspace = true
 authors.workspace = true
 repository.workspace = true
+homepage.workspace = true
+documentation.workspace = true
+keywords.workspace = true
+categories.workspace = true
 description = "Pure Rust and WASM ABI combining Figra diagram rendering with RaTeX math typesetting"
 
 [lib]
