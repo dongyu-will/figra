@@ -178,6 +178,7 @@ export class FigraDiagramElement extends BaseHTMLElement {
   private activeRuntime: FigraRuntime | null = null;
   private resolvedScene: SceneJson | null = null;
   private storyboardFrames: StoryboardFrameInput[] | null = null;
+  private storyboardColumns: number | null = null;
   private compiledDslCache: {
     runtime: FigraRuntime;
     dsl: string;
@@ -694,7 +695,7 @@ export class FigraDiagramElement extends BaseHTMLElement {
         ...options,
         labels: options?.labels ?? this._labels,
         background: options?.background ?? !this._transparent,
-        columns: this._columns ?? undefined,
+        columns: this.storyboardColumns ?? this._columns ?? undefined,
       });
     }
     return this.view ? this.view.exportSvg(options) : null;
@@ -836,6 +837,7 @@ export class FigraDiagramElement extends BaseHTMLElement {
     this.stepBar = null;
     this.stepBarRefs = null;
     this.storyboardFrames = null;
+    this.storyboardColumns = null;
     this.view?.dispose();
     this.view = null;
     this.viewRuntime = null;
@@ -1095,31 +1097,15 @@ export class FigraDiagramElement extends BaseHTMLElement {
     }
   }
 
-  private applyInitialTeachingState(dl: DisplayList): DisplayList {
+  private syncInitialTeachingStateFromView(): void {
     const state = this.view?.getTeachingState() ?? null;
-    if (!state || !this.view) {
+    if (!state) {
       this._step = null;
       this._highlight = [];
-      return dl;
+      return;
     }
-    let nextDl = dl;
-    const targetStep = this._step !== null && this._step <= state.max_step ? this._step : null;
-    this._step = targetStep;
-
-    const validIds = new Set(state.nodes.map((n) => n.id));
-    const targetHighlight = this._highlight.filter((id) => validIds.has(id));
-    this._highlight = targetHighlight;
-
-    if (targetStep !== null) {
-      nextDl = this.view.setStep(targetStep, targetHighlight.length === 0) ?? nextDl;
-      if (targetHighlight.length === 0) {
-        this._highlight = this.view.getTeachingState()?.highlighted_nodes ?? [];
-      }
-    }
-    if (targetHighlight.length > 0) {
-      nextDl = this.view.setHighlightedNodes(targetHighlight) ?? nextDl;
-    }
-    return nextDl;
+    this._step = state.active_step ?? null;
+    this._highlight = [...state.highlighted_nodes];
   }
 
   private async scheduleRender(): Promise<void> {
@@ -1207,6 +1193,7 @@ export class FigraDiagramElement extends BaseHTMLElement {
       }
 
       this.storyboardFrames = null;
+      this.storyboardColumns = null;
       let dl: DisplayList;
       if (!this.view || this.viewRuntime !== runtime) {
         this.resetViewDom();
@@ -1226,8 +1213,11 @@ export class FigraDiagramElement extends BaseHTMLElement {
         });
         this.viewRuntime = runtime;
         this.view.setSelectedNode(this._selectedNode);
-        dl = this.view.setScene(scene);
-        dl = this.applyInitialTeachingState(dl);
+        dl = this.view.setScene(scene, {
+          initialStep: this._step,
+          initialHighlight: this._highlight,
+        });
+        this.syncInitialTeachingStateFromView();
       } else {
         this.view.setInteractive(this._interactive);
         this.view.setLabelDraggable(this._labelDraggable);
@@ -1243,8 +1233,10 @@ export class FigraDiagramElement extends BaseHTMLElement {
             theme: resolvedTheme,
             width: effectiveWidth,
             height: this._height,
+            initialStep: this._step,
+            initialHighlight: this._highlight,
           });
-          dl = this.applyInitialTeachingState(dl);
+          this.syncInitialTeachingStateFromView();
         } else {
           const dlTheme = this.view.setTheme(resolvedTheme);
           const dlSize = this.view.setSize(effectiveWidth, this._height);
@@ -1316,9 +1308,17 @@ export class FigraDiagramElement extends BaseHTMLElement {
         height: cellH,
       };
       const updatedLabels = session.setViewport(vp);
-      const allReqs = [...labels, ...updatedLabels];
-      if (allReqs.length > 0) {
-        session.setMetrics(runtime.measurer.measureAll(allReqs));
+      const seenReqKeys = new Set<string>();
+      const uniqueReqs = [];
+      for (const req of [...labels, ...updatedLabels]) {
+        const key = `${req.latex}\u0000${Math.round(req.font_size * 4)}`;
+        if (!seenReqKeys.has(key)) {
+          seenReqKeys.add(key);
+          uniqueReqs.push(req);
+        }
+      }
+      for (let i = 0; i < uniqueReqs.length; i += 512) {
+        session.setMetrics(runtime.measurer.measureAll(uniqueReqs.slice(i, i + 512)));
       }
 
       this.resetViewDom();
@@ -1414,6 +1414,7 @@ export class FigraDiagramElement extends BaseHTMLElement {
       }
 
       this.storyboardFrames = frames;
+      this.storyboardColumns = cols;
       this.appendChild(grid);
       return frames[frames.length - 1]?.displayList ?? null;
     } finally {

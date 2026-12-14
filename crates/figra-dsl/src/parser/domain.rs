@@ -248,7 +248,7 @@ pub(super) fn parse_lens_stmt(
     declared_ids: &HashSet<String>,
     ctx: &mut DesugarCtx,
 ) -> Result<SceneNode, DslError> {
-    let (body, attrs) = split_body_and_attrs(rest, line)?;
+    let (body, attrs) = super::attrs::split_body_and_attrs_with_mode(rest, line)?;
     let (id, rhs) = split_opt_eq(&body, ctx, declared_ids);
     let (a_s, b_s) = rhs
         .split_once("--")
@@ -500,7 +500,7 @@ pub(super) fn parse_mag_field_stmt(
     declared: &HashSet<String>,
     ctx: &mut DesugarCtx,
 ) -> Result<Vec<SceneNode>, DslError> {
-    let (body, attrs) = split_body_and_attrs(rest, line)?;
+    let (body, attrs) = super::attrs::split_body_and_attrs_with_mode(rest, line)?;
     let (id, rhs) = split_opt_eq(&body, ctx, declared);
     let (lo_s, hi_s) = split_range_op(rhs).ok_or_else(|| {
         DslError::new(line, 1, "expected `mag_field [<id> =] (x0, y0)..(x1, y1)`")

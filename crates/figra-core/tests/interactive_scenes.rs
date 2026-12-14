@@ -493,3 +493,93 @@ fn multiframe_step_lifetime_overrides_union_framing_and_render_frames() {
             .is_err()
     );
 }
+
+#[test]
+fn data_series_fills_emit_before_strokes_and_visibility_keeps_step_framing() {
+    // 1. Filled DataSeries after an earlier curve must emit Fill before that curve's Path.
+    let z_order_json = r#"{
+        "viewport": { "width": 440, "height": 320, "x_range": [-2, 2], "y_range": [-2, 2] },
+        "nodes": [
+            { "id": "early_line", "kind": "segment", "a": [-1.5, 0.0], "b": [1.5, 0.0] },
+            {
+                "id": "late_fill",
+                "kind": "data_series",
+                "points": [[-1, -1], [1, -1], [1, 1], [-1, 1]],
+                "connect": true,
+                "closed": true,
+                "fill": { "color": "primary_curve", "opacity": 0.4 }
+            }
+        ]
+    }"#;
+    let mut s_z = SceneSession::new(
+        CompiledScene::compile(Scene::from_json_str(z_order_json).unwrap()).unwrap(),
+    );
+    let dl_z = s_z.render(&HeuristicLabelMeasurer).unwrap();
+    let fill_pos = dl_z
+        .items
+        .iter()
+        .position(
+            |it| matches!(it, DisplayItem::Fill { source: Some(s), .. } if s.0 == "late_fill"),
+        )
+        .expect("late_fill emits DisplayItem::Fill");
+    let path_pos = dl_z
+        .items
+        .iter()
+        .position(
+            |it| matches!(it, DisplayItem::Path { source: Some(s), .. } if s.0 == "early_line"),
+        )
+        .expect("early_line emits DisplayItem::Path");
+    assert!(
+        fill_pos < path_pos,
+        "DataSeries fill ({fill_pos}) must emit in fill pass before earlier path ({path_pos})"
+    );
+
+    // 2. Fixed framing + step range override + visibility toggle preserves both step and base ranges.
+    let fixed_json = r#"{
+        "viewport": { "width": 440, "height": 320, "x_range": [-4, 4], "y_range": [-3, 3] },
+        "steps": [
+            { "step": 1, "range": { "x_range": [-1, 1], "y_range": [-1, 1] } }
+        ],
+        "nodes": [
+            { "id": "P", "kind": "point", "def": { "type": "free", "x": 0.5, "y": 0.5 }, "reveal_step": 1 }
+        ]
+    }"#;
+    let mut s_fixed = SceneSession::new(
+        CompiledScene::compile(Scene::from_json_str(fixed_json).unwrap()).unwrap(),
+    );
+    s_fixed.set_active_step(Some(1), true).unwrap();
+    assert_eq!(s_fixed.viewport().x_range, [-1.0, 1.0]);
+    s_fixed.set_node_visible(&NodeId::new("P"), false).unwrap();
+    assert_eq!(s_fixed.viewport().x_range, [-1.0, 1.0]);
+    s_fixed.set_active_step(None, true).unwrap();
+    assert_eq!(s_fixed.viewport().x_range, [-4.0, 4.0]);
+    assert_eq!(s_fixed.viewport().y_range, [-3.0, 3.0]);
+
+    // 3. Auto framing + step range override + visibility toggle preserves explicit step override
+    //    while refreshing the base auto-framed viewport.
+    let auto_json = r#"{
+        "viewport": { "width": 440, "height": 320, "x_range": [-4, 4], "y_range": [-3, 3], "auto_x": true, "auto_y": true },
+        "steps": [
+            { "step": 1, "range": { "x_range": [0, 2], "y_range": [0, 2] } }
+        ],
+        "nodes": [
+            { "id": "A", "kind": "point", "def": { "type": "free", "x": 0.0, "y": 0.0 } },
+            { "id": "B", "kind": "point", "def": { "type": "free", "x": 10.0, "y": 10.0 } }
+        ]
+    }"#;
+    let mut s_auto = SceneSession::new(
+        CompiledScene::compile(Scene::from_json_str(auto_json).unwrap()).unwrap(),
+    );
+    let base_auto_hi_x = s_auto.viewport().x_range[1];
+    assert!(base_auto_hi_x >= 10.0);
+    s_auto.set_active_step(Some(1), true).unwrap();
+    assert_eq!(s_auto.viewport().x_range, [0.0, 2.0]);
+    s_auto.set_node_visible(&NodeId::new("B"), false).unwrap();
+    assert_eq!(s_auto.viewport().x_range, [0.0, 2.0]);
+    s_auto.set_active_step(None, true).unwrap();
+    assert!(
+        s_auto.viewport().x_range[1] < base_auto_hi_x,
+        "hiding B should shrink base auto x_range ({:?} vs {base_auto_hi_x})",
+        s_auto.viewport().x_range
+    );
+}

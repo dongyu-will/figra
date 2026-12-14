@@ -1,10 +1,15 @@
-import { applyFigraPluginsToDsl, applyFigraPluginsToScene } from './plugins.js';
+import {
+  applyFigraPluginsToDsl,
+  applyFigraPluginsToScene,
+  hasFigraScenePlugins,
+} from './plugins.js';
 import type {
   AuditDslResult,
   DisplayList,
   HitResult,
   LabelRequest,
   MeasuredLabelInput,
+  QualityReport,
   SceneJson,
   TeachingState,
   ThemeMode,
@@ -39,6 +44,7 @@ interface FigraWasmExports {
   figra_session_get_teaching_state?(handle: number): bigint;
   figra_compile_dsl?(ptr: number, len: number): bigint;
   figra_audit_dsl?(ptr: number, len: number): bigint;
+  figra_audit_scene?(ptr: number, len: number): bigint;
   figra_free_result(packed: bigint): void;
 }
 
@@ -331,11 +337,48 @@ export class FigraWasm {
       throw new Error('This WASM build does not include the `audit` feature');
     }
     const transformed = applyFigraPluginsToDsl(dsl);
-    return this._callJsonWithBytes<AuditDslResult>((p, l) => fn(p, l), {
+    const sceneAuditFn = this._exports.figra_audit_scene;
+    if (!hasFigraScenePlugins() || !sceneAuditFn) {
+      return this._callJsonWithBytes<AuditDslResult>((p, l) => fn(p, l), {
+        dsl: transformed,
+        theme: options?.theme,
+        metrics: options?.metrics,
+      });
+    }
+    const dslAudit = this._callJsonWithBytes<AuditDslResult>((p, l) => fn(p, l), {
       dsl: transformed,
       theme: options?.theme,
       metrics: options?.metrics,
+      skip_render: true,
     });
+    if (!dslAudit.compile.ok || !dslAudit.compile.scene) {
+      return dslAudit;
+    }
+    let transformedScene: SceneJson;
+    try {
+      transformedScene = applyFigraPluginsToScene(dslAudit.compile.scene);
+    } catch (err) {
+      return {
+        compile: dslAudit.compile,
+        runtime_error: err instanceof Error ? err.message : String(err),
+      };
+    }
+    const sceneAudit = this._callJsonWithBytes<{
+      display_list?: DisplayList;
+      quality?: QualityReport;
+      runtime_error?: string;
+    }>((p, l) => sceneAuditFn(p, l), {
+      scene: transformedScene,
+      theme: options?.theme,
+      metrics: options?.metrics,
+    });
+    return {
+      compile: {
+        ...dslAudit.compile,
+        scene: transformedScene,
+      },
+      ...sceneAudit,
+    };
   }
 
   createSession(

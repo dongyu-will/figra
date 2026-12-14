@@ -77,6 +77,27 @@ pub struct AuditDslReq {
     pub theme: Option<ThemeMode>,
     #[serde(default)]
     pub metrics: Option<Vec<MeasuredLabelInput>>,
+    #[serde(default)]
+    pub skip_render: bool,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct AuditSceneReq {
+    pub scene: serde_json::Value,
+    #[serde(default)]
+    pub theme: Option<ThemeMode>,
+    #[serde(default)]
+    pub metrics: Option<Vec<MeasuredLabelInput>>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct AuditSceneResult {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub display_list: Option<DisplayList>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub quality: Option<QualityReport>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub runtime_error: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -463,6 +484,43 @@ pub fn compile_dsl_json(dsl_source: &str) -> String {
     }
 }
 
+fn run_scene_audit(
+    scene: Scene,
+    theme: Option<ThemeMode>,
+    metrics: Option<Vec<MeasuredLabelInput>>,
+) -> AuditSceneResult {
+    match CompiledScene::compile(scene) {
+        Ok(compiled) => {
+            let mut session = SceneSession::new(compiled);
+            if let Some(theme) = theme {
+                session.set_theme(theme);
+            }
+            let mut map_measurer = MapLabelMeasurer::new();
+            if let Some(items) = metrics {
+                merge_metrics(&mut map_measurer, items);
+            }
+            let measurer: &dyn LabelMeasurer = &map_measurer;
+            match session.render_with_quality(measurer) {
+                Ok(res) => AuditSceneResult {
+                    display_list: Some(res.display_list),
+                    quality: Some(res.quality),
+                    runtime_error: None,
+                },
+                Err(e) => AuditSceneResult {
+                    display_list: None,
+                    quality: None,
+                    runtime_error: Some(e.to_string()),
+                },
+            }
+        }
+        Err(e) => AuditSceneResult {
+            display_list: None,
+            quality: None,
+            runtime_error: Some(e.to_string()),
+        },
+    }
+}
+
 pub fn audit_dsl_json(req_json: &str) -> String {
     if let Err(e) = check_input_bytes(req_json) {
         return serialize_err(e);
@@ -484,28 +542,13 @@ pub fn audit_dsl_json(req_json: &str) -> String {
     let mut quality = None;
     let mut runtime_error = None;
 
-    if let Some(scene) = compile.scene.clone() {
-        match CompiledScene::compile(scene) {
-            Ok(compiled) => {
-                let mut session = SceneSession::new(compiled);
-                if let Some(theme) = req.theme {
-                    session.set_theme(theme);
-                }
-                let mut map_measurer = MapLabelMeasurer::new();
-                if let Some(items) = req.metrics {
-                    merge_metrics(&mut map_measurer, items);
-                }
-                let measurer: &dyn LabelMeasurer = &map_measurer;
-                match session.render_with_quality(measurer) {
-                    Ok(res) => {
-                        display_list = Some(res.display_list);
-                        quality = Some(res.quality);
-                    }
-                    Err(e) => runtime_error = Some(e.to_string()),
-                }
-            }
-            Err(e) => runtime_error = Some(e.to_string()),
-        }
+    if !req.skip_render
+        && let Some(scene) = compile.scene.clone()
+    {
+        let res = run_scene_audit(scene, req.theme, req.metrics);
+        display_list = res.display_list;
+        quality = res.quality;
+        runtime_error = res.runtime_error;
     }
 
     serialize_ok(AuditDslResult {
@@ -514,6 +557,35 @@ pub fn audit_dsl_json(req_json: &str) -> String {
         quality,
         runtime_error,
     })
+}
+
+pub fn audit_scene_json(req_json: &str) -> String {
+    if let Err(e) = check_input_bytes(req_json) {
+        return serialize_err(e);
+    }
+    let req: AuditSceneReq = match serde_json::from_str(req_json) {
+        Ok(r) => r,
+        Err(e) => return serialize_err(format!("invalid request JSON: {e}")),
+    };
+    if let Some(items) = &req.metrics
+        && items.len() > MAX_METRICS_ENTRIES
+    {
+        return serialize_err(format!(
+            "metrics entry count {} exceeds limit ({MAX_METRICS_ENTRIES})",
+            items.len()
+        ));
+    }
+    let scene: Scene = match serde_json::from_value(req.scene) {
+        Ok(s) => s,
+        Err(e) => {
+            return serialize_ok(AuditSceneResult {
+                display_list: None,
+                quality: None,
+                runtime_error: Some(format!("invalid scene: {e}")),
+            });
+        }
+    };
+    serialize_ok(run_scene_audit(scene, req.theme, req.metrics))
 }
 
 fn pack_string(s: String) -> u64 {
@@ -618,6 +690,7 @@ wasm_handle_str_export!(figra_session_set_active_step => session_set_active_step
 
 wasm_str_export!(figra_compile_dsl => compile_dsl_json);
 wasm_str_export!(figra_audit_dsl => audit_dsl_json);
+wasm_str_export!(figra_audit_scene => audit_scene_json);
 
 #[unsafe(no_mangle)]
 pub extern "C" fn figra_session_reset_visibility(handle: u32) -> u64 {
@@ -985,5 +1058,39 @@ mod tests {
         assert!(items2.iter().any(|it| it["source"] == "P"));
 
         session_destroy(handle);
+
+        // audit_dsl_json skip_render + audit_scene_json
+        let skipped_raw = audit_dsl_json(
+            &serde_json::json!({
+                "dsl": "range x -2..2 y -2..2\nf(x) = x",
+                "skip_render": true
+            })
+            .to_string(),
+        );
+        let skipped: serde_json::Value = serde_json::from_str(&skipped_raw).unwrap();
+        assert_eq!(skipped["ok"]["compile"]["ok"], true);
+        assert!(skipped["ok"].get("display_list").is_none());
+
+        let mut bad_scene = skipped["ok"]["compile"]["scene"].clone();
+        bad_scene["nodes"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({
+                "id": "bad_seg",
+                "kind": "segment",
+                "a": "MissingNodeA",
+                "b": [1.0, 1.0]
+            }));
+        let scene_err_raw = audit_scene_json(
+            &serde_json::json!({
+                "scene": bad_scene
+            })
+            .to_string(),
+        );
+        let scene_err: serde_json::Value = serde_json::from_str(&scene_err_raw).unwrap();
+        assert!(
+            scene_err["ok"]["runtime_error"].as_str().is_some(),
+            "expected runtime_error for invalid transformed scene: {scene_err_raw}"
+        );
     }
 }

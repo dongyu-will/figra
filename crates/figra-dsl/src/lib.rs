@@ -1277,5 +1277,9 @@ mod tests {
                 .iter()
                 .any(|it| matches!(it, figra_core::DisplayItem::PointMarker { .. }))
         );
+
+        let err = compile_dsl("f(x) = x, mode=bogus")
+            .expect_err("mode= must be rejected outside riemann/lens/mag_field");
+        assert!(err.message.contains("mode"), "unexpected error: {err}");
     }
 }

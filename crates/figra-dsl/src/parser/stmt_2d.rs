@@ -1896,7 +1896,7 @@ pub(super) fn parse_riemann_stmt(
     declared: &HashSet<String>,
     ctx: &mut DesugarCtx,
 ) -> Result<SceneNode, DslError> {
-    let (body, attrs) = split_body_and_attrs(rest, line)?;
+    let (body, attrs) = super::attrs::split_body_and_attrs_with_mode(rest, line)?;
     let trimmed = body.trim();
     let (id, after_of) = if let Some(after) = trimmed.strip_prefix("of ") {
         if let Some(after_second) = after.trim_start().strip_prefix("of ") {

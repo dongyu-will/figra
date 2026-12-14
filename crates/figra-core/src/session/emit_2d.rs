@@ -101,6 +101,62 @@ pub(super) fn point_marker_stroke(marker: PointMarker, style: &PointStyle) -> Op
     }
 }
 
+fn build_data_series_runs(
+    points: &[(WorldPoint, Option<f64>)],
+    interpolation: SeriesInterpolation,
+    closed: bool,
+    tf: &ViewportTransform,
+) -> Vec<Vec<(ScreenPoint, WorldPoint)>> {
+    let mut world_runs: Vec<Vec<WorldPoint>> = Vec::new();
+    let mut cur_world_run: Vec<WorldPoint> = Vec::new();
+
+    for &(wp, _) in points {
+        let sp = tf.world_to_screen(wp);
+        if !sp.x.is_finite() || !sp.y.is_finite() {
+            if cur_world_run.len() >= 2 {
+                world_runs.push(std::mem::take(&mut cur_world_run));
+            } else {
+                cur_world_run.clear();
+            }
+            continue;
+        }
+        cur_world_run.push(wp);
+    }
+    if cur_world_run.len() >= 2 {
+        world_runs.push(cur_world_run);
+    }
+
+    world_runs
+        .into_iter()
+        .filter_map(|wrun| {
+            let pts_w: Vec<WorldPoint> = match interpolation {
+                SeriesInterpolation::Smooth => {
+                    let raw: Vec<[f64; 2]> = wrun.iter().map(|p| [p.x, p.y]).collect();
+                    sample_smooth_curve(&raw, closed, 12)
+                        .into_iter()
+                        .map(|p| WorldPoint::new(p.x, p.y))
+                        .collect()
+                }
+                SeriesInterpolation::Linear => {
+                    let mut pts = wrun;
+                    if closed && pts.len() >= 2 {
+                        pts.push(pts[0]);
+                    }
+                    pts
+                }
+            };
+            let mapped: Vec<(ScreenPoint, WorldPoint)> = pts_w
+                .into_iter()
+                .filter_map(|wp| {
+                    let sp = tf.world_to_screen(wp);
+                    (sp.x.is_finite() && sp.y.is_finite()).then_some((sp, wp))
+                })
+                .collect();
+            (mapped.len() >= 2).then_some(mapped)
+        })
+        .collect()
+}
+
 impl SceneSession {
     pub(super) fn emit_node_fills(
         &self,
@@ -288,6 +344,27 @@ impl SceneSession {
                         fill: FillPaint::from(style),
                         clipped: true,
                     });
+                }
+            }
+            (
+                NodeKind::DataSeries {
+                    interpolation,
+                    closed,
+                    fill: Some(fill_style),
+                    ..
+                },
+                EvaluatedNode::DataSeries { points },
+            ) => {
+                for run in build_data_series_runs(points, *interpolation, *closed, tf) {
+                    if run.len() >= 3 {
+                        let pts_s: Vec<ScreenPoint> = run.iter().map(|(s, _)| *s).collect();
+                        items.push(DisplayItem::Fill {
+                            source: Some(node.id.clone()),
+                            commands: polyline_to_closed_path(&pts_s),
+                            fill: FillPaint::from(fill_style),
+                            clipped: true,
+                        });
+                    }
                 }
             }
             _ => {}
@@ -2032,27 +2109,18 @@ impl SceneSession {
                     style,
                     interpolation,
                     closed,
-                    fill,
                     ..
                 },
                 EvaluatedNode::DataSeries { points },
             ) => {
                 let mut valid_pts: Vec<(WorldPoint, ScreenPoint, Option<f64>)> = Vec::new();
-                let mut world_runs: Vec<Vec<WorldPoint>> = Vec::new();
-                let mut cur_world_run: Vec<WorldPoint> = Vec::new();
                 let mut err_cmds: Vec<PathCommand> = Vec::new();
 
-                for (wp, y_err) in points {
+                for &(wp, y_err) in &points {
                     let sp = tf.world_to_screen(wp);
                     if !sp.x.is_finite() || !sp.y.is_finite() {
-                        if cur_world_run.len() >= 2 {
-                            world_runs.push(std::mem::take(&mut cur_world_run));
-                        } else {
-                            cur_world_run.clear();
-                        }
                         continue;
                     }
-                    cur_world_run.push(wp);
                     if let Some(err) = y_err
                         && err > 0.0
                     {
@@ -2092,56 +2160,9 @@ impl SceneSession {
                     }
                     valid_pts.push((wp, sp, y_err));
                 }
-                if cur_world_run.len() >= 2 {
-                    world_runs.push(cur_world_run);
-                }
-
-                let runs: Vec<Vec<(ScreenPoint, WorldPoint)>> = world_runs
-                    .into_iter()
-                    .filter_map(|wrun| {
-                        let pts_w: Vec<WorldPoint> = match interpolation {
-                            SeriesInterpolation::Smooth => {
-                                let raw: Vec<[f64; 2]> = wrun.iter().map(|p| [p.x, p.y]).collect();
-                                sample_smooth_curve(&raw, *closed, 12)
-                                    .into_iter()
-                                    .map(|p| WorldPoint::new(p.x, p.y))
-                                    .collect()
-                            }
-                            SeriesInterpolation::Linear => {
-                                let mut pts = wrun;
-                                if *closed && pts.len() >= 2 {
-                                    pts.push(pts[0]);
-                                }
-                                pts
-                            }
-                        };
-                        let mapped: Vec<(ScreenPoint, WorldPoint)> = pts_w
-                            .into_iter()
-                            .filter_map(|wp| {
-                                let sp = tf.world_to_screen(wp);
-                                (sp.x.is_finite() && sp.y.is_finite()).then_some((sp, wp))
-                            })
-                            .collect();
-                        (mapped.len() >= 2).then_some(mapped)
-                    })
-                    .collect();
-
-                if let Some(fill_style) = fill {
-                    for run in &runs {
-                        if run.len() >= 3 {
-                            let pts_s: Vec<ScreenPoint> = run.iter().map(|(s, _)| *s).collect();
-                            items.push(DisplayItem::Fill {
-                                source: Some(node.id.clone()),
-                                commands: polyline_to_closed_path(&pts_s),
-                                fill: FillPaint::from(fill_style),
-                                clipped: true,
-                            });
-                        }
-                    }
-                }
 
                 if *connect {
-                    for run in runs {
+                    for run in build_data_series_runs(&points, *interpolation, *closed, tf) {
                         let pts_s: Vec<ScreenPoint> = run.iter().map(|(s, _)| *s).collect();
                         obstacles.add_polyline(&pts_s);
                         hit_index

@@ -349,6 +349,7 @@ fn split_parts_and_attrs(
     parts: &[&str],
     line: usize,
     start_idx: usize,
+    allow_mode: bool,
 ) -> Result<(String, ParsedAttrs), DslError> {
     let split_idx = if parts.len() <= start_idx {
         parts.len()
@@ -360,7 +361,7 @@ fn split_parts_and_attrs(
             .unwrap_or(parts.len())
     };
     let body = parts[..split_idx].join(", ");
-    let attrs = parse_attrs(&parts[split_idx..], line)?;
+    let attrs = parse_attrs_with_options(&parts[split_idx..], line, allow_mode)?;
     Ok((body, attrs))
 }
 
@@ -369,7 +370,15 @@ pub(super) fn split_body_and_attrs(
     line: usize,
 ) -> Result<(String, ParsedAttrs), DslError> {
     let parts = split_top_level(s, ',');
-    split_parts_and_attrs(&parts, line, 1)
+    split_parts_and_attrs(&parts, line, 1, false)
+}
+
+pub(super) fn split_body_and_attrs_with_mode(
+    s: &str,
+    line: usize,
+) -> Result<(String, ParsedAttrs), DslError> {
+    let parts = split_top_level(s, ',');
+    split_parts_and_attrs(&parts, line, 1, true)
 }
 
 pub(super) fn split_surface3d_body_and_attrs(
@@ -385,10 +394,18 @@ pub(super) fn split_surface3d_body_and_attrs(
     } else {
         1
     };
-    split_parts_and_attrs(&parts, line, start_idx)
+    split_parts_and_attrs(&parts, line, start_idx, false)
 }
 
 pub(super) fn parse_attrs(segs: &[&str], line: usize) -> Result<ParsedAttrs, DslError> {
+    parse_attrs_with_options(segs, line, false)
+}
+
+fn parse_attrs_with_options(
+    segs: &[&str],
+    line: usize,
+    allow_mode: bool,
+) -> Result<ParsedAttrs, DslError> {
     let mut out = ParsedAttrs::default();
     for seg in segs {
         let seg = seg.trim();
@@ -707,6 +724,17 @@ pub(super) fn parse_attrs(segs: &[&str], line: usize) -> Result<ParsedAttrs, Dsl
                 out.n = Some(count);
             }
             "mode" => {
+                if !allow_mode {
+                    return Err(DslError::new(
+                        line,
+                        1,
+                        format!(
+                            "unsupported attribute `mode={}` on this statement",
+                            val.trim()
+                        ),
+                    )
+                    .with_hint("`mode=` is only supported on `riemann`, `lens`, and `mag_field`"));
+                }
                 out.mode_raw = Some(val.trim().to_owned());
             }
             "from" => out.from = Some(unquote(val)),

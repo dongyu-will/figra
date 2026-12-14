@@ -1006,7 +1006,13 @@ export class FigraView {
 
   setScene(
     scene: SceneJson,
-    options?: { theme?: ThemeMode; width?: number | null; height?: number | null },
+    options?: {
+      theme?: ThemeMode;
+      width?: number | null;
+      height?: number | null;
+      initialStep?: number | null;
+      initialHighlight?: string[];
+    },
   ): DisplayList {
     if (options?.theme !== undefined) {
       this.theme = options.theme;
@@ -1071,6 +1077,21 @@ export class FigraView {
     });
     this.session = session;
     this.uploadMissingMetrics(labels);
+
+    const rawStep = options?.initialStep ?? null;
+    const rawHighlight = options?.initialHighlight ?? [];
+    if ((rawStep !== null || rawHighlight.length > 0) && this.session.hasTeachingSupport()) {
+      const state = this.session.getTeachingState();
+      const validIds = new Set(state.nodes.map((n) => n.id));
+      const validHighlight = rawHighlight.filter((id) => validIds.has(id));
+      const validStep = rawStep !== null && rawStep <= state.max_step ? rawStep : null;
+      if (validStep !== null) {
+        this.session.setActiveStep(validStep, validHighlight.length === 0);
+      }
+      if (validHighlight.length > 0) {
+        this.session.setHighlightedNodes(validHighlight);
+      }
+    }
 
     const dl = this.session.render();
     this.syncTabIndex();

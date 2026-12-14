@@ -349,11 +349,10 @@ pub fn circle_tangent_point(point: WorldPoint, circle: CircleGeom, side: i8) -> 
     }
     let dx = point.x - circle.center.x;
     let dy = point.y - circle.center.y;
-    let d2 = dx * dx + dy * dy;
-    if !d2.is_finite() || d2 <= r * r + 1e-12 {
+    let d = dx.hypot(dy);
+    if !d.is_finite() || d <= r * (1.0 + 1e-12) {
         return None;
     }
-    let d = d2.sqrt();
     let cos_a = r / d;
     let sin_a = (1.0 - cos_a * cos_a).max(0.0).sqrt();
     let ux = dx / d;
@@ -393,6 +392,18 @@ mod tests {
             let dot = (t.x - circle.center.x) * (p.x - t.x) + (t.y - circle.center.y) * (p.y - t.y);
             assert!(dot.abs() < 1e-12, "radius must be perpendicular to tangent");
         }
+
+        let tiny = CircleGeom {
+            center: WorldPoint::new(0.0, 0.0),
+            radius: 1e-7,
+        };
+        let p_ext = WorldPoint::new(2e-7, 0.0);
+        let t_tiny = circle_tangent_point(p_ext, tiny, 1).expect("scaled exterior tangent exists");
+        let r_tiny = t_tiny.x.hypot(t_tiny.y);
+        assert!((r_tiny - 1e-7).abs() < 1e-18);
+        let dot_tiny = t_tiny.x * (p_ext.x - t_tiny.x) + t_tiny.y * (p_ext.y - t_tiny.y);
+        assert!(dot_tiny.abs() < 1e-24);
+        assert!(circle_tangent_point(WorldPoint::new(1e-7, 0.0), tiny, 1).is_none());
         let inside = WorldPoint::new(1.5, -1.0);
         assert!(circle_tangent_point(inside, circle, 1).is_none());
     }

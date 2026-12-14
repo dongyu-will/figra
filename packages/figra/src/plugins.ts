@@ -35,6 +35,10 @@ export function getFigraPluginRevision(): number {
   return pluginRevision;
 }
 
+export function hasFigraScenePlugins(): boolean {
+  return registeredPlugins.some((p) => Boolean(p.transformScene));
+}
+
 export function applyFigraPluginsToDsl(
   dsl: string,
   plugins: readonly FigraDslPlugin[] = registeredPlugins,

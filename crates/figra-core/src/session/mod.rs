@@ -323,25 +323,7 @@ impl SceneSession {
             self.resolve_auto_framing();
         }
         self.base_viewport = self.viewport.clone();
-        if let Some(active) = self.active_step
-            && let Some(range_ov) = self
-                .compiled
-                .scene
-                .steps
-                .iter()
-                .find(|s| s.step == active)
-                .and_then(|s| s.range.as_ref())
-        {
-            if let Some(xr) = range_ov.x_range {
-                self.viewport.x_range = xr;
-                self.viewport.auto_x = false;
-            }
-            if let Some(yr) = range_ov.y_range {
-                self.viewport.y_range = yr;
-                self.viewport.auto_y = false;
-            }
-            self.mark_viewport_dependent_dirty();
-        }
+        self.apply_active_step_framing();
     }
 
     pub fn set_camera3d(
@@ -404,25 +386,86 @@ impl SceneSession {
     }
 
     pub(crate) fn refresh_auto_framing_if_eligible(&mut self) {
-        if self.auto_x_eligible {
-            self.viewport.auto_x = true;
+        let needs_auto_2d = self.auto_x_eligible || self.auto_y_eligible;
+        let needs_auto_3d = self.auto_fit_3d_eligible && self.base_camera3d.is_some();
+        if !needs_auto_2d && !needs_auto_3d {
+            return;
         }
-        if self.auto_y_eligible {
-            self.viewport.auto_y = true;
+        if needs_auto_2d {
+            let mut base_vp = self.base_viewport.clone();
+            base_vp.width = self.viewport.width;
+            base_vp.height = self.viewport.height;
+            base_vp.padding = self.viewport.padding;
+            base_vp.aspect_lock = self.viewport.aspect_lock;
+            if self.auto_x_eligible {
+                base_vp.auto_x = true;
+            }
+            if self.auto_y_eligible {
+                base_vp.auto_y = true;
+            }
+            self.viewport = base_vp;
         }
-        if self.auto_fit_3d_eligible
-            && let Some(cam) = &mut self.camera3d
+        if needs_auto_3d && let Some(mut base_cam) = self.base_camera3d.clone() {
+            base_cam.auto_fit = true;
+            self.camera3d = Some(base_cam);
+        }
+        self.resolve_auto_framing();
+        if needs_auto_2d {
+            self.base_viewport = self.viewport.clone();
+        }
+        if needs_auto_3d {
+            self.base_camera3d = self.camera3d.clone();
+        }
+        self.apply_active_step_framing();
+    }
+
+    fn apply_active_step_framing(&mut self) {
+        let spec = self.active_step.and_then(|k| {
+            self.compiled
+                .scene
+                .steps
+                .iter()
+                .find(|s| s.step == k)
+                .cloned()
+        });
+
+        let mut target_vp = self.base_viewport.clone();
+        target_vp.width = self.viewport.width;
+        target_vp.height = self.viewport.height;
+        target_vp.padding = self.viewport.padding;
+        target_vp.aspect_lock = self.viewport.aspect_lock;
+        if let Some(range_ov) = spec.as_ref().and_then(|s| s.range.as_ref()) {
+            if let Some(xr) = range_ov.x_range {
+                target_vp.x_range = xr;
+                target_vp.auto_x = false;
+            }
+            if let Some(yr) = range_ov.y_range {
+                target_vp.y_range = yr;
+                target_vp.auto_y = false;
+            }
+        }
+        if self.viewport.x_range != target_vp.x_range || self.viewport.y_range != target_vp.y_range
         {
-            cam.auto_fit = true;
+            self.viewport = target_vp;
+            self.mark_viewport_dependent_dirty();
         }
-        if self.viewport.auto_x
-            || self.viewport.auto_y
-            || self.camera3d.as_ref().is_some_and(|c| c.auto_fit)
-        {
-            self.resolve_auto_framing();
+
+        if let Some(cam_ov) = spec.as_ref().and_then(|s| s.camera.as_ref()) {
+            let mut cam = self.base_camera3d.clone().unwrap_or_default();
+            cam.auto_fit = false;
+            if let Some(yaw) = cam_ov.yaw_deg {
+                cam.yaw_deg = yaw;
+            }
+            if let Some(pitch) = cam_ov.pitch_deg {
+                cam.pitch_deg = pitch.clamp(-89.0, 89.0);
+            }
+            if let Some(zoom) = cam_ov.zoom {
+                cam.zoom = zoom.clamp(0.1, 20.0);
+            }
+            self.camera3d = Some(cam);
+        } else {
+            self.camera3d = self.base_camera3d.clone();
         }
-        self.base_viewport = self.viewport.clone();
-        self.base_camera3d = self.camera3d.clone();
     }
 
     pub(crate) fn is_node_framable(&self, node: &SceneNode) -> bool {
@@ -633,45 +676,8 @@ impl SceneSession {
             }
         }
 
-        // 2) Step-level viewport range overrides (preserve current canvas size/padding)
-        let mut target_vp = self.base_viewport.clone();
-        target_vp.width = self.viewport.width;
-        target_vp.height = self.viewport.height;
-        target_vp.padding = self.viewport.padding;
-        target_vp.aspect_lock = self.viewport.aspect_lock;
-        if let Some(range_ov) = spec.as_ref().and_then(|s| s.range.as_ref()) {
-            if let Some(xr) = range_ov.x_range {
-                target_vp.x_range = xr;
-                target_vp.auto_x = false;
-            }
-            if let Some(yr) = range_ov.y_range {
-                target_vp.y_range = yr;
-                target_vp.auto_y = false;
-            }
-        }
-        if self.viewport.x_range != target_vp.x_range || self.viewport.y_range != target_vp.y_range
-        {
-            self.viewport = target_vp;
-            self.mark_viewport_dependent_dirty();
-        }
-
-        // 3) Step-level 3D camera overrides
-        if let Some(cam_ov) = spec.as_ref().and_then(|s| s.camera.as_ref()) {
-            let mut cam = self.base_camera3d.clone().unwrap_or_default();
-            cam.auto_fit = false;
-            if let Some(yaw) = cam_ov.yaw_deg {
-                cam.yaw_deg = yaw;
-            }
-            if let Some(pitch) = cam_ov.pitch_deg {
-                cam.pitch_deg = pitch.clamp(-89.0, 89.0);
-            }
-            if let Some(zoom) = cam_ov.zoom {
-                cam.zoom = zoom.clamp(0.1, 20.0);
-            }
-            self.camera3d = Some(cam);
-        } else {
-            self.camera3d = self.base_camera3d.clone();
-        }
+        // 2-3) Step-level viewport range and 3D camera overrides
+        self.apply_active_step_framing();
 
         // 4) Auto-highlight for the active step
         if auto_highlight {

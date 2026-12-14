@@ -752,7 +752,55 @@ test('SDK plugin & macro layer transforms custom domain syntax and scenes', asyn
     const audit = wasm.auditDsl(dsl);
     assert.equal(audit.compile.ok, true);
     assert.notEqual(audit.quality?.status, 'fail');
+
+    const badScenePlugin = {
+      name: 'bad-scene-injector',
+      transformScene(sc) {
+        return {
+          ...sc,
+          nodes: [
+            ...sc.nodes,
+            { id: 'bad_seg', kind: 'segment', a: 'MissingNodeA', b: [1, 1] },
+          ],
+        };
+      },
+    };
+    registerFigraPlugin(badScenePlugin);
+    const badAudit = wasm.auditDsl(dsl);
+    assert.equal(badAudit.compile.ok, true);
+    assert.ok(badAudit.compile.scene.nodes.some((n) => n.id === 'bad_seg'));
+    assert.ok(
+      typeof badAudit.runtime_error === 'string' && badAudit.runtime_error.length > 0,
+      'auditDsl must evaluate scenes mutated by transformScene plugins',
+    );
+    assert.equal(unregisterFigraPlugin('bad-scene-injector'), true);
+
+    // Step-dependent tangent point succeeds when step 1 overrides px outside circle before first render
+    const stepDsl = [
+      'range x -4..4 y -3..3',
+      'param px = 0.5',
+      'step 1 "Exterior" set px=3',
+      'circle C = ((0, 0), 1)',
+      'point P = (px, 0)',
+      'point T = tangent_pt(P, C, 1)',
+    ].join('\n');
+    const stepScene = wasm.compileDsl(stepDsl);
+    const { session: sDefault } = wasm.createSession(stepScene);
+    try {
+      assert.throws(() => sDefault.render(), /tangent/i);
+    } finally {
+      sDefault.dispose();
+    }
+    const { session: sStepped } = wasm.createSession(stepScene);
+    try {
+      sStepped.setActiveStep(1, true);
+      const dlStepped = sStepped.render();
+      assert.ok(dlStepped.items.some((it) => it.source === 'T'));
+    } finally {
+      sStepped.dispose();
+    }
   } finally {
+    unregisterFigraPlugin('bad-scene-injector');
     assert.equal(unregisterFigraPlugin('chemistry-ring'), true);
     assert.equal(unregisterFigraPlugin('scene-tagger'), true);
     assert.equal(unregisterFigraPlugin('missing-plugin'), false);
