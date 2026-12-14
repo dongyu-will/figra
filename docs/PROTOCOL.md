@@ -25,8 +25,8 @@ A compiled or authored `Scene` is serialized as JSON with the following top-leve
 | `theme` | `"light" \| "dark"` | Default `"light"` | Target palette mode |
 | `axes` | `AxesConfig \| null` | Default `null` | 2D linear / polar / pi-tick / log axis settings |
 | `camera3d` | `Camera3D \| null` | Default `null` | 3D yaw, pitch, projection, and 3D axis settings |
-| `steps` | `StepSpec[]` | Omitted when empty | Progressive teaching step definitions |
-| `nodes` | `SceneNode[]` | Required | Ordered list of scene primitives (`39` `NodeKind` variants) |
+| `steps` | `StepSpec[]` | Omitted when empty | Progressive teaching / multi-frame step definitions (`step`, optional `title`, `focus`, `params`, `range`, `camera`) |
+| `nodes` | `SceneNode[]` | Required | Ordered list of scene primitives (`39` `NodeKind` variants; optional `reveal_step` and `step_end` lifetime bounds) |
 
 ### Style Primitives (`ColorSpec`, `DashPattern`, `FillPattern`)
 
@@ -83,7 +83,7 @@ Tagged with `"op"` (`#[serde(tag = "op", rename_all = "snake_case")]`):
 ### Interaction & Teaching Payloads
 
 - **`HitResult`**: `{ node_id, distance_px, world_point, kind: "point" | "curve" | "segment" | "label", interactive }`. Interactive points take priority over static points, labels, and polylines.
-- **`TeachingState`**: `{ active_step, max_step, steps, highlighted_nodes, visibility_overrides, nodes }`, where each `TeachingNodeInfo` carries `id`, `kind`, optional `label`, `visible`, `base_visible`, `hidden_by_step`, `interactive`, optional `step`, and `highlighted`.
+- **`TeachingState`**: `{ active_step, max_step, steps, highlighted_nodes, visibility_overrides, nodes }`, where each `TeachingNodeInfo` carries `id`, `kind`, optional `label`, `visible`, `base_visible`, `hidden_by_step`, `interactive`, optional `step`, optional `step_end`, and `highlighted`, and each `TeachingStepInfo` carries `step`, optional `title`, `focus`, `node_ids`, and optional `params`. `<figra-diagram layout="storyboard" columns="2">` renders all frames side-by-side in a responsive grid.
 
 ---
 
@@ -126,8 +126,8 @@ When compilation fails or `quality.status == "fail"`, `figra-cli` and `figra-mcp
 Exposed tools:
 
 - `figra_compile` — compile DSL and return `DslCompileReport` diagnostics
-- `figra_audit` — compile, evaluate, and run the 8-check `QualityReport` audit
-- `figra_render_svg` — render standalone light/dark SVG plus quality report and optional `self_correction_prompt`
+- `figra_audit` — compile, evaluate, and run the 8-check `QualityReport` audit (auditing every step frame when `steps` are present)
+- `figra_render_svg` — render standalone light/dark SVG (or a multi-panel storyboard grid via `storyboard: true`, `columns`, `steps`, or a single `step`) plus quality report and optional `self_correction_prompt`
 - `figra_dsl_spec` — return compact syntax rules (`all`, `rules`, `2d`, `3d`, `examples`, `audit`)
 
 Every tool response includes both `content` (`[{ "type": "text", "text": ... }]`) and `structuredContent` JSON.

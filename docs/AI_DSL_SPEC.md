@@ -10,13 +10,15 @@
   - 涉及空间立体几何/解析几何（曲面、截面、空间曲线、向量夹角/投影/垂足）；
   - 涉及常见概率密度曲线（如正态分布/指数分布）或离散分布律（PMF）/ 分布函数（CDF）；
   - 涉及分段函数间断点、不等式可行域或微分方程积分曲线族；
-  - 涉及物理与工程定量/几何示意：斜面受力分析 / 自由体图（`axes off` + `polygon` + `vector` + `angle`）、电磁场与流场（`vector_field` + `implicit`）、几何光学折射/反射光路、热机 P-V 循环、梁的剪力/弯矩图（`piecewise`）及天体椭圆轨道（`ellipse`）；
-  - 涉及信号、控制与机器学习：调制信号与包络线、阻尼振子相平面（`vector_field` + `parametric`）、三维损失曲面与梯度下降（`surface3d` + `curve3d` + `projection3d`）、线性 SVM 决策边界与间隔（`region` + `brace`）。
+  - 涉及高中与大学物理、化学、生物、地理与工程示意：斜面受力与滑轮连接体（`pulley` + `polygon` + `vector`）、有界匀强磁场偏转（`mag_field` + `arc`）、基础串联电路（`battery` / `resistor` / `capacitor` / `ground`）、电磁场与流场（`vector_field` + `implicit` + `contour`）、几何光学折射/反射与薄透镜光路（`lens`）、化学反应势垒与滴定/平衡移动（`spline` / `piecewise`）、晶体晶胞（`solid box` + `point3d`）、光合曲线与气候降水气温图（`bar` + `spline`）及天体椭圆轨道（`ellipse`）；
+  - 涉及中学平面/立体几何作图与辅助线：高线（`altitude`）、中线（`median`）、角平分线（`bisector`）、垂直平分线（`perp_bisector`）、倍长/延长线（`extend ... by k`）、空间垂足高线（`altitude3d`）及圆外一点切点（`tangent_pt`），可配合 `step=<n>` 分步展示辅助线构造；
+  - 涉及化学、经济学、统计学与生物动力学：反应活化能势垒与酸碱滴定曲线（`spline`）、分子势能曲线、供需均衡与无差异曲线族（`area between` + `contour`）、经验直方图（`bar` + `function_plot`）、捕食者-被捕食者 / SIR 传染病数值轨线（`ode`）与酶动力学曲线；
+  - 涉及信号、控制与机器学习：调制信号与包络线、阻尼振子相平面（`vector_field` + `ode` / `parametric`）、三维损失曲面与梯度下降（`surface3d` + `curve3d` + `projection3d`）、线性 SVM 决策边界与间隔（`region` + `brace`）。
 - **不要强行画图**：
   - 纯抽象代数计算/行列式化简/矩阵秩证明；
   - 无具体函数或区域的纯中值定理/级数收敛性符号证明；
-  - 拓扑自动布线类图（系统架构图、流程图、状态机、复杂电路网表，应交给 Mermaid / Graphviz / Circuitikz）；
-  - 强专有符号库图（有机化学分子结构式、生物代谢通路）与常规商业 BI 报表（柱状图/饼图/仪表盘）。
+  - 拓扑自动布线类图（系统架构图、流程图、状态机、复杂大规模电路网表，应交给 Mermaid / Graphviz / Circuitikz）；
+  - 强专有符号库图（复杂有机合成路线、生物代谢通路，除非宿主通过 TS SDK `registerFigraPlugin` / `createMacroPlugin` 扩展了对应宏）与常规商业 BI 仪表盘。
 
 ## 2. AI 出图黄金规则（最大化一次通过率）
 
@@ -33,6 +35,7 @@
    - 坐标面投影：`projection3d Dxy of P onto xy`
 5. **默认保持教材级简洁（`scan_arrow` 与 `slice` 按需使用）**：
    - 二重积分图默认只画清晰边界曲线、阴影区域与关键交点；`scan_arrow` 穿线箭头和 `slice` 微元属于教学讲解辅助元素，不要每题默认都加，仅在明确演示换序/穿线方向或微元拆分时按需声明（如 `scan_arrow arr in D, dir=horizontal, at=0.55`），避免手算坐标拼线段。
+   - **复杂推导优先拆成多帧分镜（Storyboard）**：当题解包含“分类讨论”、“辅助线先画后隐去”或“局部放大/换角观察”时，用 `step 1..N` 定义单源多帧场景（`set param=...` 触发联合 `range auto` 锁定稳定坐标系），并用 `<figra-diagram layout="storyboard">`、```` ```figra storyboard ```` 或 `figra_render_svg(storyboard=true)` 展开成 2～4 格低信息密度对比图。
 6. **标注按需显式声明（默认零文字）**：
    - Figra DSL 默认不自动输出坐标轴字母与刻度，保持纯几何画布；需要 `x/y/O` 时可写精简预设 `axes xy`（或 `axes xy ticks`，以及 `nogrid`/`noticks`/`noarrows`、`xticks=pi`、`xticks=(1:"a", 3:"b")`）。
    - 节点文本支持简写裸引号 `"..."`（无需 `label=`），内容直接写 LaTeX（不含外层 `$`），如 `"y = x^2"`、`"D_{xy}"`。
@@ -46,7 +49,7 @@ range auto                       # 省略 size 默认 560x360；或 range x=0..3
 axes xy ticks                    # `xy` 显式开启 x/y/O；支持 `nogrid`/`noticks`/`noarrows`、`xticks=pi`、`axes polar`、`axes semilogx|semilogy|loglog`、`axes numberline [xy]`、`axes off`
 camera auto yaw=-52 pitch=24     # 3D 场景可省略（有 3D 图元自动开启 `camera auto axes=true` 与 `axes off`）；支持 `ortho`/`persp`、`axes`/`noaxes`
 param a = 1.0 in -2..2 step 0.05
-step 1 "说明标题" focus=f,P          # 教学分步演示指令（可选标题与焦点节点 ID 列表），配合节点 `step=1` / `hidden` 使用
+step 1 "a < 0：无实根" set a=-1 focus=f             # 分步/多帧指令：支持 `"标题"`、`set param=val`、`range x=.. y=..`、`camera yaw=.. pitch=.. zoom=..`、`focus=a,b`
 ```
 
 ### 3.2 2D 曲线、区域与微元
@@ -66,6 +69,8 @@ polar_slice of r on 0.5..0.75, f=accent, fop=0.38
 riemann of f on 0..2, n=6, mode=mid                    # mode=left|right|mid|trapezoid
 normal of f at P, span=0.7, c=secondary                # 对称跨度 `span=0.7` / `span=local(0.7)` / `span=inf`
 vector_field vf: (-y, x), grid=11x11, normalize
+ode orb: (1.1*x - 0.4*x*y, 0.1*x*y - 0.4*y) from (6, 2.75) on 0..10.5, steps=260, arrow
+contour psi: x*y, levels=[6, 12, 16, 24], grid=72x72, c=primary   # 或 levels=lo..hi, n=5
 ```
 
 ### 3.3 2D 几何、概率与向量
@@ -76,6 +81,12 @@ point I = intersect(f, g, nearest(2, 3)), "I"          # unique|leftmost|rightmo
 point H = foot(P, x_axis), hollow
 point M = lerp(A, B, 0.3)                              # 或 mid(A,B) / polar([O,] r, theta) / reflect(P, line) / rotate(P, C, ang)
 point G = centroid(A, B, C)                            # centroid / circumcenter / incenter / orthocenter
+point T = tangent_pt(P, C, 1)                          # 圆外一点作切线切点（side=1|-1）；内角平分线垂足 bisector(A, V, B)
+altitude H = from C to A -- B, "H", step=2             # 平面辅助线（自动生成垂足+虚线+直角记号，并同步继承 step=）
+median M = from C to A -- B, ticks=1, "M", step=2      # 中线辅助线（中点+虚线+可选等分标记）
+bisector D = of (A, C, B), marks=1, "D", step=2        # 角平分线辅助线（垂足+虚线+等角弧标记）
+perp_bisector M = of A -- B, "M", step=2               # 垂直平分线辅助线（中点+虚直线+直角记号）
+extend E = A -- M by 1, "E", step=2                    # 延长/倍长辅助线（by 1 即倍长中线）
 tangent of f at Q, span=0.8, c=accent                  # 装饰或单次使用节点均可省略 ID
 segment A -- B, ticks=2, parallel=1                        # 支持 `--` / `->` / `<-` / `<->` 双向箭头
 circle incircle(A, B, C)
@@ -90,9 +101,17 @@ callout at P "极值点", pos=ne, offset=28
 pmf [(0, 0.25), (1, 0.5), (2, 0.25)], "P(X=k)"
 cdf [(0, 0.25), (1, 0.75), (2, 1.0)] on -1..3, "F(x)"
 scatter [(0.5, 4.1, 0.3), (1.0, 3.2, 0.25)], square, c=accent    # 通用散点（可选第 3 项为 y 误差棒）
-polyline [(0.01, 0), (1, 0), (100, -40)], dashed, c=aux            # 通用折线（可叠加 marker=cross/square/...）
+polyline [(0.01, 0), (1, 0), (100, -40)], dashed, c=aux            # 通用折线（支持 smooth/closed/f=/marker=）
+spline [(0.4, 1.8), (2.2, 3.2), (3.0, 4.4), (5.6, 0.9)], c=primary # 保形样条（支持 closed 与 f= 填充）
+bar [(-1.5, 0.11), (-0.5, 0.34), (0.5, 0.36)], bw=0.88, f=primary  # 直方图柱状简写
 spring Wall -- Mass, coils=7, amp=0.18, c=primary                  # 物理弹簧简写（支持 param 动态端点）
 ground (-0.1, 0) -- (4.0, 0), n=10, side=right                     # 墙壁/地面斜线支撑简写
+resistor (0, 3) -- (4, 3), n=6, amp=0.2, c=primary                 # 电路电阻简写
+capacitor (4, 3) -- (4, 0), amp=0.32, c=secondary                  # 电路电容简写
+battery (0, 0) -- (0, 3), amp=0.32, c=accent                       # 直流电源简写
+lens (0, -1.7) -- (0, 1.7), mode=convex, amp=0.2, f=shaded         # 光学薄透镜简写（convex|concave）
+pulley P = (3.8, 2.7), radius=0.28, c=axis                         # 物理定滑轮/动滑轮简写
+mag_field B = (0, 0)..(3.6, 2.6), grid=6x4, mode=in, c=aux         # 有界匀强磁场简写（mode=in 叉 / mode=out 点）
 vector (3, 2), "\\vec{a}"                              # 或 vector [v =] A -> B
 slope_field dy/dx = y - x, grid=14x12, c=aux
 interval [0..2), level=0.7
@@ -111,13 +130,14 @@ point3d A = (1, 0, 1), "A"
 segment3d O -- A, dashed
 polygon3d (A, B, C), f=accent, fop=0.25
 right_angle3d (S, M, A), c=accent, hidden_dash=dashed
+altitude3d O = from S to (A, B, C), c=accent, "O", step=2          # 空间高线辅助线（支持平面 (A,B,C) 或棱 A -- B）
 vector3d (1, 1, 2), "\\vec{n}"
 ```
 
 ## 4. 语义色与精简属性速查
 
 - 语义色（`color=` / `c=`）：`primary`（`primary_curve`）、`secondary`（`secondary_curve`）、`tertiary`（`tertiary_curve`）、`accent`、`aux`（`auxiliary`）、`shaded`（`shaded_fill`）、`axis`、`text`（`label_text`）、`bg`（`canvas_bg`）或 `#RRGGBB`。
-- 短属性别名：`c=`（`color`）、`f=`（`fill`）、`op=`（`opacity`）、`fop=`（`fill_opacity`）、`w=`（`width`）、`lbl=`（`label`）、`step=<n>`、`visible=false`，以及裸引号 `"..."` 与裸旗标（`dashed`、`dotted`、`hollow`、`nomarker`、`hidden`、`arrow`、`interactive`、`caps`/`nocaps`、`wireframe`/`nowireframe`、`normalize`）。
+- 短属性别名：`c=`（`color`）、`f=`（`fill`）、`op=`（`opacity`）、`fop=`（`fill_opacity`）、`w=`（`width`）、`lbl=`（`label`）、`step=<n>` / `step=<a>..<b>` / `only=<n>`、`visible=false`，以及裸引号 `"..."` 与裸旗标（`dashed`、`dotted`、`hollow`、`nomarker`、`hidden`、`arrow`、`interactive`、`caps`/`nocaps`、`wireframe`/`nowireframe`、`normalize`）。
 - 方位 `pos`：`n`、`ne`、`e`、`se`、`s`、`sw`、`w`、`nw`。
 
 ## 5. 批量自愈流程（Self-Correction）

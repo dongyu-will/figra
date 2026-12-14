@@ -3,15 +3,15 @@
 Figra is an AI-native declarative math & STEM scientific diagram language and pure Rust/WASM engine ("Mermaid for Math & STEM").
 
 ## 1. When to Draw
-- **Draw**: math (monotonicity, extrema, tangents/normals, asymptotes, definite/double/polar integrals, solids of revolution, 3D surfaces & projections, ODE slope fields, PMF/CDF, inequalities, piecewise functions) and STEM diagrams grounded in coordinates, equations, fields, or geometry (physics free-body diagrams, dipole/vector fields, Snell optics rays, AM/signal envelopes, damped phase portraits, 3D loss surfaces, linear SVM margins, elliptical orbits).
-- **Skip**: purely algebraic simplifications/proofs with no concrete geometry; topology/auto-routed diagrams (flowcharts, UML, system architecture, complex circuit netlists); domain-symbol diagrams (chemical structures, bio pathways); and commercial BI charts.
+- **Draw**: math (monotonicity, extrema, tangents/normals, asymptotes, definite/double/polar integrals, solids of revolution, 3D surfaces & projections, ODE slope fields, PMF/CDF, inequalities, piecewise functions, and 2D/3D high-school geometry auxiliary lines via `altitude`/`median`/`bisector`/`perp_bisector`/`extend`/`altitude3d`/`tangent_pt`) and multi-discipline STEM diagrams grounded in coordinates, equations, fields, numerical trajectories, or schematic endpoints (physics FBD, pulleys, magnetic-field deflection, series RC circuits, thin-lens optics, potential flow contours, dipole/vector fields, chemistry reaction coordinates, titrations, equilibrium shifts, 3D crystal unit cells, economics supply/demand & indifference contours, statistics/climate histograms, biology photosynthesis, Lotka-Volterra / SIR ODE phase planes, signal/control plots, ML loss/SVM).
+- **Skip**: purely algebraic simplifications/proofs with no concrete geometry; topology/auto-routed diagrams (flowcharts, UML, system architecture, large circuit netlists); complex domain-symbol diagrams (unless extended via TS SDK `registerFigraPlugin` / `createMacroPlugin`); and commercial BI dashboards.
 
 ## 2. Golden Rules for First-Pass Success
 1. Prefer `range auto` or `range x <lo>..<hi> y auto` — never hand-compute function ranges.
 2. For 3D scenes, 3D nodes automatically enable `camera auto axes=true` and turn off 2D axes (override view with `camera auto yaw=-52 pitch=24 proj=persp(10) axes=true`, or opt back in with `axes on`).
 3. Add `aspect=lock` whenever circles, polar curves, vectors, or right-angle marks appear.
 4. Declare dependencies before references (topological order): curves/points first, then `intersect`, `foot`, `tangent`, `area`, `scan_arrow`, `projection3d`, `segment`.
-5. Keep calculus diagrams textbook-clean: only add `scan_arrow` or `slice` when explicitly illustrating sweep order or infinitesimal elements.
+5. Keep calculus diagrams textbook-clean: only add `scan_arrow` or `slice` when explicitly illustrating sweep order or infinitesimal elements. For multi-case or step-by-step explanations, prefer a 2–4 frame `step` storyboard (`set`, `step=a..b` / `only=n`) over one crowded figure (`range auto` computes the union framing across param steps automatically).
 6. **Labels are strictly opt-in (zero text by default)**: DSL omits `x`/`y`/`O` and numeric ticks unless explicitly specified (`x="x" y="y" origin="O"`, `ticks=auto`, or `label="..."`). Write standard LaTeX without outer `$` (e.g. `label="y=e^{-x}\\sin x"`).
 7. **Render-layer label filter**: hosts can override visibility via `<figra-diagram labels="all|axes|none">`, `figra-cli render --labels`, or `figra_render_svg` (`labels`).
 
@@ -23,7 +23,7 @@ range auto                       # or: range x=-3..3 y=auto lock (omit `size` to
 axes xy ticks                    # opt-in preset (`x="x" y="y" origin="O" ticks=auto`); omit `axes` for 0 text; supports `nogrid`/`noticks`/`noarrows`, `xticks=pi`, `axes polar`, `axes semilogx|semilogy|loglog`, `axes numberline [xy]`
 camera auto yaw=-52 pitch=24     # optional for 3D (auto-enabled when 3D nodes appear, and 2D axes auto-off unless `axes` is set); supports `ortho`/`persp`, `axes`/`noaxes`
 param a = 1.0 in -2..2 step 0.05
-step 1 "Caption" focus=f,P       # optional step metadata for progressive teaching playback (pair with node `step=<n>` / `hidden`)
+step 1 "Caption" set a=-1 focus=f,P   # optional multi-frame step (`set p=v`, `range x=.. y=..`, `camera yaw=.. pitch=.. zoom=..`, `focus=a,b`; pair with node `step=1..2` or `only=2`)
 ```
 
 ### 2D Curves, Regions & Calculus
@@ -43,6 +43,8 @@ polar_slice of r on 0.5..0.75, f=accent, fop=0.38
 riemann of f on 0..2, n=6, mode=mid                    # mode=left|right|mid|trapezoid
 normal of f at P, span=0.7, c=secondary                # symmetric `span=0.7` / `span=local(0.7)` / `span=inf`
 vector_field vf: (-y, x), grid=11x11, normalize
+ode orb: (1.1*x - 0.4*x*y, 0.1*x*y - 0.4*y) from (6, 2.75) on 0..10.5, steps=260, arrow
+contour psi: x*y, levels=[6, 12, 16, 24], grid=72x72, c=primary   # or `levels=lo..hi, n=5`
 ```
 
 ### 2D Geometry, Probability & Vectors
@@ -53,6 +55,12 @@ point I = intersect(f, g, nearest(2, 3)), "I"          # selectors: unique|leftm
 point H = foot(P, x_axis), hollow                      # bare flags: dashed|dotted|hollow|nomarker|cross|plus|square|otimes|odot|arrow|interactive|caps|nocaps|wireframe|nowireframe|normalize
 point M = lerp(A, B, 0.3)                              # also mid(A,B), polar([O,] r, theta), reflect(P, line), rotate(P, C, ang)
 point G = centroid(A, B, C)                            # centroid, circumcenter, incenter, orthocenter
+point T = tangent_pt(P, C, 1)                          # external tangent point on circle (`side=1|-1`); or `bisector(A, V, B)`
+altitude H = from C to A -- B, "H", step=2             # geometry aux line: foot + dashed segment + right-angle mark (inherits step=)
+median M = from C to A -- B, ticks=1, "M", step=2      # geometry aux line: midpoint + dashed segment + optional equal ticks
+bisector D = of (A, C, B), marks=1, "D", step=2        # geometry aux line: angle bisector foot + dashed segment + equal angle arcs
+perp_bisector M = of A -- B, "M", step=2               # geometry aux line: midpoint + dashed perpendicular line + right-angle mark
+extend E = A -- M by 1, "E", step=2                    # geometry aux line: extend segment beyond second endpoint by factor k (`by 1` doubles)
 tangent of f at Q, span=0.8, c=accent                  # ID optional on decorative/single-use nodes
 segment A -- B, ticks=2, parallel=1                    # `--`, `->`, `<-`, or `<->`; `arrow` / `arrow=7.5`
 circle incircle(A, B, C)                               # center_radius|through|diameter|circumcircle|incircle
@@ -66,9 +74,17 @@ callout at P "local max", pos=ne, offset=28
 pmf [(0, 0.25), (1, 0.5), (2, 0.25)], "P(X=k)"
 cdf [(0, 0.25), (1, 0.75), (2, 1.0)] on -1..3, "F(x)"
 scatter [(0.5, 4.1, 0.3), (1.0, 3.2, 0.25)], square, c=accent    # general scatter with optional 3rd y_err
-polyline [(0.01, 0), (1, 0), (100, -40)], dashed, c=aux            # general polyline (supports marker=...)
+polyline [(0.01, 0), (1, 0), (100, -40)], dashed, c=aux            # general polyline (supports smooth/closed/f=/marker=...)
+spline [(0.4, 1.8), (2.2, 3.2), (3.0, 4.4), (5.6, 0.9)], c=primary # smooth shape-preserving spline (supports closed & f=)
+bar [(-1.5, 0.11), (-0.5, 0.34), (0.5, 0.36)], bw=0.88, f=primary  # histogram bar sugar
 spring Wall -- Mass, coils=7, amp=0.18, c=primary                  # physics coil spring sugar
 ground (-0.1, 0) -- (4.0, 0), n=10, side=right                     # ground/wall hatch support sugar
+resistor (0, 3) -- (4, 3), n=6, amp=0.2, c=primary                 # circuit resistor sugar
+capacitor (4, 3) -- (4, 0), amp=0.32, c=secondary                  # circuit capacitor sugar
+battery (0, 0) -- (0, 3), amp=0.32, c=accent                       # DC battery sugar
+lens (0, -1.7) -- (0, 1.7), mode=convex, amp=0.2, f=shaded         # thin lens sugar (`convex` or `concave`)
+pulley P = (3.8, 2.7), radius=0.28, c=axis                         # physics pulley wheel sugar
+mag_field B = (0, 0)..(3.6, 2.6), grid=6x4, mode=in, c=aux         # uniform magnetic field region (`mode=in` crosses, `mode=out` dots)
 vector (3, 2), "\\vec{a}"                              # or: vector A -> B (ID optional)
 slope_field dy/dx = y - x, grid=14x12, c=aux
 interval [0..2), level=0.7
@@ -87,6 +103,7 @@ point3d A = (1, 0, 1), "A"
 segment3d O -- A, dashed
 polygon3d (A, B, C), f=accent, fop=0.25
 right_angle3d (S, M, A), c=accent, hidden_dash=dashed
+altitude3d O = from S to (A, B, C), c=accent, "O", step=2          # 3D aux altitude onto plane `(A,B,C)` or segment `A -- B`
 vector3d (1, 1, 2), "\\vec{n}"
 ```
 
@@ -114,7 +131,7 @@ vector3d (0, 0, 1.4), "\\vec{n}"
 
 ## 5. Semantic Colors & Short Attributes
 - Colors (`color=` or `c=`): `primary` (`primary_curve`), `secondary` (`secondary_curve`), `tertiary` (`tertiary_curve`), `accent`, `aux` (`auxiliary`), `shaded` (`shaded_fill`), `axis`, `text` (`label_text`), `bg` (`canvas_bg`), or `#RRGGBB`.
-- Attribute aliases: `c=` (`color`), `f=` (`fill`), `op=` (`opacity`), `fop=` (`fill_opacity`), `w=` (`width`), `lbl=` (`label`), `step=<n>`, `visible=false`, bare `"text"` (`label="..."`), bare flags (`dashed`, `dotted`, `hollow`, `nomarker`, `cross`, `plus`, `square`, `otimes`, `odot`, `hidden`, `arrow`, `interactive`, `caps`/`nocaps`, `wireframe`/`nowireframe`, `normalize`).
+- Attribute aliases: `c=` (`color`), `f=` (`fill`), `op=` (`opacity`), `fop=` (`fill_opacity`), `w=` (`width`), `lbl=` (`label`), `step=<n>` / `step=<a>..<b>` / `only=<n>`, `visible=false`, bare `"text"` (`label="..."`), bare flags (`dashed`, `dotted`, `hollow`, `nomarker`, `cross`, `plus`, `square`, `otimes`, `odot`, `hidden`, `arrow`, `interactive`, `caps`/`nocaps`, `wireframe`/`nowireframe`, `normalize`).
 - Label `pos`: `n`, `ne`, `e`, `se`, `s`, `sw`, `w`, `nw`.
 
 ## 6. Deterministic Audit & Self-Correction Loop

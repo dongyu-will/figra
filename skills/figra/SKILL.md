@@ -48,10 +48,13 @@ EOF
 
 # Render verified standalone SVG (light or dark theme)
 figra-cli render - -o diagram.svg --theme light --strict < diagram.figra
+
+# Render a multi-frame storyboard SVG grid (or individual step-<n>.svg files)
+figra-cli render - --storyboard --cols 3 -o storyboard.svg --strict < diagram.figra
 ```
 
 ## 4. Embedding in Web / Markdown
 
-- In Markdown (VitePress, Astro, `markdown-it`, `remark`), emit a standard ```` ```figra ```` fenced block; downstream `figra/markdown` plugins render `<figra-diagram>` with automatic theme sync, scroll guard, and Lightbox zoom.
+- In Markdown (VitePress, Astro, `markdown-it`, `remark`), emit a standard ```` ```figra ```` fenced block (or ```` ```figra storyboard cols=2 ```` / ```` ```figra step=2 ````); downstream `figra/markdown` plugins render `<figra-diagram>` with automatic theme sync, scroll guard, and Lightbox zoom.
 - In web apps, render the `<figra-diagram dsl="..." theme="auto" lightbox scroll-guard click-highlight></figra-diagram>` Custom Element after calling `registerFigraElement()`.
-- For progressive teaching demos, annotate steps with `step=<n>`, `hidden` / `visible=false`, and `step <n> "Caption" focus=id1,id2`; control playback in HTML/JS via `step`, `highlight`, `step-controls`, and `setStep()` / `setHighlightedNodes()` / `setNodeVisible()`.
+- For multi-frame explanations & progressive teaching demos, annotate steps with `step=<n>`, `step=<a>..<b>`, `only=<n>`, `hidden` / `visible=false`, and `step <n> "Caption" [set a=-1] [range x=.. y=..] [camera yaw=.. pitch=..] focus=id1,id2`; display either as a side-by-side grid (`layout="storyboard" columns="2"`, or `figra_render_svg(storyboard=true)`) or step-by-step playback (`step`, `highlight`, `step-controls`, and `setStep()` / `setHighlightedNodes()` / `setNodeVisible()`).
