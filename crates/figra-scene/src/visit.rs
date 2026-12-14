@@ -223,7 +223,9 @@ impl SceneNode {
                 | PointDef::Centroid { .. }
                 | PointDef::Incenter { .. }
                 | PointDef::Orthocenter { .. }
-                | PointDef::Reflect { .. } => {}
+                | PointDef::Reflect { .. }
+                | PointDef::AngleBisectorFoot { .. }
+                | PointDef::CircleTangent { .. } => {}
             },
             NodeKind::Circle { def, .. } => match def {
                 CircleDef::CenterRadius { radius, .. } => visit_eon(radius, f)?,
@@ -464,6 +466,25 @@ impl SceneNode {
                     }
                 }
             }
+            NodeKind::OdeCurve {
+                dx_expr,
+                dy_expr,
+                start,
+                t_range: [t0, t1],
+                ..
+            } => {
+                f(dx_expr.as_str())?;
+                f(dy_expr.as_str())?;
+                visit_vec2(start, f)?;
+                visit_eon(t0, f)?;
+                visit_eon(t1, f)?;
+            }
+            NodeKind::ContourPlot { expr, levels, .. } => {
+                f(expr.as_str())?;
+                for lv in levels {
+                    visit_eon(lv, f)?;
+                }
+            }
         }
         Ok(())
     }
@@ -496,6 +517,7 @@ mod tests {
             interactive: false,
             z_index: 0,
             step: None,
+            step_end: None,
             label: Some(NodeLabel {
                 latex: "f".into(),
                 font_size: None,
@@ -520,6 +542,7 @@ mod tests {
             interactive: false,
             z_index: 0,
             step: None,
+            step_end: None,
             label: None,
             kind: NodeKind::TangentLine {
                 curve: NodeId("f".into()),
@@ -539,6 +562,7 @@ mod tests {
             interactive: false,
             z_index: 0,
             step: None,
+            step_end: None,
             label: None,
             kind: NodeKind::Point {
                 def: PointDef::Intersection {
@@ -561,6 +585,7 @@ mod tests {
             interactive: false,
             z_index: 0,
             step: None,
+            step_end: None,
             label: None,
             kind: NodeKind::Ellipse {
                 center: NodeId("O".into()),

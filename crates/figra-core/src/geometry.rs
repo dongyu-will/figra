@@ -323,3 +323,77 @@ pub fn angle_arc_screen(
     let mid_ang = ang_a + 0.5 * delta;
     Some((pts, [mid_ang.cos(), mid_ang.sin()]))
 }
+
+/// Computes the foot `D` on segment `a -- b` of the interior angle bisector from `vertex`
+/// using the Angle Bisector Theorem (`|AD| / |DB| = |VA| / |VB|`).
+pub fn angle_bisector_foot(a: WorldPoint, vertex: WorldPoint, b: WorldPoint) -> Option<WorldPoint> {
+    let la = (a.x - vertex.x).hypot(a.y - vertex.y);
+    let lb = (b.x - vertex.x).hypot(b.y - vertex.y);
+    let sum = la + lb;
+    if !sum.is_finite() || la < 1e-12 || lb < 1e-12 {
+        return None;
+    }
+    Some(WorldPoint::new(
+        (lb * a.x + la * b.x) / sum,
+        (lb * a.y + la * b.y) / sum,
+    ))
+}
+
+/// Computes the tangency point on `circle` for a tangent line drawn from an exterior `point`.
+/// `side = 1` selects the CCW (+angle) tangency point relative to `point - center`; `side = -1`
+/// selects the CW (-angle) tangency point.
+pub fn circle_tangent_point(point: WorldPoint, circle: CircleGeom, side: i8) -> Option<WorldPoint> {
+    let r = circle.radius;
+    if !r.is_finite() || r <= 0.0 {
+        return None;
+    }
+    let dx = point.x - circle.center.x;
+    let dy = point.y - circle.center.y;
+    let d2 = dx * dx + dy * dy;
+    if !d2.is_finite() || d2 <= r * r + 1e-12 {
+        return None;
+    }
+    let d = d2.sqrt();
+    let cos_a = r / d;
+    let sin_a = (1.0 - cos_a * cos_a).max(0.0).sqrt();
+    let ux = dx / d;
+    let uy = dy / d;
+    let s = if side >= 0 { 1.0 } else { -1.0 };
+    Some(WorldPoint::new(
+        circle.center.x + r * (ux * cos_a - s * uy * sin_a),
+        circle.center.y + r * (s * ux * sin_a + uy * cos_a),
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn angle_bisector_and_circle_tangent_invariants() {
+        let a = WorldPoint::new(0.0, 0.0);
+        let v = WorldPoint::new(0.0, 3.0);
+        let b = WorldPoint::new(4.0, 0.0);
+        let d = angle_bisector_foot(a, v, b).expect("bisector foot exists");
+        let la = (a.x - v.x).hypot(a.y - v.y); // 3
+        let lb = (b.x - v.x).hypot(b.y - v.y); // 5
+        let da = (d.x - a.x).hypot(d.y - a.y);
+        let db = (d.x - b.x).hypot(d.y - b.y);
+        assert!((da / db - la / lb).abs() < 1e-12);
+
+        let circle = CircleGeom {
+            center: WorldPoint::new(1.0, -1.0),
+            radius: 2.0,
+        };
+        let p = WorldPoint::new(5.0, 1.0);
+        for side in [1_i8, -1_i8] {
+            let t = circle_tangent_point(p, circle, side).expect("tangent point exists");
+            let r_len = (t.x - circle.center.x).hypot(t.y - circle.center.y);
+            assert!((r_len - 2.0).abs() < 1e-12);
+            let dot = (t.x - circle.center.x) * (p.x - t.x) + (t.y - circle.center.y) * (p.y - t.y);
+            assert!(dot.abs() < 1e-12, "radius must be perpendicular to tangent");
+        }
+        let inside = WorldPoint::new(1.5, -1.0);
+        assert!(circle_tangent_point(inside, circle, 1).is_none());
+    }
+}

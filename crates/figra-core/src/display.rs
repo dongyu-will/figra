@@ -147,10 +147,12 @@ pub struct TeachingNodeInfo {
     pub interactive: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub step: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step_end: Option<u32>,
     pub highlighted: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TeachingStepInfo {
     pub step: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -159,6 +161,8 @@ pub struct TeachingStepInfo {
     pub focus: Vec<String>,
     #[serde(default)]
     pub node_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub params: std::collections::BTreeMap<String, f64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

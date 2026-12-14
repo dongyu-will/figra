@@ -19,19 +19,85 @@ pub struct SceneNode {
         skip_serializing_if = "Option::is_none"
     )]
     pub step: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step_end: Option<u32>,
     #[serde(default)]
     pub label: Option<NodeLabel>,
     #[serde(flatten)]
     pub kind: NodeKind,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+impl SceneNode {
+    /// Returns `true` when this node should be active at `active_step`.
+    pub fn is_active_at_step(&self, active_step: u32) -> bool {
+        if let Some(start) = self.step
+            && active_step < start
+        {
+            return false;
+        }
+        if let Some(end) = self.step_end
+            && active_step > end
+        {
+            return false;
+        }
+        true
+    }
+
+    /// Returns the highest step index referenced by this node's step lifetime.
+    pub fn max_step_ref(&self) -> Option<u32> {
+        match (self.step, self.step_end) {
+            (Some(s), Some(e)) => Some(s.max(e)),
+            (Some(s), None) => Some(s),
+            (None, Some(e)) => Some(e),
+            (None, None) => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StepParamOverride {
+    pub param: NodeId,
+    pub value: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StepRangeOverride {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub x_range: Option<[f64; 2]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub y_range: Option<[f64; 2]>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StepCameraOverride {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub yaw_deg: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pitch_deg: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub zoom: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct StepSpec {
     pub step: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub focus: Vec<NodeId>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub params: Vec<StepParamOverride>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub range: Option<StepRangeOverride>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub camera: Option<StepCameraOverride>,
+}
+
+impl StepSpec {
+    /// Returns `true` when this step overrides parameters, viewport range, or 3D camera.
+    pub fn has_frame_overrides(&self) -> bool {
+        !self.params.is_empty() || self.range.is_some() || self.camera.is_some()
+    }
 }
 
 fn default_true() -> bool {
@@ -459,7 +525,45 @@ pub enum NodeKind {
         style: StrokeStyle,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         basis: Option<[VecEndpoint2d; 2]>,
+        #[serde(default)]
+        interpolation: SeriesInterpolation,
+        #[serde(default)]
+        closed: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fill: Option<FillStyle>,
     },
+    OdeCurve {
+        dx_expr: String,
+        dy_expr: String,
+        start: VecEndpoint2d,
+        t_range: [ExprOrNum; 2],
+        #[serde(default = "default_ode_steps")]
+        steps: usize,
+        #[serde(default)]
+        arrow_end: bool,
+        #[serde(default = "default_arrow_size_px")]
+        arrow_size_px: f64,
+        #[serde(default)]
+        style: StrokeStyle,
+    },
+    ContourPlot {
+        expr: String,
+        levels: Vec<ExprOrNum>,
+        #[serde(default = "default_contour_grid_x")]
+        grid_x: usize,
+        #[serde(default = "default_contour_grid_y")]
+        grid_y: usize,
+        #[serde(default)]
+        style: StrokeStyle,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SeriesInterpolation {
+    #[default]
+    Linear,
+    Smooth,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -540,6 +644,21 @@ pub enum PointDef {
         center: NodeId,
         angle: ExprOrNum,
     },
+    AngleBisectorFoot {
+        a: NodeId,
+        vertex: NodeId,
+        b: NodeId,
+    },
+    CircleTangent {
+        point: NodeId,
+        circle: NodeId,
+        #[serde(default = "default_tangent_side")]
+        side: i8,
+    },
+}
+
+fn default_tangent_side() -> i8 {
+    1
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -741,6 +860,18 @@ fn default_revolve_theta() -> [ExprOrNum; 2] {
 
 fn default_curve3d_steps() -> usize {
     80
+}
+
+fn default_ode_steps() -> usize {
+    200
+}
+
+fn default_contour_grid_x() -> usize {
+    80
+}
+
+fn default_contour_grid_y() -> usize {
+    64
 }
 
 fn default_zero_eon() -> ExprOrNum {
@@ -1092,10 +1223,15 @@ impl SceneNode {
                 PointDef::Circumcenter { a, b, c }
                 | PointDef::Centroid { a, b, c }
                 | PointDef::Incenter { a, b, c }
-                | PointDef::Orthocenter { a, b, c } => {
+                | PointDef::Orthocenter { a, b, c }
+                | PointDef::AngleBisectorFoot { a, vertex: b, b: c } => {
                     refs.push(a);
                     refs.push(b);
                     refs.push(c);
+                }
+                PointDef::CircleTangent { point, circle, .. } => {
+                    refs.push(point);
+                    refs.push(circle);
                 }
             },
             NodeKind::Segment { a, b, .. } => {
@@ -1237,7 +1373,11 @@ impl SceneNode {
             | NodeKind::Revolve3d { .. }
             | NodeKind::Curve3d { .. }
             | NodeKind::StemPlot { .. }
-            | NodeKind::StepPlot { .. } => {}
+            | NodeKind::StepPlot { .. }
+            | NodeKind::ContourPlot { .. } => {}
+            NodeKind::OdeCurve { start, .. } => {
+                push_vec2_refs(&mut refs, start);
+            }
             NodeKind::DataSeries { basis, .. } => {
                 if let Some([a, b]) = basis {
                     push_vec2_refs(&mut refs, a);

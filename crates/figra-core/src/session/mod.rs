@@ -14,14 +14,15 @@ use crate::display::{
     TeachingNodeInfo, TeachingState, TeachingStepInfo,
 };
 use crate::geometry::{
-    CircleGeom, InfiniteLine, angle_arc_screen, centroid, circle_circle_intersections,
-    circumcircle, clip_line_to_rect, clip_ray_to_rect, foot_of_perpendicular, incircle,
-    line_circle_intersections, line_line_intersection, midpoint, orthocenter, reflect_point,
-    right_angle_square_screen, rotate_point,
+    CircleGeom, InfiniteLine, angle_arc_screen, angle_bisector_foot, centroid,
+    circle_circle_intersections, circle_tangent_point, circumcircle, clip_line_to_rect,
+    clip_ray_to_rect, foot_of_perpendicular, incircle, line_circle_intersections,
+    line_line_intersection, midpoint, orthocenter, reflect_point, right_angle_square_screen,
+    rotate_point,
 };
 use crate::label::{LabelMeasurer, LabelRequest};
 use crate::placement::{LabelPriority, ObstacleField, PendingLabel};
-use crate::quality::{RenderWithQuality, audit_render};
+use crate::quality::{QualityReport, RenderWithQuality, audit_render};
 use crate::scene3d::{
     Camera3DTransform, OccluderTri3d, SolidMesh3d, SurfaceQuadMesh3d, Vec3, build_box_mesh,
     build_cone_mesh, build_cylinder_mesh, build_grid_surface_mesh, build_polyhedron_mesh,
@@ -32,8 +33,9 @@ use crate::scene3d::{
 use crate::viewport::{ViewportTransform, map_axis, unmap_axis};
 use figra_expr::{
     CompiledExpr, SampleOutput, SamplePoint, SamplerConfig, clip_polygon_half_plane,
-    find_extremum_jet, find_roots, minimize_1d, sample_function_counted, sample_implicit_with_grad,
-    sample_inequality_regions, sample_parametric_counted, sample_polar_counted,
+    find_extremum_jet, find_roots, integrate_ode_2d, minimize_1d, sample_contours_with_grad,
+    sample_function_counted, sample_implicit_with_grad, sample_inequality_regions,
+    sample_parametric_counted, sample_polar_counted, sample_smooth_curve,
 };
 use figra_scene::{
     AngleMarkKind, AsymptoteKind, AxesConfig, AxesMode, AxisScale, BandSpan, BraceEndpoint,
@@ -41,9 +43,9 @@ use figra_scene::{
     ExprOrNum, ExtremaMode, InequalityOp, InfBound, IntersectionSelector, IntervalBound,
     LabelAnchor, LabelPlacement, LineDef, LineRef, LineSpan, LineSpanKeyword, NodeId, NodeKind,
     NodeLabel, Point3dDef, PointDef, PointMarker, PointStyle, PolarBound, RevolveAxis, RiemannMode,
-    ScalarRef, ScanDirection, SceneNode, ScreenPoint, Solid3dDef, StrokeStyle, Surface3dDef,
-    TangentAt, TangentAtTagged, ThemeMode, TickSpec, VecEndpoint2d, VecEndpoint3d, Viewport,
-    WorldPoint,
+    ScalarRef, ScanDirection, SceneNode, ScreenPoint, SeriesInterpolation, Solid3dDef, StrokeStyle,
+    Surface3dDef, TangentAt, TangentAtTagged, ThemeMode, TickSpec, VecEndpoint2d, VecEndpoint3d,
+    Viewport, WorldPoint,
 };
 use std::collections::{HashMap, HashSet, VecDeque};
 
@@ -182,6 +184,13 @@ pub enum EvaluatedNode {
         grid_y: usize,
         length_factor: f64,
     },
+    OdeCurve {
+        points: Vec<WorldPoint>,
+    },
+    Contour {
+        expr: CompiledExpr,
+        levels: Vec<f64>,
+    },
     Point3d(Vec3),
     Segment3d {
         a: Vec3,
@@ -216,15 +225,26 @@ pub enum EvaluatedNode {
     },
 }
 
+#[derive(Debug, Clone)]
+pub struct StepFrameRender {
+    pub step: u32,
+    pub title: Option<String>,
+    pub display_list: DisplayList,
+    pub quality: QualityReport,
+}
+
 pub struct SceneSession {
     pub(crate) compiled: CompiledScene,
     pub(crate) viewport: Viewport,
+    pub(crate) base_viewport: Viewport,
     pub(super) auto_x_eligible: bool,
     pub(super) auto_y_eligible: bool,
     pub(super) auto_fit_3d_eligible: bool,
     pub(super) theme: ThemeMode,
     pub(crate) camera3d: Option<Camera3D>,
+    pub(crate) base_camera3d: Option<Camera3D>,
     pub(super) param_overrides: HashMap<NodeId, f64>,
+    pub(super) step_param_overrides: HashMap<NodeId, f64>,
     pub(super) free_point_overrides: HashMap<NodeId, WorldPoint>,
     pub(super) on_curve_overrides: HashMap<NodeId, f64>,
     pub(super) visibility_overrides: HashMap<NodeId, bool>,
@@ -238,21 +258,26 @@ pub struct SceneSession {
 impl SceneSession {
     pub fn new(compiled: CompiledScene) -> Self {
         let viewport = compiled.scene.viewport.clone();
+        let base_viewport = viewport.clone();
         let auto_x_eligible = viewport.auto_x;
         let auto_y_eligible = viewport.auto_y;
         let theme = compiled.scene.theme;
         let camera3d = compiled.scene.camera3d.clone();
+        let base_camera3d = camera3d.clone();
         let auto_fit_3d_eligible = camera3d.as_ref().is_some_and(|c| c.auto_fit);
         let dirty_nodes: HashSet<NodeId> = compiled.topo_order.iter().cloned().collect();
         let mut session = Self {
             compiled,
             viewport,
+            base_viewport,
             auto_x_eligible,
             auto_y_eligible,
             auto_fit_3d_eligible,
             theme,
             camera3d,
+            base_camera3d,
             param_overrides: HashMap::new(),
+            step_param_overrides: HashMap::new(),
             free_point_overrides: HashMap::new(),
             on_curve_overrides: HashMap::new(),
             visibility_overrides: HashMap::new(),
@@ -263,6 +288,8 @@ impl SceneSession {
             hit_index: HitIndex::default(),
         };
         session.resolve_auto_framing();
+        session.base_viewport = session.viewport.clone();
+        session.base_camera3d = session.camera3d.clone();
         session
     }
 
@@ -289,10 +316,31 @@ impl SceneSession {
     pub fn set_viewport(&mut self, viewport: Viewport) {
         self.auto_x_eligible = viewport.auto_x;
         self.auto_y_eligible = viewport.auto_y;
-        self.viewport = viewport;
+        self.viewport = viewport.clone();
+        self.base_viewport = viewport;
         self.mark_viewport_dependent_dirty();
         if self.viewport.auto_x || self.viewport.auto_y {
             self.resolve_auto_framing();
+        }
+        self.base_viewport = self.viewport.clone();
+        if let Some(active) = self.active_step
+            && let Some(range_ov) = self
+                .compiled
+                .scene
+                .steps
+                .iter()
+                .find(|s| s.step == active)
+                .and_then(|s| s.range.as_ref())
+        {
+            if let Some(xr) = range_ov.x_range {
+                self.viewport.x_range = xr;
+                self.viewport.auto_x = false;
+            }
+            if let Some(yr) = range_ov.y_range {
+                self.viewport.y_range = yr;
+                self.viewport.auto_y = false;
+            }
+            self.mark_viewport_dependent_dirty();
         }
     }
 
@@ -314,7 +362,8 @@ impl SceneSession {
         cam.yaw_deg = yaw_deg;
         cam.pitch_deg = pitch_deg.clamp(-89.0, 89.0);
         cam.zoom = zoom.clamp(0.1, 20.0);
-        self.camera3d = Some(cam);
+        self.camera3d = Some(cam.clone());
+        self.base_camera3d = Some(cam);
         Ok(())
     }
 
@@ -372,6 +421,8 @@ impl SceneSession {
         {
             self.resolve_auto_framing();
         }
+        self.base_viewport = self.viewport.clone();
+        self.base_camera3d = self.camera3d.clone();
     }
 
     pub(crate) fn is_node_framable(&self, node: &SceneNode) -> bool {
@@ -399,6 +450,7 @@ impl SceneSession {
             .copied()
             .unwrap_or(node.visible)
             || node.step.is_some()
+            || node.step_end.is_some()
     }
 
     pub fn is_node_visible(&self, node: &SceneNode) -> bool {
@@ -421,8 +473,8 @@ impl SceneSession {
                 return self.is_node_visible(owner_node);
             }
         }
-        if let (Some(active), Some(node_step)) = (self.active_step, node.step)
-            && node_step > active
+        if let Some(active) = self.active_step
+            && !node.is_active_at_step(active)
         {
             return false;
         }
@@ -478,7 +530,7 @@ impl SceneSession {
             .scene
             .nodes
             .iter()
-            .filter_map(|n| n.step)
+            .filter_map(|n| n.max_step_ref())
             .max()
             .unwrap_or(0);
         let spec_max = self
@@ -490,6 +542,28 @@ impl SceneSession {
             .max()
             .unwrap_or(0);
         node_max.max(spec_max)
+    }
+
+    pub fn has_multi_frame_state(&self) -> bool {
+        self.compiled
+            .scene
+            .nodes
+            .iter()
+            .any(|n| n.step_end.is_some())
+            || self
+                .compiled
+                .scene
+                .steps
+                .iter()
+                .any(|s| s.has_frame_overrides())
+    }
+
+    pub(crate) fn effective_param_value(&self, id: &NodeId, default_value: f64) -> f64 {
+        self.param_overrides
+            .get(id)
+            .copied()
+            .or_else(|| self.step_param_overrides.get(id).copied())
+            .unwrap_or(default_value)
     }
 
     pub fn set_active_step(
@@ -507,15 +581,105 @@ impl SceneSession {
             });
         }
         self.active_step = step;
+
+        let spec = step.and_then(|k| {
+            self.compiled
+                .scene
+                .steps
+                .iter()
+                .find(|s| s.step == k)
+                .cloned()
+        });
+
+        // 1) Step-level parameter overrides
+        let prev_step_params: Vec<NodeId> = self.step_param_overrides.keys().cloned().collect();
+        let next_step_params: HashMap<NodeId, f64> = spec
+            .as_ref()
+            .map(|s| {
+                s.params
+                    .iter()
+                    .map(|ov| (ov.param.clone(), ov.value))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mut touched_params: HashSet<NodeId> = prev_step_params.into_iter().collect();
+        touched_params.extend(next_step_params.keys().cloned());
+
+        let mut old_effective: HashMap<NodeId, f64> = HashMap::with_capacity(touched_params.len());
+        for pid in &touched_params {
+            if let Some(node) = self.compiled.nodes_by_id.get(pid)
+                && let NodeKind::Param { value, .. } = node.kind
+            {
+                old_effective.insert(pid.clone(), self.effective_param_value(pid, value));
+            }
+            self.param_overrides.remove(pid);
+        }
+        self.step_param_overrides = next_step_params;
+        for pid in &touched_params {
+            let changed = self
+                .compiled
+                .nodes_by_id
+                .get(pid)
+                .and_then(|node| match node.kind {
+                    NodeKind::Param { value, .. } => {
+                        let new_val = self.effective_param_value(pid, value);
+                        Some(old_effective.get(pid).copied() != Some(new_val))
+                    }
+                    _ => None,
+                })
+                .unwrap_or(false);
+            if changed {
+                self.mark_dirty(pid);
+            }
+        }
+
+        // 2) Step-level viewport range overrides (preserve current canvas size/padding)
+        let mut target_vp = self.base_viewport.clone();
+        target_vp.width = self.viewport.width;
+        target_vp.height = self.viewport.height;
+        target_vp.padding = self.viewport.padding;
+        target_vp.aspect_lock = self.viewport.aspect_lock;
+        if let Some(range_ov) = spec.as_ref().and_then(|s| s.range.as_ref()) {
+            if let Some(xr) = range_ov.x_range {
+                target_vp.x_range = xr;
+                target_vp.auto_x = false;
+            }
+            if let Some(yr) = range_ov.y_range {
+                target_vp.y_range = yr;
+                target_vp.auto_y = false;
+            }
+        }
+        if self.viewport.x_range != target_vp.x_range || self.viewport.y_range != target_vp.y_range
+        {
+            self.viewport = target_vp;
+            self.mark_viewport_dependent_dirty();
+        }
+
+        // 3) Step-level 3D camera overrides
+        if let Some(cam_ov) = spec.as_ref().and_then(|s| s.camera.as_ref()) {
+            let mut cam = self.base_camera3d.clone().unwrap_or_default();
+            cam.auto_fit = false;
+            if let Some(yaw) = cam_ov.yaw_deg {
+                cam.yaw_deg = yaw;
+            }
+            if let Some(pitch) = cam_ov.pitch_deg {
+                cam.pitch_deg = pitch.clamp(-89.0, 89.0);
+            }
+            if let Some(zoom) = cam_ov.zoom {
+                cam.zoom = zoom.clamp(0.1, 20.0);
+            }
+            self.camera3d = Some(cam);
+        } else {
+            self.camera3d = self.base_camera3d.clone();
+        }
+
+        // 4) Auto-highlight for the active step
         if auto_highlight {
             match step {
                 Some(k) if k >= 1 => {
-                    let focus_from_spec = self
-                        .compiled
-                        .scene
-                        .steps
-                        .iter()
-                        .find(|s| s.step == k && !s.focus.is_empty())
+                    let focus_from_spec = spec
+                        .as_ref()
+                        .filter(|s| !s.focus.is_empty())
                         .map(|s| s.focus.iter().cloned().collect::<HashSet<_>>());
                     self.highlighted_nodes = focus_from_spec.unwrap_or_else(|| {
                         self.compiled
@@ -537,6 +701,111 @@ impl SceneSession {
             }
         }
         Ok(())
+    }
+
+    /// Evaluates and renders a sequence of step frames (default: `1..=max_step`) and
+    /// restores the session's prior step, parameter, highlight, viewport, and camera state.
+    pub fn render_step_frames(
+        &mut self,
+        measurer: &dyn LabelMeasurer,
+        steps: Option<&[u32]>,
+        include_axis_labels: bool,
+        include_node_labels: bool,
+    ) -> Result<Vec<StepFrameRender>, CoreError> {
+        let max_s = self.max_step();
+        if max_s == 0 {
+            return Err(CoreError::Eval {
+                node: "step".to_owned(),
+                reason: "scene defines no steps".to_owned(),
+            });
+        }
+        let target_steps: Vec<u32> = match steps {
+            Some(list) => {
+                if list.is_empty() {
+                    return Err(CoreError::Eval {
+                        node: "step".to_owned(),
+                        reason: "step list must not be empty".to_owned(),
+                    });
+                }
+                if list.len() > figra_scene::MAX_STEPS {
+                    return Err(CoreError::ResourceLimitExceeded(format!(
+                        "requested step count {} exceeds limit ({})",
+                        list.len(),
+                        figra_scene::MAX_STEPS
+                    )));
+                }
+                for &k in list {
+                    if k == 0 || k > max_s {
+                        return Err(CoreError::Eval {
+                            node: format!("step {k}"),
+                            reason: format!("step {k} out of range (expected 1..={max_s})"),
+                        });
+                    }
+                }
+                list.to_vec()
+            }
+            None => (1..=max_s).collect(),
+        };
+
+        let saved_active_step = self.active_step;
+        let saved_highlights = self.highlighted_nodes.clone();
+        let saved_param_overrides = self.param_overrides.clone();
+        let saved_step_param_overrides = self.step_param_overrides.clone();
+        let saved_viewport = self.viewport.clone();
+        let saved_camera3d = self.camera3d.clone();
+        let saved_hit_index = std::mem::take(&mut self.hit_index);
+
+        let result = (|| -> Result<Vec<StepFrameRender>, CoreError> {
+            let mut frames = Vec::with_capacity(target_steps.len());
+            for k in target_steps {
+                self.set_active_step(Some(k), true)?;
+                let rendered = self.render_with_quality_for_labels(
+                    measurer,
+                    include_axis_labels,
+                    include_node_labels,
+                )?;
+                let title = self
+                    .compiled
+                    .scene
+                    .steps
+                    .iter()
+                    .find(|s| s.step == k)
+                    .and_then(|s| s.title.clone());
+                frames.push(StepFrameRender {
+                    step: k,
+                    title,
+                    display_list: rendered.display_list,
+                    quality: rendered.quality,
+                });
+            }
+            Ok(frames)
+        })();
+
+        // Restore full session state regardless of success or failure.
+        let mut touched_params: HashSet<NodeId> =
+            self.step_param_overrides.keys().cloned().collect();
+        touched_params.extend(saved_step_param_overrides.keys().cloned());
+        touched_params.extend(saved_param_overrides.keys().cloned());
+
+        self.active_step = saved_active_step;
+        self.highlighted_nodes = saved_highlights;
+        self.param_overrides = saved_param_overrides;
+        self.step_param_overrides = saved_step_param_overrides;
+        if self.viewport.x_range != saved_viewport.x_range
+            || self.viewport.y_range != saved_viewport.y_range
+        {
+            self.viewport = saved_viewport;
+            self.mark_viewport_dependent_dirty();
+        } else {
+            self.viewport = saved_viewport;
+        }
+        self.camera3d = saved_camera3d;
+        self.hit_index = saved_hit_index;
+        for pid in touched_params {
+            self.mark_dirty(&pid);
+        }
+
+        result
     }
 
     pub fn teaching_state(&self) -> TeachingState {
@@ -566,7 +835,7 @@ impl SceneSession {
                 .copied()
                 .unwrap_or(n.visible);
             let hidden_by_step =
-                matches!((self.active_step, n.step), (Some(active), Some(ns)) if ns > active);
+                matches!(self.active_step, Some(active) if !n.is_active_at_step(active));
             let visible = base_visible && !hidden_by_step;
             let label = n.label.as_ref().map(|l| l.latex.clone()).or_else(|| {
                 if let NodeKind::Label { latex, .. } = &n.kind {
@@ -584,6 +853,7 @@ impl SceneSession {
                 hidden_by_step,
                 interactive: n.interactive,
                 step: n.step,
+                step_end: n.step_end,
                 highlighted: self.highlighted_nodes.contains(&n.id),
             });
         }
@@ -601,9 +871,17 @@ impl SceneSession {
                 .scene
                 .nodes
                 .iter()
-                .filter(|n| is_listed_node(n) && n.step == Some(step_num))
+                .filter(|n| is_listed_node(n) && n.is_active_at_step(step_num))
                 .map(|n| n.id.0.clone())
                 .collect();
+            let params = spec
+                .map(|s| {
+                    s.params
+                        .iter()
+                        .map(|ov| (ov.param.0.clone(), ov.value))
+                        .collect()
+                })
+                .unwrap_or_default();
             steps.push(TeachingStepInfo {
                 step: step_num,
                 title: spec.and_then(|s| s.title.clone()),
@@ -611,6 +889,7 @@ impl SceneSession {
                     .map(|s| s.focus.iter().map(|id| id.0.clone()).collect())
                     .unwrap_or_default(),
                 node_ids,
+                params,
             });
         }
 
@@ -1379,15 +1658,7 @@ impl SceneSession {
         let mut map = HashMap::new();
         for node in &self.compiled.scene.nodes {
             if let NodeKind::Param { value, .. } = node.kind {
-                let v = self
-                    .param_overrides
-                    .get(&node.id)
-                    .copied()
-                    .or_else(|| match self.geo_cache.get(&node.id) {
-                        Some(EvaluatedNode::Param(cached)) => Some(*cached),
-                        _ => None,
-                    })
-                    .unwrap_or(value);
+                let v = self.effective_param_value(&node.id, value);
                 map.insert(node.id.0.clone(), v);
             }
         }
@@ -1628,5 +1899,7 @@ fn node_kind_name(kind: &NodeKind) -> &'static str {
         NodeKind::StemPlot { .. } => "stem_plot",
         NodeKind::StepPlot { .. } => "step_plot",
         NodeKind::DataSeries { .. } => "data_series",
+        NodeKind::OdeCurve { .. } => "ode_curve",
+        NodeKind::ContourPlot { .. } => "contour_plot",
     }
 }

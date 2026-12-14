@@ -188,6 +188,22 @@ pub fn validate_scene_all(scene: &Scene) -> Vec<SceneError> {
                 reason: format!("node step {s} must be in 1..={MAX_STEPS}"),
             });
         }
+        if let Some(e) = node.step_end
+            && (e == 0 || e > MAX_STEPS as u32)
+        {
+            errors.push(SceneError::InvalidNode {
+                node: node.id.0.clone(),
+                reason: format!("node step_end {e} must be in 1..={MAX_STEPS}"),
+            });
+        }
+        if let (Some(s), Some(e)) = (node.step, node.step_end)
+            && s > e
+        {
+            errors.push(SceneError::InvalidNode {
+                node: node.id.0.clone(),
+                reason: format!("node step range {s}..{e} requires start <= end"),
+            });
+        }
         if let Err(e) = validate_node_fields(node) {
             errors.push(e);
         }
@@ -238,6 +254,111 @@ pub fn validate_scene_all(scene: &Scene) -> Vec<SceneError> {
                     errors.push(SceneError::UnknownNodeRef {
                         node: step_label.clone(),
                         target: target.0.clone(),
+                    });
+                }
+            }
+            let mut seen_step_params = HashSet::with_capacity(spec.params.len());
+            for ov in &spec.params {
+                if !seen_step_params.insert(ov.param.as_str()) {
+                    errors.push(SceneError::InvalidNode {
+                        node: step_label.clone(),
+                        reason: format!("duplicate param override `{}`", ov.param.0),
+                    });
+                }
+                if !seen_ids.contains(ov.param.as_str()) {
+                    errors.push(SceneError::UnknownNodeRef {
+                        node: step_label.clone(),
+                        target: ov.param.0.clone(),
+                    });
+                } else if !matches!(
+                    node_kinds.get(ov.param.as_str()),
+                    Some(NodeKind::Param { .. })
+                ) {
+                    errors.push(SceneError::InvalidNode {
+                        node: step_label.clone(),
+                        reason: format!("step param `{}` is not a Param node", ov.param.0),
+                    });
+                }
+                if !ov.value.is_finite() {
+                    errors.push(SceneError::InvalidNode {
+                        node: step_label.clone(),
+                        reason: format!("step param `{}` value must be finite", ov.param.0),
+                    });
+                }
+            }
+            if let Some(range) = &spec.range {
+                if range.x_range.is_none() && range.y_range.is_none() {
+                    errors.push(SceneError::InvalidNode {
+                        node: step_label.clone(),
+                        reason: "step range override must specify x_range or y_range".to_owned(),
+                    });
+                }
+                let x_scale = scene
+                    .axes
+                    .as_ref()
+                    .map(|a| a.x_scale)
+                    .unwrap_or(AxisScale::Linear);
+                let y_scale = scene
+                    .axes
+                    .as_ref()
+                    .map(|a| a.y_scale)
+                    .unwrap_or(AxisScale::Linear);
+                if let Some([lo, hi]) = range.x_range {
+                    if !lo.is_finite() || !hi.is_finite() || lo >= hi {
+                        errors.push(SceneError::InvalidNode {
+                            node: step_label.clone(),
+                            reason: "step x_range must be finite with min < max".to_owned(),
+                        });
+                    } else if x_scale == AxisScale::Log10 && lo <= 0.0 {
+                        errors.push(SceneError::InvalidNode {
+                            node: step_label.clone(),
+                            reason: "step x_range[0] must be > 0 for log10 axis".to_owned(),
+                        });
+                    }
+                }
+                if let Some([lo, hi]) = range.y_range {
+                    if !lo.is_finite() || !hi.is_finite() || lo >= hi {
+                        errors.push(SceneError::InvalidNode {
+                            node: step_label.clone(),
+                            reason: "step y_range must be finite with min < max".to_owned(),
+                        });
+                    } else if y_scale == AxisScale::Log10 && lo <= 0.0 {
+                        errors.push(SceneError::InvalidNode {
+                            node: step_label.clone(),
+                            reason: "step y_range[0] must be > 0 for log10 axis".to_owned(),
+                        });
+                    }
+                }
+            }
+            if let Some(cam) = &spec.camera {
+                if cam.yaw_deg.is_none() && cam.pitch_deg.is_none() && cam.zoom.is_none() {
+                    errors.push(SceneError::InvalidNode {
+                        node: step_label.clone(),
+                        reason: "step camera override must specify yaw, pitch, or zoom".to_owned(),
+                    });
+                }
+                if let Some(yaw) = cam.yaw_deg
+                    && !yaw.is_finite()
+                {
+                    errors.push(SceneError::InvalidNode {
+                        node: step_label.clone(),
+                        reason: "step camera yaw_deg must be finite".to_owned(),
+                    });
+                }
+                if let Some(pitch) = cam.pitch_deg
+                    && !pitch.is_finite()
+                {
+                    errors.push(SceneError::InvalidNode {
+                        node: step_label.clone(),
+                        reason: "step camera pitch_deg must be finite".to_owned(),
+                    });
+                }
+                if let Some(zoom) = cam.zoom
+                    && (!zoom.is_finite() || zoom <= 0.0)
+                {
+                    errors.push(SceneError::InvalidNode {
+                        node: step_label.clone(),
+                        reason: "step camera zoom must be positive and finite".to_owned(),
                     });
                 }
             }
@@ -773,7 +894,16 @@ fn validate_node_fields(node: &SceneNode) -> Result<(), SceneError> {
                 validate_stroke(id, s)?;
             }
         }
-        NodeKind::Point { style, .. } => {
+        NodeKind::Point { def, style, .. } => {
+            if let crate::PointDef::CircleTangent { side, .. } = def
+                && *side != 1
+                && *side != -1
+            {
+                return Err(SceneError::InvalidNode {
+                    node: id.clone(),
+                    reason: "circle_tangent side must be 1 or -1".to_owned(),
+                });
+            }
             validate_color(&style.color)?;
             if let Some(sc) = &style.stroke_color {
                 validate_color(sc)?;
@@ -1334,6 +1464,7 @@ fn validate_node_fields(node: &SceneNode) -> Result<(), SceneError> {
             point_style,
             style,
             basis,
+            fill,
             ..
         } => {
             if node.interactive {
@@ -1382,6 +1513,70 @@ fn validate_node_fields(node: &SceneNode) -> Result<(), SceneError> {
                     node: id.clone(),
                     reason: "data_series point_style radius_px must be positive and finite"
                         .to_owned(),
+                });
+            }
+            if let Some(fill_style) = fill {
+                validate_fill(id, fill_style)?;
+            }
+            validate_stroke(id, style)?;
+        }
+        NodeKind::OdeCurve {
+            start,
+            t_range: [t0, t1],
+            steps,
+            arrow_size_px,
+            style,
+            ..
+        } => {
+            if node.interactive {
+                return Err(SceneError::InvalidNode {
+                    node: id.clone(),
+                    reason: "ode_curve does not support `interactive` dragging".to_owned(),
+                });
+            }
+            validate_vec2_endpoint(id, "start", start, 0)?;
+            validate_finite_expr_or_num(id, t0, "t_start")?;
+            validate_finite_expr_or_num(id, t1, "t_end")?;
+            if !(8..=1_000).contains(steps) {
+                return Err(SceneError::InvalidNode {
+                    node: id.clone(),
+                    reason: "ode_curve steps must be in 8..=1000".to_owned(),
+                });
+            }
+            if !arrow_size_px.is_finite() || *arrow_size_px <= 0.0 {
+                return Err(SceneError::InvalidNode {
+                    node: id.clone(),
+                    reason: "ode_curve arrow_size_px must be positive and finite".to_owned(),
+                });
+            }
+            validate_stroke(id, style)?;
+        }
+        NodeKind::ContourPlot {
+            levels,
+            grid_x,
+            grid_y,
+            style,
+            ..
+        } => {
+            if node.interactive {
+                return Err(SceneError::InvalidNode {
+                    node: id.clone(),
+                    reason: "contour_plot does not support `interactive` dragging".to_owned(),
+                });
+            }
+            if levels.is_empty() || levels.len() > 24 {
+                return Err(SceneError::InvalidNode {
+                    node: id.clone(),
+                    reason: "contour_plot levels must contain 1..=24 values".to_owned(),
+                });
+            }
+            for lv in levels {
+                validate_finite_expr_or_num(id, lv, "level")?;
+            }
+            if !(8..=160).contains(grid_x) || !(8..=160).contains(grid_y) {
+                return Err(SceneError::InvalidNode {
+                    node: id.clone(),
+                    reason: "contour_plot grid dimensions must be in 8..=160".to_owned(),
                 });
             }
             validate_stroke(id, style)?;

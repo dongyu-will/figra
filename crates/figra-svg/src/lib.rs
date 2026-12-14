@@ -9,7 +9,7 @@ use figra_core::{
     CompiledScene, CoreError, DisplayItem, DisplayList, HeuristicLabelMeasurer, PathCommand,
     SceneSession,
 };
-use figra_scene::{DashPattern, FillPattern, PointMarker, Scene, ThemeMode};
+use figra_scene::{ColorRole, ColorSpec, DashPattern, FillPattern, PointMarker, Scene, ThemeMode};
 use std::collections::HashMap;
 use std::fmt::Write as _;
 
@@ -326,12 +326,42 @@ fn build_pattern_def(id: &str, pattern: &FillPattern, color: &str, opacity: f64)
 }
 
 pub fn render_display_list_svg(dl: &DisplayList, options: &SvgOptions) -> String {
-    let overrides = options.palette_overrides.as_ref();
     let prefix = options
         .id_prefix
         .as_deref()
         .map(sanitize_id_prefix)
         .unwrap_or_else(|| default_id_prefix(dl));
+    let (defs, body) = render_display_list_svg_parts(dl, options, &prefix);
+
+    let mut out = String::with_capacity(body.len() + defs.len() + 256);
+    if options.include_xml_header {
+        out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
+    }
+    let _ = write!(
+        out,
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{}\" height=\"{}\" viewBox=\"0 0 {} {}\">",
+        fmt_num(dl.width),
+        fmt_num(dl.height),
+        fmt_num(dl.width),
+        fmt_num(dl.height)
+    );
+    if let Some(title) = &options.title {
+        let _ = write!(out, "<title>{}</title>", escape_xml(title));
+    }
+    if !defs.is_empty() {
+        let _ = write!(out, "<defs>{defs}</defs>");
+    }
+    out.push_str(&body);
+    out.push_str("</svg>");
+    out
+}
+
+fn render_display_list_svg_parts(
+    dl: &DisplayList,
+    options: &SvgOptions,
+    prefix: &str,
+) -> (String, String) {
+    let overrides = options.palette_overrides.as_ref();
     let mut defs = String::new();
     let clip_id = format!("{prefix}-clip");
     if let Some(r) = &dl.plot_clip_rect {
@@ -711,19 +741,284 @@ pub fn render_display_list_svg(dl: &DisplayList, options: &SvgOptions) -> String
         }
     }
 
+    (defs, body)
+}
+
+#[derive(Debug, Clone)]
+pub struct StoryboardFrame {
+    pub step: u32,
+    pub title: Option<String>,
+    pub display_list: DisplayList,
+}
+
+#[derive(Debug, Clone)]
+pub struct StoryboardOptions {
+    pub columns: Option<usize>,
+    pub gap_px: f64,
+    pub outer_padding_px: f64,
+    pub header_height_px: f64,
+    pub panel_radius_px: f64,
+    pub show_step_badges: bool,
+    pub svg: SvgOptions,
+}
+
+impl Default for StoryboardOptions {
+    fn default() -> Self {
+        Self {
+            columns: None,
+            gap_px: 16.0,
+            outer_padding_px: 16.0,
+            header_height_px: 34.0,
+            panel_radius_px: 8.0,
+            show_step_badges: true,
+            svg: SvgOptions::default(),
+        }
+    }
+}
+
+pub fn resolve_storyboard_columns(frame_count: usize, explicit: Option<usize>) -> usize {
+    if frame_count == 0 {
+        return 1;
+    }
+    if let Some(c) = explicit {
+        return c.clamp(1, 6).min(frame_count);
+    }
+    match frame_count {
+        1 => 1,
+        2 => 2,
+        3 => 3,
+        4 => 2,
+        _ => 3,
+    }
+}
+
+pub fn render_storyboard_svg(frames: &[StoryboardFrame], options: &StoryboardOptions) -> String {
+    if frames.is_empty() {
+        let mut out = String::new();
+        if options.svg.include_xml_header {
+            out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
+        }
+        out.push_str("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"320\" height=\"120\" viewBox=\"0 0 320 120\">");
+        if let Some(title) = &options.svg.title {
+            let _ = write!(out, "<title>{}</title>", escape_xml(title));
+        }
+        out.push_str("</svg>");
+        return out;
+    }
+
+    let cols = resolve_storyboard_columns(frames.len(), options.columns);
+    let rows = frames.len().div_ceil(cols);
+    let cell_w = frames
+        .iter()
+        .map(|f| f.display_list.width.max(1.0))
+        .fold(0.0_f64, f64::max);
+    let cell_h = frames
+        .iter()
+        .map(|f| f.display_list.height.max(1.0))
+        .fold(0.0_f64, f64::max);
+    let has_header = options.show_step_badges || frames.iter().any(|f| f.title.is_some());
+    let header_h = if has_header {
+        options.header_height_px.max(24.0)
+    } else {
+        0.0
+    };
+    let gap = options.gap_px.max(0.0);
+    let pad = options.outer_padding_px.max(0.0);
+    let radius = options.panel_radius_px.max(0.0);
+    let panel_h = header_h + cell_h;
+    let total_w = pad * 2.0 + cols as f64 * cell_w + (cols.saturating_sub(1)) as f64 * gap;
+    let total_h = pad * 2.0 + rows as f64 * panel_h + (rows.saturating_sub(1)) as f64 * gap;
+
+    let theme = frames[0].display_list.theme;
+    let overrides = options.svg.palette_overrides.as_ref();
+    let canvas_bg = escape_xml(resolve_color(
+        &ColorSpec::Role(ColorRole::CanvasBg),
+        theme,
+        overrides,
+    ));
+    let grid_col = escape_xml(resolve_color(
+        &ColorSpec::Role(ColorRole::Grid),
+        theme,
+        overrides,
+    ));
+    let badge_bg = escape_xml(resolve_color(
+        &ColorSpec::Role(ColorRole::PrimaryCurve),
+        theme,
+        overrides,
+    ));
+    let badge_fg = escape_xml(resolve_color(
+        &ColorSpec::Role(ColorRole::PointStroke),
+        theme,
+        overrides,
+    ));
+    let label_col = escape_xml(resolve_color(
+        &ColorSpec::Role(ColorRole::LabelText),
+        theme,
+        overrides,
+    ));
+
+    let root_prefix = options
+        .svg
+        .id_prefix
+        .as_deref()
+        .map(sanitize_id_prefix)
+        .unwrap_or_else(|| format!("{}-sb", default_id_prefix(&frames[0].display_list)));
+
+    let mut defs = String::new();
+    let mut body = String::new();
+
+    if options.svg.background {
+        let _ = write!(
+            body,
+            "<rect x=\"0\" y=\"0\" width=\"{}\" height=\"{}\" fill=\"{canvas_bg}\" />",
+            fmt_num(total_w),
+            fmt_num(total_h)
+        );
+    }
+
+    for (idx, frame) in frames.iter().enumerate() {
+        let col = idx % cols;
+        let row = idx / cols;
+        let px = pad + col as f64 * (cell_w + gap);
+        let py = pad + row as f64 * (panel_h + gap);
+
+        let panel_clip_id = format!("{root_prefix}-panel-{idx}");
+        let _ = write!(
+            defs,
+            "<clipPath id=\"{panel_clip_id}\"><rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" rx=\"{}\" ry=\"{}\" /></clipPath>",
+            fmt_num(px),
+            fmt_num(py),
+            fmt_num(cell_w),
+            fmt_num(panel_h),
+            fmt_num(radius),
+            fmt_num(radius)
+        );
+
+        let _ = write!(body, "<g clip-path=\"url(#{panel_clip_id})\">");
+        if options.svg.background {
+            let _ = write!(
+                body,
+                "<rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" fill=\"{canvas_bg}\" />",
+                fmt_num(px),
+                fmt_num(py),
+                fmt_num(cell_w),
+                fmt_num(panel_h)
+            );
+        }
+
+        if header_h > 0.0 {
+            let hdr_clip_id = format!("{root_prefix}-hdr-{idx}");
+            let hdr_pad = 10.0;
+            let _ = write!(
+                defs,
+                "<clipPath id=\"{hdr_clip_id}\"><rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" /></clipPath>",
+                fmt_num(px + hdr_pad),
+                fmt_num(py),
+                fmt_num((cell_w - hdr_pad * 2.0).max(0.0)),
+                fmt_num(header_h)
+            );
+            let _ = write!(body, "<g clip-path=\"url(#{hdr_clip_id})\">");
+            let mut text_x = px + hdr_pad;
+            if options.show_step_badges {
+                let badge_w = if frame.step >= 10 { 26.0 } else { 22.0 };
+                let badge_h = 20.0;
+                let bx = px + hdr_pad;
+                let by = py + 0.5 * (header_h - badge_h);
+                let _ = write!(
+                    body,
+                    "<rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" rx=\"6\" fill=\"{badge_bg}\" />",
+                    fmt_num(bx),
+                    fmt_num(by),
+                    fmt_num(badge_w),
+                    fmt_num(badge_h)
+                );
+                let _ = write!(
+                    body,
+                    "<text x=\"{}\" y=\"{}\" fill=\"{badge_fg}\" font-size=\"12\" font-weight=\"600\" font-family=\"system-ui, -apple-system, sans-serif\" text-anchor=\"middle\" dominant-baseline=\"central\">{}</text>",
+                    fmt_num(bx + 0.5 * badge_w),
+                    fmt_num(py + 0.5 * header_h),
+                    frame.step
+                );
+                text_x = bx + badge_w + 8.0;
+            }
+            let fallback_caption;
+            let caption = match frame.title.as_deref() {
+                Some(t) if !t.trim().is_empty() => t,
+                _ => {
+                    fallback_caption = format!("Step {}", frame.step);
+                    &fallback_caption
+                }
+            };
+            let title_markup = match options.svg.label_mode {
+                SvgLabelMode::UnicodeText => latex_to_svg_markup(caption, 13.0, escape_xml),
+                SvgLabelMode::RawLatex => escape_xml(caption),
+            };
+            let _ = write!(
+                body,
+                "<text x=\"{}\" y=\"{}\" fill=\"{label_col}\" font-size=\"13\" font-weight=\"500\" font-family=\"{}\" dominant-baseline=\"central\">{title_markup}</text>",
+                fmt_num(text_x),
+                fmt_num(py + 0.5 * header_h),
+                escape_xml(&options.svg.font_family)
+            );
+            body.push_str("</g>");
+            let _ = write!(
+                body,
+                "<line x1=\"{}\" y1=\"{}\" x2=\"{}\" y2=\"{}\" stroke=\"{grid_col}\" stroke-width=\"1\" />",
+                fmt_num(px),
+                fmt_num(py + header_h),
+                fmt_num(px + cell_w),
+                fmt_num(py + header_h)
+            );
+        }
+
+        let fw = frame.display_list.width.max(1.0);
+        let fh = frame.display_list.height.max(1.0);
+        let fx = px + 0.5 * (cell_w - fw);
+        let fy = py + header_h + 0.5 * (cell_h - fh);
+        let frame_prefix = format!("{root_prefix}-s{}-{idx}", frame.step);
+        let (f_defs, f_body) =
+            render_display_list_svg_parts(&frame.display_list, &options.svg, &frame_prefix);
+        let _ = write!(
+            body,
+            "<svg x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" viewBox=\"0 0 {} {}\">",
+            fmt_num(fx),
+            fmt_num(fy),
+            fmt_num(fw),
+            fmt_num(fh),
+            fmt_num(fw),
+            fmt_num(fh)
+        );
+        if !f_defs.is_empty() {
+            let _ = write!(body, "<defs>{f_defs}</defs>");
+        }
+        body.push_str(&f_body);
+        body.push_str("</svg></g>");
+
+        let _ = write!(
+            body,
+            "<rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" rx=\"{}\" ry=\"{}\" fill=\"none\" stroke=\"{grid_col}\" stroke-width=\"1\" />",
+            fmt_num(px),
+            fmt_num(py),
+            fmt_num(cell_w),
+            fmt_num(panel_h),
+            fmt_num(radius),
+            fmt_num(radius)
+        );
+    }
+
     let mut out = String::with_capacity(body.len() + defs.len() + 256);
-    if options.include_xml_header {
+    if options.svg.include_xml_header {
         out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
     }
     let _ = write!(
         out,
         "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{}\" height=\"{}\" viewBox=\"0 0 {} {}\">",
-        fmt_num(dl.width),
-        fmt_num(dl.height),
-        fmt_num(dl.width),
-        fmt_num(dl.height)
+        fmt_num(total_w),
+        fmt_num(total_h),
+        fmt_num(total_w),
+        fmt_num(total_h)
     );
-    if let Some(title) = &options.title {
+    if let Some(title) = &options.svg.title {
         let _ = write!(out, "<title>{}</title>", escape_xml(title));
     }
     if !defs.is_empty() {
@@ -744,8 +1039,75 @@ pub fn render_scene_svg(
     if let Some(t) = theme {
         session.set_theme(t);
     }
-    let dl = session.render(&HeuristicLabelMeasurer)?;
-    Ok(render_display_list_svg(&dl, options))
+    let (include_axis_labels, include_node_labels) = match options.labels {
+        LabelVisibility::All => (true, true),
+        LabelVisibility::Axes => (true, false),
+        LabelVisibility::None => (false, false),
+    };
+    let res = session.render_with_quality_for_labels(
+        &HeuristicLabelMeasurer,
+        include_axis_labels,
+        include_node_labels,
+    )?;
+    Ok(render_display_list_svg(&res.display_list, options))
+}
+
+pub fn render_scene_step_svg(
+    scene: Scene,
+    step: u32,
+    theme: Option<ThemeMode>,
+    options: &SvgOptions,
+) -> Result<String, CoreError> {
+    let compiled = CompiledScene::compile(scene)?;
+    let mut session = SceneSession::new(compiled);
+    if let Some(t) = theme {
+        session.set_theme(t);
+    }
+    let (include_axis_labels, include_node_labels) = match options.labels {
+        LabelVisibility::All => (true, true),
+        LabelVisibility::Axes => (true, false),
+        LabelVisibility::None => (false, false),
+    };
+    let frames = session.render_step_frames(
+        &HeuristicLabelMeasurer,
+        Some(&[step]),
+        include_axis_labels,
+        include_node_labels,
+    )?;
+    Ok(render_display_list_svg(&frames[0].display_list, options))
+}
+
+pub fn render_scene_storyboard_svg(
+    scene: Scene,
+    theme: Option<ThemeMode>,
+    steps: Option<&[u32]>,
+    options: &StoryboardOptions,
+) -> Result<String, CoreError> {
+    let compiled = CompiledScene::compile(scene)?;
+    let mut session = SceneSession::new(compiled);
+    if let Some(t) = theme {
+        session.set_theme(t);
+    }
+    let (include_axis_labels, include_node_labels) = match options.svg.labels {
+        LabelVisibility::All => (true, true),
+        LabelVisibility::Axes => (true, false),
+        LabelVisibility::None => (false, false),
+    };
+    let rendered = session.render_step_frames(
+        &HeuristicLabelMeasurer,
+        steps,
+        include_axis_labels,
+        include_node_labels,
+    )?;
+    let frames: Vec<StoryboardFrame> = rendered
+        .into_iter()
+        .map(|f| StoryboardFrame {
+            step: f.step,
+            title: f.title,
+            display_list: f.display_list,
+        })
+        .collect();
+    Ok(render_storyboard_svg(&frames, options))
 }
 
 #[cfg(test)]
@@ -1125,5 +1487,99 @@ mod tests {
         assert!(svg.contains("fill-opacity=\"0.25\""));
         assert!(svg.contains("stroke-opacity=\"0.25\""));
         assert!(svg.contains(" opacity=\"0.28\" data-latex=\"Q\""));
+    }
+
+    #[test]
+    fn storyboard_renders_grid_with_isolated_ids_and_headers() {
+        assert_eq!(resolve_storyboard_columns(1, None), 1);
+        assert_eq!(resolve_storyboard_columns(2, None), 2);
+        assert_eq!(resolve_storyboard_columns(3, None), 3);
+        assert_eq!(resolve_storyboard_columns(4, None), 2);
+        assert_eq!(resolve_storyboard_columns(5, None), 3);
+        assert_eq!(resolve_storyboard_columns(3, Some(5)), 3);
+
+        let mut dl1 = sample_display_list();
+        dl1.width = 400.0;
+        dl1.height = 300.0;
+        let mut dl2 = sample_display_list();
+        dl2.width = 400.0;
+        dl2.height = 300.0;
+        let mut dl3 = sample_display_list();
+        dl3.width = 400.0;
+        dl3.height = 300.0;
+        let mut dl4 = sample_display_list();
+        dl4.width = 400.0;
+        dl4.height = 300.0;
+
+        let frames = vec![
+            StoryboardFrame {
+                step: 1,
+                title: Some("a < 0".to_owned()),
+                display_list: dl1,
+            },
+            StoryboardFrame {
+                step: 2,
+                title: Some("a = 0".to_owned()),
+                display_list: dl2,
+            },
+            StoryboardFrame {
+                step: 3,
+                title: Some("x^2 + \\pi".to_owned()),
+                display_list: dl3,
+            },
+            StoryboardFrame {
+                step: 4,
+                title: None,
+                display_list: dl4,
+            },
+        ];
+
+        let svg = render_storyboard_svg(
+            &frames,
+            &StoryboardOptions {
+                svg: SvgOptions {
+                    id_prefix: Some("sb".to_owned()),
+                    title: Some("Case split".to_owned()),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        );
+        // 4 frames -> 2x2 grid: w = 16*2 + 400*2 + 16 = 848, h = 16*2 + (300+34)*2 + 16 = 716
+        assert!(svg.contains("width=\"848\" height=\"716\" viewBox=\"0 0 848 716\""));
+        assert!(svg.contains("<title>Case split</title>"));
+        assert!(svg.contains("<clipPath id=\"sb-s1-0-clip\">"));
+        assert!(svg.contains("<clipPath id=\"sb-s2-1-clip\">"));
+        assert!(svg.contains("<clipPath id=\"sb-s3-2-clip\">"));
+        assert!(svg.contains("<clipPath id=\"sb-s4-3-clip\">"));
+        assert!(svg.contains("a &lt; 0"));
+        assert!(svg.contains("x<tspan"));
+        assert!(svg.contains(">Step 4<"));
+        assert_eq!(svg.matches("<svg ").count(), 5);
+    }
+
+    #[test]
+    fn storyboard_supports_dark_and_transparent_modes() {
+        let mut dl = sample_display_list();
+        dl.theme = ThemeMode::Dark;
+        let frames = vec![StoryboardFrame {
+            step: 1,
+            title: Some("Dark frame".to_owned()),
+            display_list: dl,
+        }];
+        let svg_dark = render_storyboard_svg(&frames, &StoryboardOptions::default());
+        assert!(svg_dark.contains("fill=\"#18181b\" />"));
+
+        let svg_trans = render_storyboard_svg(
+            &frames,
+            &StoryboardOptions {
+                svg: SvgOptions {
+                    background: false,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        );
+        assert!(!svg_trans.contains("fill=\"#18181b\" />"));
     }
 }

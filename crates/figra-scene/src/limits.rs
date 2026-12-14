@@ -132,6 +132,15 @@ pub fn estimate_node_work_units(node: &SceneNode) -> usize {
             points.len().max(1)
         }
         NodeKind::DataSeries { points, .. } => points.len().max(1),
+        NodeKind::OdeCurve { steps, .. } => (*steps).max(16).saturating_mul(4),
+        NodeKind::ContourPlot {
+            grid_x,
+            grid_y,
+            levels,
+            ..
+        } => grid_x
+            .saturating_mul(*grid_y)
+            .saturating_add(levels.len().saturating_mul(1_200)),
         _ => 16,
     }
 }

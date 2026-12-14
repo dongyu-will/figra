@@ -330,3 +330,166 @@ fn teaching_step_playback_visibility_and_highlight_invariants() {
     assert!(dl_reveal_far.world_x_range[1] >= 100.0);
     assert!(dl_reveal_far.world_y_range[1] >= 100.0);
 }
+
+#[test]
+fn multiframe_step_lifetime_overrides_union_framing_and_render_frames() {
+    let json = r#"{
+        "viewport": { "width": 480, "height": 340, "auto_x": true, "auto_y": true },
+        "axes": { "grid": true },
+        "steps": [
+            {
+                "step": 1,
+                "title": "Left branch",
+                "params": [{ "param": "a", "value": -2.0 }],
+                "focus": ["f"]
+            },
+            {
+                "step": 2,
+                "title": "Right zoom",
+                "params": [{ "param": "a", "value": 5.0 }],
+                "range": { "x_range": [3.0, 7.0], "y_range": [-2.0, 2.0] },
+                "focus": ["P"]
+            },
+            {
+                "step": 3,
+                "title": "Final state",
+                "params": [{ "param": "a", "value": 1.0 }],
+                "focus": ["Q"]
+            }
+        ],
+        "nodes": [
+            { "id": "a", "kind": "param", "value": 0.0 },
+            { "id": "f", "kind": "function_plot", "expr": "(x - a)^2 - 1", "domain": [-4, 8] },
+            { "id": "Aux", "kind": "point", "def": { "type": "free", "x": -2.0, "y": 4.0 }, "reveal_step": 1, "step_end": 2 },
+            { "id": "P", "kind": "point", "def": { "type": "free", "x": 5.0, "y": -1.0 }, "reveal_step": 2, "step_end": 2 },
+            { "id": "Q", "kind": "point", "def": { "type": "free", "x": 1.0, "y": 6.0 }, "reveal_step": 3 }
+        ]
+    }"#;
+    let mut session =
+        SceneSession::new(CompiledScene::compile(Scene::from_json_str(json).unwrap()).unwrap());
+    assert!(session.has_multi_frame_state());
+    assert_eq!(session.max_step(), 3);
+
+    let has_source = |items: &[DisplayItem], id: &str| {
+        items.iter().any(|it| match it {
+            DisplayItem::Path { source, .. }
+            | DisplayItem::Fill { source, .. }
+            | DisplayItem::PointMarker { source, .. }
+            | DisplayItem::ArrowHead { source, .. }
+            | DisplayItem::MathLabel { source, .. } => source.as_ref().is_some_and(|s| s.0 == id),
+        })
+    };
+
+    // Union auto framing includes P(5,-1), Aux(-2,4), and Q(1,6)
+    let dl_base = session.render(&HeuristicLabelMeasurer).unwrap();
+    let base_xr = dl_base.world_x_range;
+    let base_yr = dl_base.world_y_range;
+    assert!(base_xr[0] <= -2.0 && base_xr[1] >= 5.0);
+    assert!(base_yr[1] >= 6.0);
+
+    // render_step_frames produces 3 frames and restores initial session state
+    let frames = session
+        .render_step_frames(&HeuristicLabelMeasurer, None, true, true)
+        .unwrap();
+    assert_eq!(frames.len(), 3);
+    assert_eq!(frames[0].step, 1);
+    assert_eq!(frames[0].display_list.world_x_range, base_xr);
+    assert!(has_source(&frames[0].display_list.items, "Aux"));
+    assert!(!has_source(&frames[0].display_list.items, "P"));
+    assert!(!has_source(&frames[0].display_list.items, "Q"));
+
+    // Step 2 has range override [3, 7] and only P is active alongside Aux
+    assert_eq!(frames[1].step, 2);
+    assert_eq!(frames[1].display_list.world_x_range, [3.0, 7.0]);
+    assert_eq!(frames[1].display_list.world_y_range, [-2.0, 2.0]);
+    assert!(has_source(&frames[1].display_list.items, "Aux"));
+    assert!(has_source(&frames[1].display_list.items, "P"));
+    assert!(!has_source(&frames[1].display_list.items, "Q"));
+
+    // Step 3 restores base viewport, retires Aux (step_end=2) & P (only=2), shows Q
+    assert_eq!(frames[2].step, 3);
+    assert_eq!(frames[2].display_list.world_x_range, base_xr);
+    assert!(!has_source(&frames[2].display_list.items, "Aux"));
+    assert!(!has_source(&frames[2].display_list.items, "P"));
+    assert!(has_source(&frames[2].display_list.items, "Q"));
+
+    // Session state was restored to active_step=None, a=0.0, base viewport
+    assert_eq!(session.teaching_state().active_step, None);
+    assert_eq!(session.param_values()["a"], 0.0);
+    assert_eq!(session.viewport().x_range, base_xr);
+
+    // Check camera override in 3D scene
+    let json_3d = r#"{
+        "viewport": { "width": 440, "height": 340, "x_range": [-2, 2], "y_range": [-2, 2] },
+        "camera3d": { "yaw_deg": -50, "pitch_deg": 24, "auto_fit": true },
+        "steps": [
+            { "step": 1, "title": "Default" },
+            { "step": 2, "title": "Top view", "camera": { "yaw_deg": -15, "pitch_deg": 60, "zoom": 1.5 } }
+        ],
+        "nodes": [
+            { "id": "box1", "kind": "solid3d", "solid": { "type": "box", "min": [-1, -1, -1], "max": [1, 1, 1] } }
+        ]
+    }"#;
+    let mut s3d =
+        SceneSession::new(CompiledScene::compile(Scene::from_json_str(json_3d).unwrap()).unwrap());
+    let base_yaw = s3d.camera3d().unwrap().yaw_deg;
+    s3d.set_active_step(Some(2), true).unwrap();
+    assert_eq!(s3d.camera3d().unwrap().yaw_deg, -15.0);
+    assert_eq!(s3d.camera3d().unwrap().pitch_deg, 60.0);
+    assert_eq!(s3d.camera3d().unwrap().zoom, 1.5);
+    s3d.set_active_step(None, true).unwrap();
+    assert_eq!(s3d.camera3d().unwrap().yaw_deg, base_yaw);
+
+    // Inactive node with domain error (sqrt(a) when a=-1) does not abort step 1,
+    // resize preserves active step range, render_step_frames preserves hit_index & bounds count.
+    let guard_json = r#"{
+        "viewport": { "width": 440, "height": 320, "x_range": [-2, 2], "y_range": [-2, 2] },
+        "steps": [
+            { "step": 1, "params": [{ "param": "a", "value": -1.0 }], "range": { "x_range": [0.0, 2.0] } },
+            { "step": 2, "params": [{ "param": "a", "value": 4.0 }] }
+        ],
+        "nodes": [
+            { "id": "a", "kind": "param", "value": 1.0 },
+            { "id": "P", "kind": "point", "def": { "type": "free", "x": 1.0, "y": "sqrt(a)" }, "reveal_step": 2 },
+            { "id": "Q", "kind": "point", "def": { "type": "free", "x": 1.0, "y": 1.0 }, "reveal_step": 1 }
+        ]
+    }"#;
+    let mut s_guard = SceneSession::new(
+        CompiledScene::compile(Scene::from_json_str(guard_json).unwrap()).unwrap(),
+    );
+    s_guard.set_active_step(Some(1), true).unwrap();
+    let dl_g1 = s_guard.render(&HeuristicLabelMeasurer).unwrap();
+    assert_eq!(dl_g1.world_x_range, [0.0, 2.0]);
+    let q_pt = dl_g1
+        .items
+        .iter()
+        .find_map(|it| match it {
+            DisplayItem::PointMarker {
+                source: Some(s),
+                center,
+                ..
+            } if s.0 == "Q" => Some(*center),
+            _ => None,
+        })
+        .unwrap();
+
+    // Resizing viewport while step 1 is active preserves step 1's x_range [0, 2]
+    let mut resized = s_guard.viewport().clone();
+    resized.width = 500.0;
+    resized.x_range = [-2.0, 2.0];
+    s_guard.set_viewport(resized);
+    assert_eq!(s_guard.viewport().x_range, [0.0, 2.0]);
+
+    // render_step_frames preserves hit_index from step 1 and enforces MAX_STEPS cap
+    let frames_g = s_guard
+        .render_step_frames(&HeuristicLabelMeasurer, None, true, true)
+        .unwrap();
+    assert_eq!(frames_g.len(), 2);
+    assert_eq!(s_guard.hit_test(q_pt, 12.0).unwrap().node_id.0, "Q");
+    let too_many: Vec<u32> = vec![1; figra_scene::MAX_STEPS + 1];
+    assert!(
+        s_guard
+            .render_step_frames(&HeuristicLabelMeasurer, Some(&too_many), true, true)
+            .is_err()
+    );
+}

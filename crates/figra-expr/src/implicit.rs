@@ -32,6 +32,96 @@ pub fn sample_implicit_with_grad(
     sample_implicit_inner(f, Some(f_grad), x_range, y_range, nx, ny)
 }
 
+/// Samples multiple contour levels `f(x, y) = level` over `x_range x y_range`, evaluating
+/// `f` on the grid once and refining each level curve via guarded Newton gradient projection.
+pub fn sample_contours_with_grad(
+    f: &dyn Fn(f64, f64) -> f64,
+    f_grad: &dyn Fn(f64, f64) -> (f64, f64, f64),
+    levels: &[f64],
+    x_range: [f64; 2],
+    y_range: [f64; 2],
+    nx: usize,
+    ny: usize,
+) -> Vec<(f64, Vec<Vec<SamplePoint>>)> {
+    let nx = nx.max(8);
+    let ny = ny.max(8);
+    let [x0, x1] = x_range;
+    let [y0, y1] = y_range;
+    if levels.is_empty()
+        || !x0.is_finite()
+        || !x1.is_finite()
+        || !y0.is_finite()
+        || !y1.is_finite()
+        || x0 >= x1
+        || y0 >= y1
+    {
+        return Vec::new();
+    }
+
+    let dx = (x1 - x0) / nx as f64;
+    let dy = (y1 - y0) / ny as f64;
+    let xs: Vec<f64> = (0..=nx)
+        .map(|i| if i == nx { x1 } else { x0 + i as f64 * dx })
+        .collect();
+    let ys: Vec<f64> = (0..=ny)
+        .map(|j| if j == ny { y1 } else { y0 + j as f64 * dy })
+        .collect();
+
+    let mut base_values = Vec::with_capacity((nx + 1) * (ny + 1));
+    for &y in &ys {
+        for &x in &xs {
+            base_values.push(f(x, y));
+        }
+    }
+
+    let domain = GridDomain {
+        x_range,
+        y_range,
+        dx,
+        dy,
+    };
+
+    let mut out = Vec::with_capacity(levels.len());
+    for &level in levels {
+        if !level.is_finite() {
+            continue;
+        }
+        let shifted: Vec<f64> = base_values.iter().map(|&v| v - level).collect();
+        let grid = MarchingGrid {
+            xs: &xs,
+            ys: &ys,
+            values: &shifted,
+            sign_rule: SignRule::NonNegativeFinite,
+            clamp_bounds: None,
+        };
+        let shifted_f = |x: f64, y: f64| f(x, y) - level;
+        let shifted_grad = |x: f64, y: f64| {
+            let (v, gx, gy) = f_grad(x, y);
+            (v - level, gx, gy)
+        };
+        let refine_fn = |p0: [f64; 2], meta: EdgeMeta| {
+            refine_implicit_point(p0, meta, &shifted_f, &shifted_grad, domain)
+        };
+        let branches = extract_marching_contours(
+            &grid,
+            &|cx, cy| (f(cx, cy) - level) >= 0.0,
+            Some(&refine_fn),
+        )
+        .into_iter()
+        .filter(|chain| chain.points.len() >= 2)
+        .map(|chain| {
+            chain
+                .points
+                .into_iter()
+                .map(|[x, y]| SamplePoint { x, y })
+                .collect()
+        })
+        .collect();
+        out.push((level, branches));
+    }
+    out
+}
+
 fn sample_implicit_inner(
     f: &dyn Fn(f64, f64) -> f64,
     f_grad: Option<&dyn Fn(f64, f64) -> (f64, f64, f64)>,

@@ -267,3 +267,65 @@ impl<'a> BoundExpr2<'a> {
         (ja.value, ja.d1, jb.d1)
     }
 }
+
+/// Pre-bound 3-variable expression evaluator with zero per-call map lookups.
+#[derive(Debug, Clone)]
+pub struct BoundExpr3<'a> {
+    program: &'a RpnProgram,
+    slots: Vec<f64>,
+    slot_a: Option<usize>,
+    slot_b: Option<usize>,
+    slot_c: Option<usize>,
+}
+
+impl<'a> BoundExpr3<'a> {
+    pub(crate) fn new(
+        program: &'a RpnProgram,
+        base_vars: &HashMap<String, f64>,
+        var_a: &str,
+        var_b: &str,
+        var_c: &str,
+    ) -> Self {
+        Self {
+            program,
+            slots: build_slots_from_map(program, base_vars),
+            slot_a: program.var_slot(var_a),
+            slot_b: program.var_slot(var_b),
+            slot_c: program.var_slot(var_c),
+        }
+    }
+
+    #[inline]
+    pub fn eval(&self, a: f64, b: f64, c: f64) -> f64 {
+        if self.slot_a.is_none() && self.slot_b.is_none() && self.slot_c.is_none() {
+            return self.program.eval(&self.slots);
+        }
+        let n = self.slots.len();
+        if n <= INLINE_SLOT_CAP {
+            let mut buf = [0.0_f64; INLINE_SLOT_CAP];
+            buf[..n].copy_from_slice(&self.slots);
+            if let Some(ia) = self.slot_a {
+                buf[ia] = a;
+            }
+            if let Some(ib) = self.slot_b {
+                buf[ib] = b;
+            }
+            if let Some(ic) = self.slot_c {
+                buf[ic] = c;
+            }
+            self.program.eval(&buf[..n])
+        } else {
+            let mut buf = self.slots.clone();
+            if let Some(ia) = self.slot_a {
+                buf[ia] = a;
+            }
+            if let Some(ib) = self.slot_b {
+                buf[ib] = b;
+            }
+            if let Some(ic) = self.slot_c {
+                buf[ic] = c;
+            }
+            self.program.eval(&buf)
+        }
+    }
+}

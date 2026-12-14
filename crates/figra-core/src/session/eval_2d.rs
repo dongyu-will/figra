@@ -2,9 +2,32 @@ use super::*;
 
 impl SceneSession {
     pub(crate) fn evaluate_dirty_nodes(&mut self, tf: &ViewportTransform) -> Result<(), CoreError> {
+        let needed_when_stepped: Option<HashSet<NodeId>> = if self.active_step.is_some() {
+            let mut needed = HashSet::new();
+            for id in self.compiled.topo_order.iter().rev() {
+                let node = &self.compiled.nodes_by_id[id];
+                let child_needs = self
+                    .compiled
+                    .dependents
+                    .get(id)
+                    .is_some_and(|ch| ch.iter().any(|c| needed.contains(c)));
+                if self.is_node_visible(node) || child_needs {
+                    needed.insert(id.clone());
+                }
+            }
+            Some(needed)
+        } else {
+            None
+        };
+
         let order = self.compiled.topo_order.clone();
         for id in order {
             if !self.dirty_nodes.contains(&id) {
+                continue;
+            }
+            if let Some(needed) = &needed_when_stepped
+                && !needed.contains(&id)
+            {
                 continue;
             }
             let node = self.compiled.nodes_by_id.get(&id).unwrap().clone();
@@ -25,11 +48,7 @@ impl SceneSession {
         let id = node.id.as_str();
         match &node.kind {
             NodeKind::Param { value, .. } => {
-                let v = self
-                    .param_overrides
-                    .get(&node.id)
-                    .copied()
-                    .unwrap_or(*value);
+                let v = self.effective_param_value(&node.id, *value);
                 Ok(EvaluatedNode::Param(v))
             }
             NodeKind::FunctionPlot {
@@ -846,6 +865,60 @@ impl SceneSession {
                 }
                 Ok(EvaluatedNode::DataSeries { points: out })
             }
+            NodeKind::OdeCurve {
+                dx_expr,
+                dy_expr,
+                start,
+                t_range: [t0_expr, t1_expr],
+                steps,
+                ..
+            } => {
+                let start_pt = self.eval_vec2_endpoint(id, start, params)?;
+                let t0 = self.eval_expr_or_num(id, t0_expr, params)?;
+                let t1 = self.eval_expr_or_num(id, t1_expr, params)?;
+                let fx = self
+                    .compiled
+                    .expr_cache
+                    .get(dx_expr)
+                    .unwrap()
+                    .bind_3(params, "x", "y", "t");
+                let fy = self
+                    .compiled
+                    .expr_cache
+                    .get(dy_expr)
+                    .unwrap()
+                    .bind_3(params, "x", "y", "t");
+                let sampled = integrate_ode_2d(
+                    &|x, y, t| fx.eval(x, y, t),
+                    &|x, y, t| fy.eval(x, y, t),
+                    [start_pt.x, start_pt.y],
+                    [t0, t1],
+                    *steps,
+                );
+                let points = sampled
+                    .into_iter()
+                    .map(|p| WorldPoint::new(p.x, p.y))
+                    .collect();
+                Ok(EvaluatedNode::OdeCurve { points })
+            }
+            NodeKind::ContourPlot { expr, levels, .. } => {
+                let compiled = self.compiled.expr_cache.get(expr).unwrap().clone();
+                let mut vals = Vec::with_capacity(levels.len());
+                for lv in levels {
+                    let v = self.eval_expr_or_num(id, lv, params)?;
+                    if !v.is_finite() {
+                        return Err(CoreError::Eval {
+                            node: id.to_owned(),
+                            reason: "contour level must be finite".to_owned(),
+                        });
+                    }
+                    vals.push(v);
+                }
+                Ok(EvaluatedNode::Contour {
+                    expr: compiled,
+                    levels: vals,
+                })
+            }
         }
     }
 
@@ -1192,6 +1265,36 @@ impl SceneSession {
                 let c = self.require_point(id, center)?;
                 let ang = self.eval_expr_or_num(id, angle, params)?;
                 Ok(rotate_point(p, c, ang))
+            }
+            PointDef::AngleBisectorFoot { a, vertex, b } => {
+                let pa = self.require_point(id, a)?;
+                let pv = self.require_point(id, vertex)?;
+                let pb = self.require_point(id, b)?;
+                angle_bisector_foot(pa, pv, pb).ok_or_else(|| CoreError::Eval {
+                    node: id.to_owned(),
+                    reason: "degenerate triangle vertices have no angle bisector foot".to_owned(),
+                })
+            }
+            PointDef::CircleTangent {
+                point,
+                circle,
+                side,
+            } => {
+                let p = self.require_point(id, point)?;
+                let cg = match self.geo_cache.get(circle) {
+                    Some(EvaluatedNode::Circle(c)) => *c,
+                    _ => {
+                        return Err(CoreError::Eval {
+                            node: id.to_owned(),
+                            reason: format!("`{}` is not a circle", circle.0),
+                        });
+                    }
+                };
+                circle_tangent_point(p, cg, *side).ok_or_else(|| CoreError::Eval {
+                    node: id.to_owned(),
+                    reason: "point is inside or on the circle; no external tangent exists"
+                        .to_owned(),
+                })
             }
         }
     }

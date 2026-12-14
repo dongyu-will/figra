@@ -437,6 +437,105 @@ impl SceneSession {
                 )?;
             }
             (
+                NodeKind::ContourPlot {
+                    grid_x,
+                    grid_y,
+                    style,
+                    ..
+                },
+                EvaluatedNode::Contour { expr, levels },
+            ) => {
+                let bound = expr.bind_2(params, "x", "y");
+                let contoured = sample_contours_with_grad(
+                    &|x, y| bound.eval(x, y),
+                    &|x, y| bound.eval_grad(x, y),
+                    &levels,
+                    tf.world_x_range,
+                    tf.world_y_range,
+                    *grid_x,
+                    *grid_y,
+                );
+                let mut all_branches: Vec<Vec<SamplePoint>> = Vec::new();
+                for (_level, branches) in contoured {
+                    all_branches.extend(branches);
+                }
+                self.emit_sampled_branches(
+                    node,
+                    &all_branches,
+                    style,
+                    true,
+                    tf,
+                    None,
+                    measurer,
+                    items,
+                    obstacles,
+                    pending_labels,
+                    hit_index,
+                )?;
+            }
+            (
+                NodeKind::OdeCurve {
+                    arrow_end,
+                    arrow_size_px,
+                    style,
+                    ..
+                },
+                EvaluatedNode::OdeCurve { points },
+            ) => {
+                let branch: Vec<SamplePoint> = points
+                    .iter()
+                    .filter(|p| p.x.is_finite() && p.y.is_finite())
+                    .map(|p| SamplePoint { x: p.x, y: p.y })
+                    .collect();
+                if branch.len() >= 2 {
+                    self.emit_sampled_branches(
+                        node,
+                        std::slice::from_ref(&branch),
+                        style,
+                        true,
+                        tf,
+                        None,
+                        measurer,
+                        items,
+                        obstacles,
+                        pending_labels,
+                        hit_index,
+                    )?;
+                    if *arrow_end {
+                        let n = branch.len();
+                        let sb =
+                            tf.world_to_screen(WorldPoint::new(branch[n - 1].x, branch[n - 1].y));
+                        let sa =
+                            tf.world_to_screen(WorldPoint::new(branch[n - 2].x, branch[n - 2].y));
+                        let pr = tf.plot_rect;
+                        if sa.x.is_finite()
+                            && sa.y.is_finite()
+                            && sb.x.is_finite()
+                            && sb.y.is_finite()
+                            && sb.x >= pr.x - 0.5
+                            && sb.x <= pr.right() + 0.5
+                            && sb.y >= pr.y - 0.5
+                            && sb.y <= pr.bottom() + 0.5
+                        {
+                            let dx = sb.x - sa.x;
+                            let dy = sb.y - sa.y;
+                            let len = dx.hypot(dy);
+                            if len > 1e-4 {
+                                items.push(DisplayItem::ArrowHead {
+                                    source: Some(node.id.clone()),
+                                    tip: sb,
+                                    dir: [dx / len, dy / len],
+                                    size_px: *arrow_size_px,
+                                    color: style.color.clone(),
+                                    opacity: style.opacity,
+                                    label_bound: false,
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+            (
                 NodeKind::Band {
                     border: Some(style),
                     ..
@@ -1931,26 +2030,29 @@ impl SceneSession {
                     marker,
                     point_style,
                     style,
+                    interpolation,
+                    closed,
+                    fill,
                     ..
                 },
                 EvaluatedNode::DataSeries { points },
             ) => {
                 let mut valid_pts: Vec<(WorldPoint, ScreenPoint, Option<f64>)> = Vec::new();
-                let mut runs: Vec<Vec<(ScreenPoint, WorldPoint)>> = Vec::new();
-                let mut cur_run: Vec<(ScreenPoint, WorldPoint)> = Vec::new();
+                let mut world_runs: Vec<Vec<WorldPoint>> = Vec::new();
+                let mut cur_world_run: Vec<WorldPoint> = Vec::new();
                 let mut err_cmds: Vec<PathCommand> = Vec::new();
 
                 for (wp, y_err) in points {
                     let sp = tf.world_to_screen(wp);
                     if !sp.x.is_finite() || !sp.y.is_finite() {
-                        if cur_run.len() >= 2 {
-                            runs.push(std::mem::take(&mut cur_run));
+                        if cur_world_run.len() >= 2 {
+                            world_runs.push(std::mem::take(&mut cur_world_run));
                         } else {
-                            cur_run.clear();
+                            cur_world_run.clear();
                         }
                         continue;
                     }
-                    cur_run.push((sp, wp));
+                    cur_world_run.push(wp);
                     if let Some(err) = y_err
                         && err > 0.0
                     {
@@ -1990,8 +2092,52 @@ impl SceneSession {
                     }
                     valid_pts.push((wp, sp, y_err));
                 }
-                if cur_run.len() >= 2 {
-                    runs.push(cur_run);
+                if cur_world_run.len() >= 2 {
+                    world_runs.push(cur_world_run);
+                }
+
+                let runs: Vec<Vec<(ScreenPoint, WorldPoint)>> = world_runs
+                    .into_iter()
+                    .filter_map(|wrun| {
+                        let pts_w: Vec<WorldPoint> = match interpolation {
+                            SeriesInterpolation::Smooth => {
+                                let raw: Vec<[f64; 2]> = wrun.iter().map(|p| [p.x, p.y]).collect();
+                                sample_smooth_curve(&raw, *closed, 12)
+                                    .into_iter()
+                                    .map(|p| WorldPoint::new(p.x, p.y))
+                                    .collect()
+                            }
+                            SeriesInterpolation::Linear => {
+                                let mut pts = wrun;
+                                if *closed && pts.len() >= 2 {
+                                    pts.push(pts[0]);
+                                }
+                                pts
+                            }
+                        };
+                        let mapped: Vec<(ScreenPoint, WorldPoint)> = pts_w
+                            .into_iter()
+                            .filter_map(|wp| {
+                                let sp = tf.world_to_screen(wp);
+                                (sp.x.is_finite() && sp.y.is_finite()).then_some((sp, wp))
+                            })
+                            .collect();
+                        (mapped.len() >= 2).then_some(mapped)
+                    })
+                    .collect();
+
+                if let Some(fill_style) = fill {
+                    for run in &runs {
+                        if run.len() >= 3 {
+                            let pts_s: Vec<ScreenPoint> = run.iter().map(|(s, _)| *s).collect();
+                            items.push(DisplayItem::Fill {
+                                source: Some(node.id.clone()),
+                                commands: polyline_to_closed_path(&pts_s),
+                                fill: FillPaint::from(fill_style),
+                                clipped: true,
+                            });
+                        }
+                    }
                 }
 
                 if *connect {

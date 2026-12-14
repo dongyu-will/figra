@@ -26,6 +26,6 @@ pub use quality::{
 };
 pub use session::{
     EvaluatedNode, MAX_DISPLAY_ITEMS, MAX_PATH_COMMANDS, MAX_PENDING_LABELS, MAX_SCENE_CURVE_EVALS,
-    SceneSession,
+    SceneSession, StepFrameRender,
 };
 pub use viewport::ViewportTransform;

@@ -65,324 +65,137 @@ impl SceneSession {
     }
 
     fn resolve_auto_2d(&mut self, seed_tf: &ViewportTransform) {
-        let params = self.collect_param_map();
+        let param_steps: Vec<figra_scene::StepSpec> = self
+            .compiled
+            .scene
+            .steps
+            .iter()
+            .filter(|s| !s.params.is_empty())
+            .cloned()
+            .collect();
+
+        struct DeferredUnboundedFunc {
+            expr: figra_expr::CompiledExpr,
+            var: String,
+            params: HashMap<String, f64>,
+            include_x: bool,
+            include_y: bool,
+            explicit_x_range: Option<[f64; 2]>,
+        }
+
         let mut hard_xs: Vec<f64> = Vec::new();
         let mut hard_ys: Vec<f64> = Vec::new();
         let mut curve_xs: Vec<f64> = Vec::new();
         let mut curve_ys: Vec<f64> = Vec::new();
-        let mut deferred_unbounded_funcs = Vec::new();
+        let mut deferred_unbounded: Vec<DeferredUnboundedFunc> = Vec::new();
 
-        for node in &self.compiled.scene.nodes {
-            if !self.is_node_framable(node) {
-                continue;
+        if param_steps.is_empty() {
+            let params = self.collect_param_map();
+            let mut def = Vec::new();
+            self.collect_auto_2d_pass(
+                seed_tf,
+                &params,
+                None,
+                &mut hard_xs,
+                &mut hard_ys,
+                &mut curve_xs,
+                &mut curve_ys,
+                &mut def,
+            );
+            for (expr, var) in def {
+                deferred_unbounded.push(DeferredUnboundedFunc {
+                    expr,
+                    var,
+                    params: params.clone(),
+                    include_x: true,
+                    include_y: true,
+                    explicit_x_range: None,
+                });
             }
-            let Some(ev) = self.geo_cache.get(&node.id) else {
-                continue;
-            };
-            match ev {
-                EvaluatedNode::Param(_) | EvaluatedNode::AngleMark => {}
-                EvaluatedNode::Point(p) => {
-                    push_xy_scaled(
-                        &mut hard_xs,
-                        &mut hard_ys,
-                        p.x,
-                        p.y,
-                        seed_tf.x_scale,
-                        seed_tf.y_scale,
-                    );
-                }
-                EvaluatedNode::Label {
-                    pos,
-                    callout_target,
-                } => {
-                    push_xy(&mut hard_xs, &mut hard_ys, pos.x, pos.y);
-                    if let Some(t) = callout_target {
-                        push_xy(&mut hard_xs, &mut hard_ys, t.x, t.y);
-                    }
-                }
-                EvaluatedNode::Segment(a, b) | EvaluatedNode::Brace { a, b } => {
-                    push_xy(&mut hard_xs, &mut hard_ys, a.x, a.y);
-                    push_xy(&mut hard_xs, &mut hard_ys, b.x, b.y);
-                }
-                EvaluatedNode::Line { ray_origin, .. } => {
-                    if let Some(o) = ray_origin {
-                        push_xy(&mut hard_xs, &mut hard_ys, o.x, o.y);
-                    }
-                }
-                EvaluatedNode::Polygon(pts) => {
-                    for p in pts {
-                        push_xy(&mut hard_xs, &mut hard_ys, p.x, p.y);
-                    }
-                }
-                EvaluatedNode::Circle(c) => {
-                    if c.center.x.is_finite() && c.center.y.is_finite() && c.radius.is_finite() {
-                        hard_xs.push(c.center.x - c.radius);
-                        hard_xs.push(c.center.x + c.radius);
-                        hard_ys.push(c.center.y - c.radius);
-                        hard_ys.push(c.center.y + c.radius);
-                    }
-                }
-                EvaluatedNode::Arc {
-                    center,
-                    radius,
-                    start_angle,
-                    end_angle,
-                } => {
-                    if center.x.is_finite() && center.y.is_finite() && radius.is_finite() {
-                        if matches!(node.kind, figra_scene::NodeKind::Arc { fill: Some(_), .. }) {
-                            push_xy(&mut hard_xs, &mut hard_ys, center.x, center.y);
-                        }
-                        let steps = 16usize;
-                        for i in 0..=steps {
-                            let th = start_angle
-                                + (*end_angle - *start_angle) * (i as f64 / steps as f64);
-                            push_xy(
-                                &mut hard_xs,
-                                &mut hard_ys,
-                                center.x + radius * th.cos(),
-                                center.y + radius * th.sin(),
-                            );
-                        }
-                    }
-                }
-                EvaluatedNode::Ellipse {
-                    center,
-                    rx,
-                    ry,
-                    rotation,
-                } => {
-                    if center.x.is_finite()
-                        && center.y.is_finite()
-                        && rx.is_finite()
-                        && ry.is_finite()
-                        && rotation.is_finite()
-                    {
-                        let (s, c) = rotation.sin_cos();
-                        let hx = (rx * c).hypot(ry * s);
-                        let hy = (rx * s).hypot(ry * c);
-                        hard_xs.push(center.x - hx);
-                        hard_xs.push(center.x + hx);
-                        hard_ys.push(center.y - hy);
-                        hard_ys.push(center.y + hy);
-                    }
-                }
-                EvaluatedNode::Area { polygon_world, .. } => {
-                    for p in polygon_world {
-                        push_xy(&mut hard_xs, &mut hard_ys, p.x, p.y);
-                    }
-                }
-                EvaluatedNode::InequalityRegion { polygons, .. } => {
-                    for poly in polygons {
-                        for p in poly {
-                            push_xy(&mut hard_xs, &mut hard_ys, p.x, p.y);
-                        }
-                    }
-                }
-                EvaluatedNode::Band { horizontal, lo, hi } => {
-                    if *horizontal {
-                        push_finite(&mut hard_ys, *lo);
-                        push_finite(&mut hard_ys, *hi);
-                    } else {
-                        push_finite(&mut hard_xs, *lo);
-                        push_finite(&mut hard_xs, *hi);
-                    }
-                }
-                EvaluatedNode::Asymptote(line) => {
-                    if line.dir[0].abs() < 1e-9 {
-                        push_finite(&mut hard_xs, line.p.x);
-                    } else if line.dir[1].abs() < 1e-9 {
-                        push_finite(&mut hard_ys, line.p.y);
-                    }
-                }
-                EvaluatedNode::Parametric {
-                    x_expr,
-                    y_expr,
+        } else {
+            let saved_step_params = std::mem::take(&mut self.step_param_overrides);
+            let saved_user_params = std::mem::take(&mut self.param_overrides);
+
+            self.dirty_nodes = self.compiled.topo_order.iter().cloned().collect();
+            let _ = self.evaluate_dirty_nodes(seed_tf);
+            let base_params = self.collect_param_map();
+            let mut base_def = Vec::new();
+            self.collect_auto_2d_pass(
+                seed_tf,
+                &base_params,
+                None,
+                &mut hard_xs,
+                &mut hard_ys,
+                &mut curve_xs,
+                &mut curve_ys,
+                &mut base_def,
+            );
+            for (expr, var) in base_def {
+                deferred_unbounded.push(DeferredUnboundedFunc {
+                    expr,
                     var,
-                    domain: [d0, d1],
-                } => {
-                    let bx = x_expr.bind_1(&params, var);
-                    let by = y_expr.bind_1(&params, var);
-                    let steps = 96usize;
-                    for i in 0..=steps {
-                        let t = d0 + (d1 - d0) * (i as f64 / steps as f64);
-                        let x = bx.eval(t);
-                        let y = by.eval(t);
-                        push_xy(&mut hard_xs, &mut hard_ys, x, y);
-                    }
+                    params: base_params.clone(),
+                    include_x: true,
+                    include_y: true,
+                    explicit_x_range: None,
+                });
+            }
+
+            for spec in &param_steps {
+                let explicit_x_range = spec.range.as_ref().and_then(|r| r.x_range);
+                let include_x = explicit_x_range.is_none();
+                let include_y = spec.range.as_ref().and_then(|r| r.y_range).is_none();
+                self.step_param_overrides = spec
+                    .params
+                    .iter()
+                    .map(|ov| (ov.param.clone(), ov.value))
+                    .collect();
+                self.dirty_nodes = self.compiled.topo_order.iter().cloned().collect();
+                let _ = self.evaluate_dirty_nodes(seed_tf);
+                let step_params = self.collect_param_map();
+                let mut hxs = Vec::new();
+                let mut hys = Vec::new();
+                let mut cxs = Vec::new();
+                let mut cys = Vec::new();
+                let mut def = Vec::new();
+                self.collect_auto_2d_pass(
+                    seed_tf,
+                    &step_params,
+                    explicit_x_range,
+                    &mut hxs,
+                    &mut hys,
+                    &mut cxs,
+                    &mut cys,
+                    &mut def,
+                );
+                if include_x {
+                    hard_xs.extend(hxs);
+                    curve_xs.extend(cxs);
                 }
-                EvaluatedNode::Polar {
-                    r_expr,
-                    var,
-                    domain: [d0, d1],
-                } => {
-                    let br = r_expr.bind_1(&params, var);
-                    let steps = 96usize;
-                    for i in 0..=steps {
-                        let th = d0 + (d1 - d0) * (i as f64 / steps as f64);
-                        let r = br.eval(th);
-                        if r.is_finite() {
-                            push_xy(&mut hard_xs, &mut hard_ys, r * th.cos(), r * th.sin());
-                        }
-                    }
+                if include_y {
+                    hard_ys.extend(hys);
+                    curve_ys.extend(cys);
                 }
-                EvaluatedNode::Piecewise { var, branches } => {
-                    for br in branches {
-                        let [d0, d1] = br.domain;
-                        push_finite(&mut hard_xs, d0);
-                        push_finite(&mut hard_xs, d1);
-                        let bound = br.expr.bind_1(&params, var);
-                        let steps = 48usize;
-                        for i in 0..=steps {
-                            let x = d0 + (d1 - d0) * (i as f64 / steps as f64);
-                            let y = bound.eval(x);
-                            if y.is_finite() && y.abs() <= 1e5 {
-                                push_finite(&mut curve_xs, x);
-                                push_finite(&mut curve_ys, y);
-                            }
-                        }
-                    }
-                }
-                EvaluatedNode::Interval { lo, hi, level, .. } => {
-                    if let Some(v) = lo {
-                        push_finite(&mut hard_xs, *v);
-                    }
-                    if let Some(v) = hi {
-                        push_finite(&mut hard_xs, *v);
-                    }
-                    push_finite(&mut hard_ys, *level);
-                    push_finite(&mut hard_ys, 0.0);
-                }
-                EvaluatedNode::Function { expr, var, domain } => {
-                    if let Some([d0, d1]) = domain {
-                        let lo = if !self.viewport.auto_x {
-                            d0.max(self.viewport.x_range[0])
-                        } else if seed_tf.x_scale == AxisScale::Log10 && *d0 <= 0.0 {
-                            (*d1 * 1e-4).max(1e-6)
-                        } else {
-                            *d0
-                        };
-                        let hi = if !self.viewport.auto_x {
-                            d1.min(self.viewport.x_range[1])
-                        } else {
-                            *d1
-                        };
-                        if lo < hi {
-                            push_axis_val(&mut hard_xs, lo, seed_tf.x_scale);
-                            push_axis_val(&mut hard_xs, hi, seed_tf.x_scale);
-                            sample_func_into(
-                                expr,
-                                var,
-                                [lo, hi],
-                                (seed_tf.x_scale, seed_tf.y_scale),
-                                &params,
-                                &mut curve_xs,
-                                &mut curve_ys,
-                            );
-                        }
-                    } else {
-                        deferred_unbounded_funcs.push((expr.clone(), var.clone()));
-                    }
-                }
-                EvaluatedNode::Implicit(expr) => {
-                    let xr = if self.viewport.auto_x {
-                        [-6.0, 6.0]
-                    } else {
-                        self.viewport.x_range
-                    };
-                    let yr = if self.viewport.auto_y {
-                        [-6.0, 6.0]
-                    } else {
-                        self.viewport.y_range
-                    };
-                    let bound = expr.bind_2(&params, "x", "y");
-                    let n = 36usize;
-                    for ix in 0..n {
-                        let x0 = xr[0] + (xr[1] - xr[0]) * (ix as f64 / n as f64);
-                        let x1 = xr[0] + (xr[1] - xr[0]) * ((ix + 1) as f64 / n as f64);
-                        for iy in 0..n {
-                            let y0 = yr[0] + (yr[1] - yr[0]) * (iy as f64 / n as f64);
-                            let y1 = yr[0] + (yr[1] - yr[0]) * ((iy + 1) as f64 / n as f64);
-                            let vals = [
-                                bound.eval(x0, y0),
-                                bound.eval(x1, y0),
-                                bound.eval(x1, y1),
-                                bound.eval(x0, y1),
-                            ];
-                            if vals.iter().all(|v| v.is_finite()) {
-                                let has_pos = vals.iter().any(|v| *v >= 0.0);
-                                let has_neg = vals.iter().any(|v| *v <= 0.0);
-                                if has_pos && has_neg {
-                                    curve_xs.push(0.5 * (x0 + x1));
-                                    curve_ys.push(0.5 * (y0 + y1));
-                                }
-                            }
-                        }
-                    }
-                }
-                EvaluatedNode::SlopeField { .. }
-                | EvaluatedNode::VectorField { .. }
-                | EvaluatedNode::Point3d(_)
-                | EvaluatedNode::Segment3d { .. }
-                | EvaluatedNode::Polygon3d { .. }
-                | EvaluatedNode::Solid3d(_)
-                | EvaluatedNode::Surface3d(_)
-                | EvaluatedNode::Curve3d { .. }
-                | EvaluatedNode::Projection3d { .. }
-                | EvaluatedNode::RightAngle3d { .. } => {}
-                EvaluatedNode::RiemannSum { quads, .. } => {
-                    for q in quads {
-                        for p in q {
-                            push_xy(&mut hard_xs, &mut hard_ys, p.x, p.y);
-                        }
-                    }
-                }
-                EvaluatedNode::ScanArrow { segments } => {
-                    for (a, b) in segments {
-                        push_xy(&mut hard_xs, &mut hard_ys, a.x, a.y);
-                        push_xy(&mut hard_xs, &mut hard_ys, b.x, b.y);
-                    }
-                }
-                EvaluatedNode::StemPlot { points } => {
-                    push_finite(&mut hard_ys, 0.0);
-                    for p in points {
-                        push_xy(&mut hard_xs, &mut hard_ys, p.x, p.y);
-                    }
-                }
-                EvaluatedNode::StepPlot { points, domain } => {
-                    push_finite(&mut hard_xs, domain[0]);
-                    push_finite(&mut hard_xs, domain[1]);
-                    push_finite(&mut hard_ys, 0.0);
-                    for p in points {
-                        push_xy(&mut hard_xs, &mut hard_ys, p.x, p.y);
-                    }
-                }
-                EvaluatedNode::DataSeries { points } => {
-                    for (p, y_err) in points {
-                        if !p.x.is_finite() || !p.y.is_finite() {
-                            continue;
-                        }
-                        if seed_tf.x_scale == AxisScale::Log10 && p.x <= 0.0 {
-                            continue;
-                        }
-                        if seed_tf.y_scale == AxisScale::Log10 && p.y <= 0.0 {
-                            continue;
-                        }
-                        push_axis_val(&mut hard_xs, p.x, seed_tf.x_scale);
-                        push_axis_val(&mut hard_ys, p.y, seed_tf.y_scale);
-                        if let Some(err) = y_err {
-                            let lo = p.y - *err;
-                            if seed_tf.y_scale != AxisScale::Log10 || lo > 0.0 {
-                                push_axis_val(&mut hard_ys, lo, seed_tf.y_scale);
-                            }
-                            push_axis_val(&mut hard_ys, p.y + *err, seed_tf.y_scale);
-                        }
-                    }
+                for (expr, var) in def {
+                    deferred_unbounded.push(DeferredUnboundedFunc {
+                        expr,
+                        var,
+                        params: step_params.clone(),
+                        include_x,
+                        include_y,
+                        explicit_x_range,
+                    });
                 }
             }
+
+            self.step_param_overrides = saved_step_params;
+            self.param_overrides = saved_user_params;
+            self.dirty_nodes = self.compiled.topo_order.iter().cloned().collect();
+            let _ = self.evaluate_dirty_nodes(seed_tf);
         }
 
         // Sample unbounded FunctionPlots over the resolved or anchor-derived x probe window
-        if !deferred_unbounded_funcs.is_empty() {
+        if !deferred_unbounded.is_empty() {
             let probe_x = if !self.viewport.auto_x {
                 self.viewport.x_range
             } else {
@@ -404,19 +217,24 @@ impl SceneSession {
                 }
             };
             let had_x_anchors = !hard_xs.is_empty() || !curve_xs.is_empty();
-            for (expr, var) in deferred_unbounded_funcs {
+            for item in deferred_unbounded {
                 let mut tmp_xs = Vec::new();
+                let mut tmp_ys = Vec::new();
+                let sample_x = item.explicit_x_range.unwrap_or(probe_x);
                 sample_func_into(
-                    &expr,
-                    &var,
-                    probe_x,
+                    &item.expr,
+                    &item.var,
+                    sample_x,
                     (seed_tf.x_scale, seed_tf.y_scale),
-                    &params,
+                    &item.params,
                     &mut tmp_xs,
-                    &mut curve_ys,
+                    &mut tmp_ys,
                 );
-                if !had_x_anchors && curve_xs.is_empty() {
-                    curve_xs.extend_from_slice(&probe_x);
+                if item.include_y {
+                    curve_ys.extend(tmp_ys);
+                }
+                if item.include_x && !had_x_anchors && curve_xs.is_empty() {
+                    curve_xs.extend_from_slice(&sample_x);
                 }
             }
         }
@@ -456,55 +274,415 @@ impl SceneSession {
         }
     }
 
-    fn resolve_auto_3d(&mut self) {
-        let Some(mut cam) = self.camera3d.clone() else {
-            return;
-        };
-        let mut pts = Vec::new();
+    #[allow(clippy::too_many_arguments)]
+    fn collect_auto_2d_pass(
+        &self,
+        seed_tf: &ViewportTransform,
+        params: &HashMap<String, f64>,
+        explicit_x_range: Option<[f64; 2]>,
+        hard_xs: &mut Vec<f64>,
+        hard_ys: &mut Vec<f64>,
+        curve_xs: &mut Vec<f64>,
+        curve_ys: &mut Vec<f64>,
+        deferred_unbounded_funcs: &mut Vec<(figra_expr::CompiledExpr, String)>,
+    ) {
         for node in &self.compiled.scene.nodes {
             if !self.is_node_framable(node) {
                 continue;
             }
-            match self.geo_cache.get(&node.id) {
-                Some(EvaluatedNode::Point3d(v)) => pts.push(*v),
-                Some(EvaluatedNode::Segment3d { a, b }) => {
-                    pts.push(*a);
-                    pts.push(*b);
+            let Some(ev) = self.geo_cache.get(&node.id) else {
+                continue;
+            };
+            match ev {
+                EvaluatedNode::Param(_) | EvaluatedNode::AngleMark => {}
+                EvaluatedNode::Point(p) => {
+                    push_xy_scaled(hard_xs, hard_ys, p.x, p.y, seed_tf.x_scale, seed_tf.y_scale);
                 }
-                Some(EvaluatedNode::Polygon3d { vertices }) => pts.extend_from_slice(vertices),
-                Some(EvaluatedNode::Solid3d(mesh)) => pts.extend_from_slice(&mesh.vertices),
-                Some(EvaluatedNode::Surface3d(mesh)) => pts.extend_from_slice(&mesh.vertices),
-                Some(EvaluatedNode::Curve3d { segments }) => {
-                    for seg in segments {
-                        pts.extend_from_slice(seg);
+                EvaluatedNode::Label {
+                    pos,
+                    callout_target,
+                } => {
+                    push_xy(hard_xs, hard_ys, pos.x, pos.y);
+                    if let Some(t) = callout_target {
+                        push_xy(hard_xs, hard_ys, t.x, t.y);
                     }
                 }
-                Some(EvaluatedNode::Projection3d {
-                    polygons,
-                    polylines,
-                    point,
-                    ..
-                }) => {
+                EvaluatedNode::Segment(a, b) | EvaluatedNode::Brace { a, b } => {
+                    push_xy(hard_xs, hard_ys, a.x, a.y);
+                    push_xy(hard_xs, hard_ys, b.x, b.y);
+                }
+                EvaluatedNode::Line { ray_origin, .. } => {
+                    if let Some(o) = ray_origin {
+                        push_xy(hard_xs, hard_ys, o.x, o.y);
+                    }
+                }
+                EvaluatedNode::Polygon(pts) => {
+                    for p in pts {
+                        push_xy(hard_xs, hard_ys, p.x, p.y);
+                    }
+                }
+                EvaluatedNode::Circle(c) => {
+                    if c.center.x.is_finite() && c.center.y.is_finite() && c.radius.is_finite() {
+                        hard_xs.push(c.center.x - c.radius);
+                        hard_xs.push(c.center.x + c.radius);
+                        hard_ys.push(c.center.y - c.radius);
+                        hard_ys.push(c.center.y + c.radius);
+                    }
+                }
+                EvaluatedNode::Arc {
+                    center,
+                    radius,
+                    start_angle,
+                    end_angle,
+                } => {
+                    if center.x.is_finite() && center.y.is_finite() && radius.is_finite() {
+                        if matches!(node.kind, figra_scene::NodeKind::Arc { fill: Some(_), .. }) {
+                            push_xy(hard_xs, hard_ys, center.x, center.y);
+                        }
+                        let steps = 16usize;
+                        for i in 0..=steps {
+                            let th = start_angle
+                                + (*end_angle - *start_angle) * (i as f64 / steps as f64);
+                            push_xy(
+                                hard_xs,
+                                hard_ys,
+                                center.x + radius * th.cos(),
+                                center.y + radius * th.sin(),
+                            );
+                        }
+                    }
+                }
+                EvaluatedNode::Ellipse {
+                    center,
+                    rx,
+                    ry,
+                    rotation,
+                } => {
+                    if center.x.is_finite()
+                        && center.y.is_finite()
+                        && rx.is_finite()
+                        && ry.is_finite()
+                        && rotation.is_finite()
+                    {
+                        let (s, c) = rotation.sin_cos();
+                        let hx = (rx * c).hypot(ry * s);
+                        let hy = (rx * s).hypot(ry * c);
+                        hard_xs.push(center.x - hx);
+                        hard_xs.push(center.x + hx);
+                        hard_ys.push(center.y - hy);
+                        hard_ys.push(center.y + hy);
+                    }
+                }
+                EvaluatedNode::Area { polygon_world, .. } => {
+                    for p in polygon_world {
+                        push_xy(hard_xs, hard_ys, p.x, p.y);
+                    }
+                }
+                EvaluatedNode::InequalityRegion { polygons, .. } => {
                     for poly in polygons {
-                        pts.extend_from_slice(poly);
-                    }
-                    for line in polylines {
-                        pts.extend_from_slice(line);
-                    }
-                    if let Some(p) = point {
-                        pts.push(*p);
+                        for p in poly {
+                            push_xy(hard_xs, hard_ys, p.x, p.y);
+                        }
                     }
                 }
-                Some(EvaluatedNode::RightAngle3d {
-                    vertex,
-                    p1,
-                    corner,
-                    p2,
-                }) => {
-                    pts.extend_from_slice(&[*vertex, *p1, *corner, *p2]);
+                EvaluatedNode::Band { horizontal, lo, hi } => {
+                    if *horizontal {
+                        push_finite(hard_ys, *lo);
+                        push_finite(hard_ys, *hi);
+                    } else {
+                        push_finite(hard_xs, *lo);
+                        push_finite(hard_xs, *hi);
+                    }
                 }
-                _ => {}
+                EvaluatedNode::Asymptote(line) => {
+                    if line.dir[0].abs() < 1e-9 {
+                        push_finite(hard_xs, line.p.x);
+                    } else if line.dir[1].abs() < 1e-9 {
+                        push_finite(hard_ys, line.p.y);
+                    }
+                }
+                EvaluatedNode::Parametric {
+                    x_expr,
+                    y_expr,
+                    var,
+                    domain: [d0, d1],
+                } => {
+                    let bx = x_expr.bind_1(params, var);
+                    let by = y_expr.bind_1(params, var);
+                    let steps = 96usize;
+                    for i in 0..=steps {
+                        let t = d0 + (d1 - d0) * (i as f64 / steps as f64);
+                        let x = bx.eval(t);
+                        let y = by.eval(t);
+                        push_xy(hard_xs, hard_ys, x, y);
+                    }
+                }
+                EvaluatedNode::Polar {
+                    r_expr,
+                    var,
+                    domain: [d0, d1],
+                } => {
+                    let br = r_expr.bind_1(params, var);
+                    let steps = 96usize;
+                    for i in 0..=steps {
+                        let th = d0 + (d1 - d0) * (i as f64 / steps as f64);
+                        let r = br.eval(th);
+                        if r.is_finite() {
+                            push_xy(hard_xs, hard_ys, r * th.cos(), r * th.sin());
+                        }
+                    }
+                }
+                EvaluatedNode::Piecewise { var, branches } => {
+                    for br in branches {
+                        let [d0, d1] = br.domain;
+                        push_finite(hard_xs, d0);
+                        push_finite(hard_xs, d1);
+                        let bound = br.expr.bind_1(params, var);
+                        let steps = 48usize;
+                        for i in 0..=steps {
+                            let x = d0 + (d1 - d0) * (i as f64 / steps as f64);
+                            let y = bound.eval(x);
+                            if y.is_finite() && y.abs() <= 1e5 {
+                                push_finite(curve_xs, x);
+                                push_finite(curve_ys, y);
+                            }
+                        }
+                    }
+                }
+                EvaluatedNode::Interval { lo, hi, level, .. } => {
+                    if let Some(v) = lo {
+                        push_finite(hard_xs, *v);
+                    }
+                    if let Some(v) = hi {
+                        push_finite(hard_xs, *v);
+                    }
+                    push_finite(hard_ys, *level);
+                    push_finite(hard_ys, 0.0);
+                }
+                EvaluatedNode::Function { expr, var, domain } => {
+                    if let Some([d0, d1]) = domain {
+                        let lo = if let Some(xr) = explicit_x_range {
+                            d0.max(xr[0])
+                        } else if !self.viewport.auto_x {
+                            d0.max(self.viewport.x_range[0])
+                        } else if seed_tf.x_scale == AxisScale::Log10 && *d0 <= 0.0 {
+                            (*d1 * 1e-4).max(1e-6)
+                        } else {
+                            *d0
+                        };
+                        let hi = if let Some(xr) = explicit_x_range {
+                            d1.min(xr[1])
+                        } else if !self.viewport.auto_x {
+                            d1.min(self.viewport.x_range[1])
+                        } else {
+                            *d1
+                        };
+                        if lo < hi {
+                            push_axis_val(hard_xs, lo, seed_tf.x_scale);
+                            push_axis_val(hard_xs, hi, seed_tf.x_scale);
+                            sample_func_into(
+                                expr,
+                                var,
+                                [lo, hi],
+                                (seed_tf.x_scale, seed_tf.y_scale),
+                                params,
+                                curve_xs,
+                                curve_ys,
+                            );
+                        }
+                    } else {
+                        deferred_unbounded_funcs.push((expr.clone(), var.clone()));
+                    }
+                }
+                EvaluatedNode::Implicit(expr) => {
+                    let xr = if self.viewport.auto_x {
+                        [-6.0, 6.0]
+                    } else {
+                        self.viewport.x_range
+                    };
+                    let yr = if self.viewport.auto_y {
+                        [-6.0, 6.0]
+                    } else {
+                        self.viewport.y_range
+                    };
+                    let bound = expr.bind_2(params, "x", "y");
+                    let n = 36usize;
+                    for ix in 0..n {
+                        let x0 = xr[0] + (xr[1] - xr[0]) * (ix as f64 / n as f64);
+                        let x1 = xr[0] + (xr[1] - xr[0]) * ((ix + 1) as f64 / n as f64);
+                        for iy in 0..n {
+                            let y0 = yr[0] + (yr[1] - yr[0]) * (iy as f64 / n as f64);
+                            let y1 = yr[0] + (yr[1] - yr[0]) * ((iy + 1) as f64 / n as f64);
+                            let vals = [
+                                bound.eval(x0, y0),
+                                bound.eval(x1, y0),
+                                bound.eval(x1, y1),
+                                bound.eval(x0, y1),
+                            ];
+                            if vals.iter().all(|v| v.is_finite()) {
+                                let has_pos = vals.iter().any(|v| *v >= 0.0);
+                                let has_neg = vals.iter().any(|v| *v <= 0.0);
+                                if has_pos && has_neg {
+                                    curve_xs.push(0.5 * (x0 + x1));
+                                    curve_ys.push(0.5 * (y0 + y1));
+                                }
+                            }
+                        }
+                    }
+                }
+                EvaluatedNode::Contour { expr, levels } => {
+                    let xr = if self.viewport.auto_x {
+                        [-6.0, 6.0]
+                    } else {
+                        self.viewport.x_range
+                    };
+                    let yr = if self.viewport.auto_y {
+                        [-6.0, 6.0]
+                    } else {
+                        self.viewport.y_range
+                    };
+                    let bound = expr.bind_2(params, "x", "y");
+                    let n = 32usize;
+                    for ix in 0..n {
+                        let x0 = xr[0] + (xr[1] - xr[0]) * (ix as f64 / n as f64);
+                        let x1 = xr[0] + (xr[1] - xr[0]) * ((ix + 1) as f64 / n as f64);
+                        for iy in 0..n {
+                            let y0 = yr[0] + (yr[1] - yr[0]) * (iy as f64 / n as f64);
+                            let y1 = yr[0] + (yr[1] - yr[0]) * ((iy + 1) as f64 / n as f64);
+                            let vals = [
+                                bound.eval(x0, y0),
+                                bound.eval(x1, y0),
+                                bound.eval(x1, y1),
+                                bound.eval(x0, y1),
+                            ];
+                            if vals.iter().all(|v| v.is_finite()) {
+                                for &lv in levels {
+                                    if vals.iter().any(|v| *v >= lv)
+                                        && vals.iter().any(|v| *v <= lv)
+                                    {
+                                        curve_xs.push(0.5 * (x0 + x1));
+                                        curve_ys.push(0.5 * (y0 + y1));
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                EvaluatedNode::OdeCurve { points } => {
+                    for p in points {
+                        if !p.x.is_finite() || !p.y.is_finite() {
+                            continue;
+                        }
+                        if seed_tf.x_scale == AxisScale::Log10 && p.x <= 0.0 {
+                            continue;
+                        }
+                        if seed_tf.y_scale == AxisScale::Log10 && p.y <= 0.0 {
+                            continue;
+                        }
+                        push_axis_val(curve_xs, p.x, seed_tf.x_scale);
+                        push_axis_val(curve_ys, p.y, seed_tf.y_scale);
+                    }
+                }
+                EvaluatedNode::SlopeField { .. }
+                | EvaluatedNode::VectorField { .. }
+                | EvaluatedNode::Point3d(_)
+                | EvaluatedNode::Segment3d { .. }
+                | EvaluatedNode::Polygon3d { .. }
+                | EvaluatedNode::Solid3d(_)
+                | EvaluatedNode::Surface3d(_)
+                | EvaluatedNode::Curve3d { .. }
+                | EvaluatedNode::Projection3d { .. }
+                | EvaluatedNode::RightAngle3d { .. } => {}
+                EvaluatedNode::RiemannSum { quads, .. } => {
+                    for q in quads {
+                        for p in q {
+                            push_xy(hard_xs, hard_ys, p.x, p.y);
+                        }
+                    }
+                }
+                EvaluatedNode::ScanArrow { segments } => {
+                    for (a, b) in segments {
+                        push_xy(hard_xs, hard_ys, a.x, a.y);
+                        push_xy(hard_xs, hard_ys, b.x, b.y);
+                    }
+                }
+                EvaluatedNode::StemPlot { points } => {
+                    push_finite(hard_ys, 0.0);
+                    for p in points {
+                        push_xy(hard_xs, hard_ys, p.x, p.y);
+                    }
+                }
+                EvaluatedNode::StepPlot { points, domain } => {
+                    push_finite(hard_xs, domain[0]);
+                    push_finite(hard_xs, domain[1]);
+                    push_finite(hard_ys, 0.0);
+                    for p in points {
+                        push_xy(hard_xs, hard_ys, p.x, p.y);
+                    }
+                }
+                EvaluatedNode::DataSeries { points } => {
+                    for (p, y_err) in points {
+                        if !p.x.is_finite() || !p.y.is_finite() {
+                            continue;
+                        }
+                        if seed_tf.x_scale == AxisScale::Log10 && p.x <= 0.0 {
+                            continue;
+                        }
+                        if seed_tf.y_scale == AxisScale::Log10 && p.y <= 0.0 {
+                            continue;
+                        }
+                        push_axis_val(hard_xs, p.x, seed_tf.x_scale);
+                        push_axis_val(hard_ys, p.y, seed_tf.y_scale);
+                        if let Some(err) = y_err {
+                            let lo = p.y - *err;
+                            if seed_tf.y_scale != AxisScale::Log10 || lo > 0.0 {
+                                push_axis_val(hard_ys, lo, seed_tf.y_scale);
+                            }
+                            push_axis_val(hard_ys, p.y + *err, seed_tf.y_scale);
+                        }
+                    }
+                }
             }
+        }
+    }
+
+    fn resolve_auto_3d(&mut self) {
+        let Some(mut cam) = self.camera3d.clone() else {
+            return;
+        };
+        let param_steps: Vec<figra_scene::StepSpec> = self
+            .compiled
+            .scene
+            .steps
+            .iter()
+            .filter(|s| !s.params.is_empty())
+            .cloned()
+            .collect();
+        let mut pts = Vec::new();
+        if param_steps.is_empty() {
+            self.collect_auto_3d_points(&mut pts);
+        } else {
+            let saved_step_params = std::mem::take(&mut self.step_param_overrides);
+            let saved_user_params = std::mem::take(&mut self.param_overrides);
+            let tf = ViewportTransform::from_viewport(&self.viewport);
+            self.dirty_nodes = self.compiled.topo_order.iter().cloned().collect();
+            let _ = self.evaluate_dirty_nodes(&tf);
+            self.collect_auto_3d_points(&mut pts);
+            for spec in &param_steps {
+                self.step_param_overrides = spec
+                    .params
+                    .iter()
+                    .map(|ov| (ov.param.clone(), ov.value))
+                    .collect();
+                self.dirty_nodes = self.compiled.topo_order.iter().cloned().collect();
+                let _ = self.evaluate_dirty_nodes(&tf);
+                self.collect_auto_3d_points(&mut pts);
+            }
+            self.step_param_overrides = saved_step_params;
+            self.param_overrides = saved_user_params;
+            self.dirty_nodes = self.compiled.topo_order.iter().cloned().collect();
+            let _ = self.evaluate_dirty_nodes(&tf);
         }
         if pts.is_empty() {
             cam.auto_fit = false;
@@ -567,6 +745,54 @@ impl SceneSession {
         cam.zoom = zoom_x.min(zoom_y).clamp(0.25, 8.0);
         cam.auto_fit = false;
         self.camera3d = Some(cam);
+    }
+
+    fn collect_auto_3d_points(&self, pts: &mut Vec<Vec3>) {
+        for node in &self.compiled.scene.nodes {
+            if !self.is_node_framable(node) {
+                continue;
+            }
+            match self.geo_cache.get(&node.id) {
+                Some(EvaluatedNode::Point3d(v)) => pts.push(*v),
+                Some(EvaluatedNode::Segment3d { a, b }) => {
+                    pts.push(*a);
+                    pts.push(*b);
+                }
+                Some(EvaluatedNode::Polygon3d { vertices }) => pts.extend_from_slice(vertices),
+                Some(EvaluatedNode::Solid3d(mesh)) => pts.extend_from_slice(&mesh.vertices),
+                Some(EvaluatedNode::Surface3d(mesh)) => pts.extend_from_slice(&mesh.vertices),
+                Some(EvaluatedNode::Curve3d { segments }) => {
+                    for seg in segments {
+                        pts.extend_from_slice(seg);
+                    }
+                }
+                Some(EvaluatedNode::Projection3d {
+                    polygons,
+                    polylines,
+                    point,
+                    ..
+                }) => {
+                    for poly in polygons {
+                        pts.extend_from_slice(poly);
+                    }
+                    for line in polylines {
+                        pts.extend_from_slice(line);
+                    }
+                    if let Some(p) = point {
+                        pts.push(*p);
+                    }
+                }
+                Some(EvaluatedNode::RightAngle3d {
+                    vertex,
+                    p1,
+                    corner,
+                    p2,
+                }) => {
+                    pts.extend_from_slice(&[*vertex, *p1, *corner, *p2]);
+                }
+                _ => {}
+            }
+        }
     }
 }
 

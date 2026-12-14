@@ -33,7 +33,8 @@ pub use node::{
     CurveBound, DataPoint, ExtremaMode, InequalityConstraint, InequalityOp, InfBound,
     IntersectionSelector, IntervalBound, LineDef, LineRef, LineSpan, LineSpanKeyword, NodeKind,
     PiecewiseBranch, Plane3d, Point3dDef, PointDef, PolarBound, RevolveAxis, RiemannMode,
-    ScanDirection, SceneNode, Solid3dDef, StepSpec, Surface3dDef, TangentAt, TangentAtTagged,
+    ScanDirection, SceneNode, SeriesInterpolation, Solid3dDef, StepCameraOverride,
+    StepParamOverride, StepRangeOverride, StepSpec, Surface3dDef, TangentAt, TangentAtTagged,
     VecEndpoint2d, VecEndpoint3d,
 };
 use serde::{Deserialize, Serialize};
@@ -309,6 +310,7 @@ mod tests {
                 interactive: false,
                 z_index: 0,
                 step: None,
+                step_end: None,
                 kind: NodeKind::Segment {
                     a: VecEndpoint2d::World([ExprOrNum::Num(f64::NAN), ExprOrNum::Num(0.0)]),
                     b: VecEndpoint2d::World([ExprOrNum::Num(1.0), ExprOrNum::Num(1.0)]),
@@ -340,6 +342,7 @@ mod tests {
                 interactive: false,
                 z_index: 0,
                 step: None,
+                step_end: None,
                 kind: NodeKind::Segment3d {
                     a: VecEndpoint3d::World([
                         ExprOrNum::Num(0.0),
@@ -378,6 +381,7 @@ mod tests {
                     interactive: false,
                     z_index: 0,
                     step: None,
+                    step_end: None,
                     kind: NodeKind::Point {
                         def: PointDef::Free {
                             x: ExprOrNum::Num(0.0),
@@ -394,6 +398,7 @@ mod tests {
                     interactive: false,
                     z_index: 0,
                     step: None,
+                    step_end: None,
                     kind: NodeKind::RiemannSum {
                         curve: NodeId::new("P"),
                         x_range: [ScalarRef::Num(0.0), ScalarRef::Num(1.0)],
@@ -450,6 +455,7 @@ mod tests {
                 interactive: false,
                 z_index: 0,
                 step: None,
+                step_end: None,
                 kind: NodeKind::Point {
                     def: PointDef::Free {
                         x: ExprOrNum::Num(0.0),
@@ -496,6 +502,7 @@ mod tests {
                 interactive: false,
                 z_index: 0,
                 step: None,
+                step_end: None,
                 kind: NodeKind::FunctionPlot {
                     expr: "x".to_owned(),
                     var: None,
@@ -534,6 +541,7 @@ mod tests {
                 interactive: false,
                 z_index: 0,
                 step: None,
+                step_end: None,
                 kind: NodeKind::PiecewisePlot {
                     var: None,
                     branches,
@@ -556,6 +564,7 @@ mod tests {
             interactive: false,
             z_index: 0,
             step: None,
+            step_end: None,
             kind: NodeKind::Surface3d {
                 def: Surface3dDef::Explicit {
                     z_expr: "x^2 + y^2".to_owned(),
@@ -690,6 +699,88 @@ mod tests {
         assert!(matches!(
             Scene::from_json_str(&bad_title).unwrap().validate(),
             Err(SceneError::LimitExceeded(_))
+        ));
+
+        // step_end < step is rejected
+        let mut bad_lifetime = scene.clone();
+        bad_lifetime.nodes[0].step = Some(3);
+        bad_lifetime.nodes[0].step_end = Some(1);
+        assert!(matches!(
+            bad_lifetime.validate(),
+            Err(SceneError::InvalidNode { .. })
+        ));
+        assert!(!bad_lifetime.nodes[0].is_active_at_step(2));
+
+        // NodeKind::is_active_at_step checks
+        let mut bounded = scene.nodes[0].clone();
+        bounded.step = Some(1);
+        bounded.step_end = Some(2);
+        assert!(bounded.is_active_at_step(1));
+        assert!(bounded.is_active_at_step(2));
+        assert!(!bounded.is_active_at_step(3));
+        assert_eq!(bounded.max_step_ref(), Some(2));
+    }
+
+    #[test]
+    fn step_frame_overrides_validate_and_round_trip() {
+        let json = r#"{
+            "viewport": { "width": 500, "height": 360, "x_range": [0.1, 10], "y_range": [-3, 3] },
+            "axes": { "x_scale": "log10", "y_scale": "linear" },
+            "steps": [
+                {
+                    "step": 1,
+                    "title": "Negative a",
+                    "params": [{ "param": "a", "value": -1.0 }],
+                    "range": { "x_range": [0.2, 20.0], "y_range": [-2.0, 4.0] },
+                    "camera": { "yaw_deg": -35.0, "pitch_deg": 20.0, "zoom": 1.25 }
+                }
+            ],
+            "nodes": [
+                { "id": "a", "kind": "param", "value": 1.0 },
+                { "id": "f", "kind": "function_plot", "expr": "a*x" }
+            ]
+        }"#;
+        let scene = Scene::from_json_str(json).expect("valid overrides json");
+        scene.validate().expect("overrides validate");
+        let ser = serde_json::to_string(&scene).unwrap();
+        assert_eq!(Scene::from_json_str(&ser).unwrap(), scene);
+
+        // Non-param node in step.params is rejected
+        let bad_non_param = json.replace(r#""param": "a""#, r#""param": "f""#);
+        assert!(matches!(
+            Scene::from_json_str(&bad_non_param).unwrap().validate(),
+            Err(SceneError::InvalidNode { .. })
+        ));
+
+        // Unknown param node in step.params is rejected
+        let bad_missing = json.replace(r#""param": "a""#, r#""param": "missing""#);
+        assert!(matches!(
+            Scene::from_json_str(&bad_missing).unwrap().validate(),
+            Err(SceneError::UnknownNodeRef { .. })
+        ));
+
+        // Duplicate param in same step is rejected
+        let bad_dup_param = json.replace(
+            r#"[{ "param": "a", "value": -1.0 }]"#,
+            r#"[{ "param": "a", "value": -1.0 }, { "param": "a", "value": 2.0 }]"#,
+        );
+        assert!(matches!(
+            Scene::from_json_str(&bad_dup_param).unwrap().validate(),
+            Err(SceneError::InvalidNode { .. })
+        ));
+
+        // Non-positive x_range on log10 axis is rejected
+        let bad_log_range = json.replace(r#"[0.2, 20.0]"#, r#"[-1.0, 20.0]"#);
+        assert!(matches!(
+            Scene::from_json_str(&bad_log_range).unwrap().validate(),
+            Err(SceneError::InvalidNode { .. })
+        ));
+
+        // Non-positive zoom is rejected
+        let bad_zoom = json.replace(r#""zoom": 1.25"#, r#""zoom": 0.0"#);
+        assert!(matches!(
+            Scene::from_json_str(&bad_zoom).unwrap().validate(),
+            Err(SceneError::InvalidNode { .. })
         ));
     }
 

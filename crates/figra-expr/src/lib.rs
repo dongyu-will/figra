@@ -8,10 +8,12 @@ pub mod implicit;
 pub mod lexer;
 mod marching;
 pub mod normalize;
+pub mod ode;
 pub mod parser;
 pub mod region;
 mod rpn;
 pub mod sampler;
+pub mod spline;
 
 pub use ast::{BinaryOp, BuiltinFunc, Expr, UnaryOp};
 pub use calculus::{
@@ -20,11 +22,13 @@ pub use calculus::{
 };
 pub use dual::Jet2;
 pub use eval::{
-    BoundExpr1, BoundExpr2, EvalEnv, eval_expr, eval_with_map, eval_with_var, eval_with_xy,
+    BoundExpr1, BoundExpr2, BoundExpr3, EvalEnv, eval_expr, eval_with_map, eval_with_var,
+    eval_with_xy,
 };
-pub use implicit::{sample_implicit, sample_implicit_with_grad};
+pub use implicit::{sample_contours_with_grad, sample_implicit, sample_implicit_with_grad};
 pub use lexer::ExprError;
 pub use normalize::normalize_expr;
+pub use ode::integrate_ode_2d;
 pub use region::{
     LinearCoeffs, clip_polygon_half_plane, inspect_linear_xy, sample_inequality_regions,
 };
@@ -32,6 +36,7 @@ pub use sampler::{
     SampleOutput, SamplePoint, SamplerConfig, sample_function, sample_function_counted,
     sample_parametric, sample_parametric_counted, sample_polar, sample_polar_counted,
 };
+pub use spline::{sample_catmull_rom_spline, sample_monotone_cubic_spline, sample_smooth_curve};
 
 use eval::{eval_program_env, eval_program_map};
 use rpn::RpnProgram;
@@ -68,6 +73,16 @@ impl CompiledExpr {
         var_b: &str,
     ) -> BoundExpr2<'a> {
         BoundExpr2::new(&self.rpn, base_vars, var_a, var_b)
+    }
+
+    pub fn bind_3<'a>(
+        &'a self,
+        base_vars: &HashMap<String, f64>,
+        var_a: &str,
+        var_b: &str,
+        var_c: &str,
+    ) -> BoundExpr3<'a> {
+        BoundExpr3::new(&self.rpn, base_vars, var_a, var_b, var_c)
     }
 
     pub fn eval(&self, env: &EvalEnv<'_>) -> f64 {
@@ -1030,5 +1045,52 @@ mod tests {
                 .sum::<usize>(),
             64
         );
+    }
+
+    #[test]
+    fn contours_multi_level_circles_and_hyperbolas() {
+        let empty = HashMap::new();
+        let circ_expr = CompiledExpr::parse("x^2 + y^2").unwrap();
+        let bc = circ_expr.bind_2(&empty, "x", "y");
+        let circ_levels = sample_contours_with_grad(
+            &|x, y| bc.eval(x, y),
+            &|x, y| bc.eval_grad(x, y),
+            &[1.0, 4.0],
+            [-2.5, 2.5],
+            [-2.5, 2.5],
+            32,
+            32,
+        );
+        assert_eq!(circ_levels.len(), 2);
+        assert_eq!(circ_levels[0].0, 1.0);
+        assert_eq!(circ_levels[0].1.len(), 1);
+        for p in &circ_levels[0].1[0] {
+            assert!((p.x * p.x + p.y * p.y - 1.0).abs() < 1e-6);
+        }
+        assert_eq!(circ_levels[1].0, 4.0);
+        assert_eq!(circ_levels[1].1.len(), 1);
+        for p in &circ_levels[1].1[0] {
+            assert!((p.x * p.x + p.y * p.y - 4.0).abs() < 1e-5);
+        }
+
+        let hyp_expr = CompiledExpr::parse("x * y").unwrap();
+        let bh = hyp_expr.bind_2(&empty, "x", "y");
+        let hyp_levels = sample_contours_with_grad(
+            &|x, y| bh.eval(x, y),
+            &|x, y| bh.eval_grad(x, y),
+            &[-1.0, 1.0],
+            [-3.0, 3.0],
+            [-3.0, 3.0],
+            32,
+            32,
+        );
+        assert_eq!(hyp_levels.len(), 2);
+        assert_eq!(hyp_levels[0].1.len(), 2);
+        assert_eq!(hyp_levels[1].1.len(), 2);
+
+        let ode_expr = CompiledExpr::parse("a*x - b*y + t").unwrap();
+        let vars = HashMap::from([("a".to_owned(), 2.0), ("b".to_owned(), 3.0)]);
+        let b3 = ode_expr.bind_3(&vars, "x", "y", "t");
+        assert!((b3.eval(4.0, 1.0, 0.5) - 5.5).abs() < 1e-12);
     }
 }

@@ -168,6 +168,8 @@ pub(crate) fn audit_render(
                 | NodeKind::StemPlot { .. }
                 | NodeKind::StepPlot { .. }
                 | NodeKind::DataSeries { .. }
+                | NodeKind::OdeCurve { .. }
+                | NodeKind::ContourPlot { .. }
                 | NodeKind::Segment {
                     arrow_end: true,
                     ..
