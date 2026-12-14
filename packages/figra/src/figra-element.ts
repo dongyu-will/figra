@@ -1,9 +1,21 @@
-import { triggerBlobDownload, triggerSvgDownload } from './export.js';
+import katex from 'katex';
+import { paintDisplayListGeometry } from './canvas-renderer.js';
+import {
+  resolveStoryboardColumns,
+  storyboardFramesToSvg,
+  triggerBlobDownload,
+  triggerSvgDownload,
+} from './export.js';
 import { FigraView } from './figra-view.js';
 import { KatexMeasurer } from './katex-measurer.js';
 import { openFigraLightbox, type FigraLightboxHandle } from './lightbox.js';
+import { renderMathText } from './math-text.js';
+import { resolveColor } from './palette.js';
+import { ensureFigraBaseStyles } from './styles.js';
 import { observeHostTheme, resolveHostTheme } from './theme.js';
+import { getFigraPluginRevision } from './plugins.js';
 import type {
+  DiagramLayout,
   DisplayList,
   ExportPngOptions,
   ExportSvgOptions,
@@ -11,6 +23,7 @@ import type {
   LabelVisibility,
   ParamDef,
   SceneJson,
+  StoryboardFrameInput,
   TeachingState,
   ThemeMode,
   ThemePreference,
@@ -45,6 +58,16 @@ function parseStepControlsAttr(raw: string | null): 'auto' | boolean {
   const trimmed = raw.trim().toLowerCase();
   if (trimmed === 'auto') return 'auto';
   return trimmed !== 'false';
+}
+
+function parseLayoutAttr(raw: string | null): DiagramLayout {
+  return raw?.trim().toLowerCase() === 'storyboard' ? 'storyboard' : 'single';
+}
+
+function parseColumnsAttr(raw: string | null): number | null {
+  if (raw === null) return null;
+  const n = Number.parseInt(raw.trim(), 10);
+  return Number.isFinite(n) && n >= 1 ? Math.min(6, n) : null;
 }
 
 export interface FigraRuntime {
@@ -144,6 +167,8 @@ export class FigraDiagramElement extends BaseHTMLElement {
       'highlight',
       'step-controls',
       'click-highlight',
+      'layout',
+      'columns',
     ];
   }
 
@@ -152,7 +177,13 @@ export class FigraDiagramElement extends BaseHTMLElement {
   private viewScene: SceneJson | null = null;
   private activeRuntime: FigraRuntime | null = null;
   private resolvedScene: SceneJson | null = null;
-  private compiledDslCache: { runtime: FigraRuntime; dsl: string; scene: SceneJson } | null = null;
+  private storyboardFrames: StoryboardFrameInput[] | null = null;
+  private compiledDslCache: {
+    runtime: FigraRuntime;
+    dsl: string;
+    pluginRevision: number;
+    scene: SceneJson;
+  } | null = null;
 
   private _scene: SceneJson | null = null;
   private _dsl: string | null = null;
@@ -175,6 +206,8 @@ export class FigraDiagramElement extends BaseHTMLElement {
   private _declarativeHighlight: string[] = [];
   private _stepControls: 'auto' | boolean = 'auto';
   private _clickHighlight = false;
+  private _layout: DiagramLayout = 'single';
+  private _columns: number | null = null;
 
   private renderSeq = 0;
   private containerMeasuredWidth: number | null = null;
@@ -359,7 +392,11 @@ export class FigraDiagramElement extends BaseHTMLElement {
     const next = Boolean(value);
     if (this._transparent !== next) {
       this._transparent = next;
-      this.view?.setTransparent(next);
+      if (this._layout === 'storyboard') {
+        void this.scheduleRender();
+      } else {
+        this.view?.setTransparent(next);
+      }
     }
   }
 
@@ -371,7 +408,41 @@ export class FigraDiagramElement extends BaseHTMLElement {
     const next = normalizeLabelVisibility(value);
     if (this._labels !== next) {
       this._labels = next;
-      this.view?.setLabels(next);
+      if (this._layout === 'storyboard') {
+        void this.scheduleRender();
+      } else {
+        this.view?.setLabels(next);
+      }
+    }
+  }
+
+  get layout(): DiagramLayout {
+    return this._layout;
+  }
+
+  set layout(value: DiagramLayout) {
+    const next: DiagramLayout = value === 'storyboard' ? 'storyboard' : 'single';
+    if (this._layout !== next) {
+      this._layout = next;
+      this.resetViewDom();
+      void this.scheduleRender();
+    }
+  }
+
+  get columns(): number | null {
+    return this._columns;
+  }
+
+  set columns(value: number | null) {
+    const next =
+      value !== null && Number.isFinite(value) && value >= 1
+        ? Math.min(6, Math.trunc(value))
+        : null;
+    if (this._columns !== next) {
+      this._columns = next;
+      if (this._layout === 'storyboard') {
+        void this.scheduleRender();
+      }
     }
   }
 
@@ -465,7 +536,13 @@ export class FigraDiagramElement extends BaseHTMLElement {
   }
 
   getLastDisplayList(): DisplayList | null {
-    return this.view?.getLastDisplayList() ?? null;
+    if (this.view) {
+      return this.view.getLastDisplayList();
+    }
+    if (this.storyboardFrames && this.storyboardFrames.length > 0) {
+      return this.storyboardFrames[this.storyboardFrames.length - 1].displayList;
+    }
+    return null;
   }
 
   setCamera3DPreview(yawDeg: number, pitchDeg: number, zoom: number): DisplayList | null {
@@ -612,6 +689,14 @@ export class FigraDiagramElement extends BaseHTMLElement {
   }
 
   exportSvg(options?: ExportSvgOptions): string | null {
+    if (this.storyboardFrames && this.storyboardFrames.length > 0) {
+      return storyboardFramesToSvg(this.storyboardFrames, {
+        ...options,
+        labels: options?.labels ?? this._labels,
+        background: options?.background ?? !this._transparent,
+        columns: this._columns ?? undefined,
+      });
+    }
     return this.view ? this.view.exportSvg(options) : null;
   }
 
@@ -735,6 +820,12 @@ export class FigraDiagramElement extends BaseHTMLElement {
       case 'click-highlight':
         this.clickHighlight = newVal !== null && newVal !== 'false';
         break;
+      case 'layout':
+        this.layout = parseLayoutAttr(newVal);
+        break;
+      case 'columns':
+        this.columns = parseColumnsAttr(newVal);
+        break;
     }
   }
 
@@ -744,6 +835,7 @@ export class FigraDiagramElement extends BaseHTMLElement {
     this.stepBar?.remove();
     this.stepBar = null;
     this.stepBarRefs = null;
+    this.storyboardFrames = null;
     this.view?.dispose();
     this.view = null;
     this.viewRuntime = null;
@@ -763,6 +855,10 @@ export class FigraDiagramElement extends BaseHTMLElement {
     this.stopThemeObserver = null;
       if (this._theme === 'auto' && this.isConnected) {
       this.stopThemeObserver = observeHostTheme(this, (resolved) => {
+        if (this._layout === 'storyboard' && this.storyboardFrames) {
+          void this.scheduleRender();
+          return;
+        }
         if (!this.view) return;
         const dl = this.view.setTheme(resolved);
         if (dl) {
@@ -1074,15 +1170,17 @@ export class FigraDiagramElement extends BaseHTMLElement {
 
       let scene: SceneJson | null = targetScene;
       if (!scene && targetDsl !== null) {
+        const pluginRevision = getFigraPluginRevision();
         if (
           this.compiledDslCache &&
           this.compiledDslCache.runtime === runtime &&
-          this.compiledDslCache.dsl === targetDsl
+          this.compiledDslCache.dsl === targetDsl &&
+          this.compiledDslCache.pluginRevision === pluginRevision
         ) {
           scene = this.compiledDslCache.scene;
         } else {
           scene = runtime.wasm.compileDsl(targetDsl);
-          this.compiledDslCache = { runtime, dsl: targetDsl, scene };
+          this.compiledDslCache = { runtime, dsl: targetDsl, pluginRevision, scene };
         }
       }
       if (!scene) {
@@ -1093,6 +1191,22 @@ export class FigraDiagramElement extends BaseHTMLElement {
       const resolvedTheme = this.getResolvedTheme();
       const effectiveWidth = this.computeEffectiveWidth(scene);
 
+      if (this._layout === 'storyboard') {
+        const sbDl = this.renderStoryboardGrid(runtime, scene, resolvedTheme);
+        if (sbDl) {
+          this.viewScene = scene;
+          this.dispatchEvent(
+            new CustomEvent<DisplayList>('figra-rendered', {
+              detail: sbDl,
+              bubbles: true,
+              composed: true,
+            }),
+          );
+          return;
+        }
+      }
+
+      this.storyboardFrames = null;
       let dl: DisplayList;
       if (!this.view || this.viewRuntime !== runtime) {
         this.resetViewDom();
@@ -1152,6 +1266,158 @@ export class FigraDiagramElement extends BaseHTMLElement {
       if (seq === this.renderSeq) {
         this.emitError(err);
       }
+    }
+  }
+
+  private renderStoryboardGrid(
+    runtime: FigraRuntime,
+    scene: SceneJson,
+    resolvedTheme: ThemeMode,
+  ): DisplayList | null {
+    ensureFigraBaseStyles();
+    const baseW = Math.max(180, scene.viewport?.width ?? 560);
+    const baseH = Math.max(120, scene.viewport?.height ?? 360);
+    const aspect = baseH / baseW;
+
+    const { session, labels } = runtime.wasm.createSession(scene, {
+      theme: resolvedTheme,
+    });
+    try {
+      if (!session.hasTeachingSupport()) {
+        return null;
+      }
+      const initialState = session.getTeachingState();
+      if (initialState.max_step <= 0) {
+        return null;
+      }
+
+      let cols = resolveStoryboardColumns(initialState.max_step, this._columns);
+      const gapPx = 14;
+      const minCellW = 160;
+      const availW =
+        this._width ??
+        (this._responsive !== false && this.containerMeasuredWidth !== null
+          ? this.containerMeasuredWidth
+          : cols === 1
+            ? baseW
+            : Math.min(cols * 380, 1080));
+      while (cols > 1 && Math.floor((availW - gapPx * (cols - 1)) / cols) < minCellW) {
+        cols -= 1;
+      }
+      const cellW = Math.max(140, Math.floor((availW - gapPx * (cols - 1)) / cols));
+      const cellH =
+        this._height !== null
+          ? this._height
+          : Math.max(120, Math.round(cellW * aspect));
+
+      const vp = {
+        ...scene.viewport,
+        width: cellW,
+        height: cellH,
+      };
+      const updatedLabels = session.setViewport(vp);
+      const allReqs = [...labels, ...updatedLabels];
+      if (allReqs.length > 0) {
+        session.setMetrics(runtime.measurer.measureAll(allReqs));
+      }
+
+      this.resetViewDom();
+      const grid = document.createElement('div');
+      grid.className = 'figra-storyboard';
+      grid.dataset.figraTheme = resolvedTheme;
+      grid.dataset.figraTransparent = this._transparent ? 'true' : 'false';
+      grid.style.setProperty('--figra-sb-bg', resolveColor('canvas_bg', resolvedTheme));
+      grid.style.setProperty('--figra-sb-border', resolveColor('grid', resolvedTheme));
+      grid.style.setProperty('--figra-sb-text', resolveColor('label_text', resolvedTheme));
+      grid.style.setProperty('--figra-sb-badge-bg', resolveColor('primary_curve', resolvedTheme));
+      grid.style.setProperty('--figra-sb-badge-fg', resolveColor('point_stroke', resolvedTheme));
+      grid.style.gridTemplateColumns = `repeat(${cols}, minmax(0, ${cellW}px))`;
+
+      const frames: StoryboardFrameInput[] = [];
+      const dpr = Math.max(window.devicePixelRatio || 1, 1);
+
+      for (let stepNum = 1; stepNum <= initialState.max_step; stepNum += 1) {
+        session.setActiveStep(stepNum, true);
+        const dl = session.render();
+        const stepInfo = initialState.steps.find((s) => s.step === stepNum);
+        const title = stepInfo?.title ?? null;
+        frames.push({ step: stepNum, title, displayList: dl });
+
+        const panel = document.createElement('div');
+        panel.className = 'figra-storyboard-panel';
+
+        const header = document.createElement('div');
+        header.className = 'figra-storyboard-header';
+        const badge = document.createElement('span');
+        badge.className = 'figra-storyboard-badge';
+        badge.textContent = String(stepNum);
+        const titleEl = document.createElement('span');
+        titleEl.className = 'figra-storyboard-title';
+        renderMathText(titleEl, title && title.trim() ? title : `Step ${stepNum}`);
+        header.append(badge, titleEl);
+
+        const stage = document.createElement('div');
+        stage.className = 'figra-storyboard-stage figra-view';
+        stage.dataset.figraTheme = resolvedTheme;
+        stage.dataset.figraTransparent = this._transparent ? 'true' : 'false';
+        stage.style.width = `${dl.width}px`;
+        stage.style.height = `${dl.height}px`;
+
+        const canvas = document.createElement('canvas');
+        canvas.style.display = 'block';
+        canvas.width = Math.round(dl.width * dpr);
+        canvas.height = Math.round(dl.height * dpr);
+        canvas.style.width = `${dl.width}px`;
+        canvas.style.height = `${dl.height}px`;
+        const ctx = canvas.getContext('2d');
+        if (ctx) {
+          ctx.save();
+          ctx.scale(dpr, dpr);
+          if (this._transparent) {
+            ctx.clearRect(0, 0, dl.width, dl.height);
+          } else {
+            ctx.fillStyle = resolveColor(dl.background, dl.theme);
+            ctx.fillRect(0, 0, dl.width, dl.height);
+          }
+          paintDisplayListGeometry(ctx, dl, {
+            transparent: this._transparent,
+            labels: this._labels,
+          });
+          ctx.restore();
+        }
+
+        const overlay = document.createElement('div');
+        overlay.className = 'figra-labels';
+        for (const item of dl.items) {
+          if (item.kind !== 'math_label') continue;
+          if (this._labels === 'none' || (this._labels === 'axes' && item.source !== null)) {
+            continue;
+          }
+          const lbl = document.createElement('div');
+          lbl.className = 'figra-label';
+          lbl.style.transform = `translate3d(${item.box_rect.x}px, ${item.box_rect.y}px, 0)`;
+          lbl.style.fontSize = `${item.font_size}px`;
+          lbl.style.color = resolveColor(item.color, dl.theme);
+          lbl.style.opacity = String(item.opacity ?? 1);
+          lbl.dataset.latex = item.latex;
+          lbl.innerHTML = katex.renderToString(item.latex, {
+            throwOnError: false,
+            displayMode: false,
+            output: 'html',
+          });
+          overlay.appendChild(lbl);
+        }
+
+        stage.append(canvas, overlay);
+        panel.append(header, stage);
+        grid.appendChild(panel);
+      }
+
+      this.storyboardFrames = frames;
+      this.appendChild(grid);
+      return frames[frames.length - 1]?.displayList ?? null;
+    } finally {
+      session.dispose();
     }
   }
 

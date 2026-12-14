@@ -13,7 +13,14 @@ export interface DslStudioHandle {
   setTheme: (theme: ThemeMode) => void;
 }
 
-const PRESET_CATEGORIES: PresetCategory[] = ['featured', 'stem', 'math', 'geometry'];
+const PRESET_CATEGORIES: PresetCategory[] = [
+  'featured',
+  'high_school',
+  'disciplines',
+  'stem',
+  'math',
+  'geometry',
+];
 
 export function renderDslStudio(options: {
   galleryEl: HTMLElement;

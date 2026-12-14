@@ -81,6 +81,30 @@ export const BENCHMARK_TITLES_ZH: Record<string, string> = {
   stem_10_pole_zero_map: '控制理论 · s 平面零极点图',
   stem_11_experimental_fit: '实验科学 · 数据拟合与误差棒',
   stem_12_spring_mass_oscillator: '力学 · 弹簧振子与墙壁地面',
+  disc_01_rc_circuit: '电路 · RC 串联回路（电池/电阻/电容）',
+  disc_02_convex_lens_optics: '光学 · 薄凸透镜成像光路',
+  disc_03_fluid_cylinder_flow: '流体 · 圆柱势流等流函数线',
+  disc_04_activation_energy: '化学 · 反应势能曲线与催化对比',
+  disc_05_titration_curve: '化学 · 弱酸强碱滴定曲线与缓冲区间',
+  disc_06_lennard_jones: '物理化学 · Lennard-Jones 12-6 势能井',
+  disc_07_supply_demand_surplus: '经济学 · 供需均衡与消费者/生产者剩余',
+  disc_08_indifference_budget: '经济学 · 无差异曲线族与预算约束',
+  disc_09_stats_histogram_pdf: '统计学 · 经验直方图与正态密度拟合',
+  disc_10_lotka_volterra: '生态学 · Lotka-Volterra 捕食者相轨',
+  disc_11_sir_phase_plane: '流行病学 · SIR 传染病相平面轨线',
+  disc_12_michaelis_menten: '生物化学 · 米氏酶动力学与竞争性抑制',
+  hs_01_double_median_aux: '高中数学 · 倍长中线法辅助线（分步）',
+  hs_02_altitude_bisector_aux: '高中数学 · 高线、角平分线与中垂线',
+  hs_03_circle_tangent_chord: '高中数学 · 圆外一点作切线与切点弦',
+  hs_04_pyramid_altitude3d_aux: '立体几何 · 四棱锥高线与二面角（分步）',
+  hs_05_ellipse_focal_triangle: '解析几何 · 椭圆焦点三角形与准线垂足',
+  hs_06_parabola_directrix_focus: '解析几何 · 抛物线焦点弦与准线相切圆',
+  hs_07_charged_particle_bfield: '高中物理 · 有界匀强磁场粒子偏转',
+  hs_08_pulley_incline_system: '高中物理 · 定滑轮斜面连接体',
+  hs_09_chemical_equilibrium_vt: '高中化学 · 化学平衡移动 v-t 图像',
+  hs_10_nacl_unit_cell_3d: '高中化学 · NaCl 离子晶体晶胞 (3D)',
+  hs_11_photosynthesis_light_curve: '高中生物 · 光照强度与光合速率曲线',
+  hs_12_geography_climate_chart: '高中地理 · 地中海气候气温降水图',
   calc_01_order_swap: '微积分 · 二重积分换序',
   calc_02_polar_circle: '微积分 · 极坐标圆域',
   calc_03_piecewise_order_swap: '微积分 · 分段积分区域',
@@ -161,7 +185,7 @@ export interface PlaygroundMessages {
   showAllNodes: string;
   toggleVisibilityAria: (id: string) => string;
   highlightNodeAria: (id: string) => string;
-  presetGroups: Record<'featured' | 'stem' | 'math' | 'geometry', string>;
+  presetGroups: Record<'featured' | 'high_school' | 'disciplines' | 'stem' | 'math' | 'geometry', string>;
   groups: Record<GalleryGroupKey, string>;
 }
 
@@ -221,12 +245,16 @@ const MESSAGES: Record<Locale, PlaygroundMessages> = {
     highlightNodeAria: (id) => `Highlight ${id}`,
     presetGroups: {
       featured: 'Featured & Teaching',
+      high_school: 'High School & Aux Lines',
+      disciplines: 'Multi-Discipline',
       stem: 'STEM Showcase',
       math: 'Math Suite',
       geometry: 'Geometry & Teaching',
     },
     groups: {
       stemShowcase8: 'STEM Showcase (12)',
+      highSchool12: 'High School (12)',
+      disciplines12: 'Multi-Discipline (12)',
       mathSuite16: 'Math Suite (16)',
       geometryTeaching10: 'Geometry & Teaching (10)',
       interactive: 'Interactive (5)',
@@ -291,12 +319,16 @@ const MESSAGES: Record<Locale, PlaygroundMessages> = {
     highlightNodeAria: (id) => `高亮 ${id}`,
     presetGroups: {
       featured: '精选与分步教学',
+      high_school: '高中多学科与几何辅助线',
+      disciplines: '多学科拓展',
       stem: '理工科示范',
       math: '综合数学',
       geometry: '几何与教学专题',
     },
     groups: {
       stemShowcase8: '理工科示范 (12)',
+      highSchool12: '高中多学科 (12)',
+      disciplines12: '多学科拓展 (12)',
       mathSuite16: '综合数学 (16)',
       geometryTeaching10: '几何与教学专题 (10)',
       interactive: '交互实验 (5)',

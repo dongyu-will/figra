@@ -2,12 +2,28 @@ export type ThemeMode = 'light' | 'dark';
 export type ThemePreference = ThemeMode | 'auto';
 export type SvgLabelMode = 'foreignObject' | 'text';
 export type LabelVisibility = 'all' | 'axes' | 'none';
+export type DiagramLayout = 'single' | 'storyboard';
 
 export interface ExportSvgOptions {
   labelMode?: SvgLabelMode;
   title?: string;
   labels?: LabelVisibility;
   background?: boolean;
+}
+
+export interface StoryboardFrameInput {
+  step: number;
+  title?: string | null;
+  displayList: DisplayList;
+}
+
+export interface ExportStoryboardSvgOptions extends ExportSvgOptions {
+  columns?: number;
+  gapPx?: number;
+  outerPaddingPx?: number;
+  headerHeightPx?: number;
+  panelRadiusPx?: number;
+  showStepBadges?: boolean;
 }
 
 export interface ExportPngOptions {
@@ -283,6 +299,7 @@ export interface TeachingNodeInfo {
   hidden_by_step: boolean;
   interactive: boolean;
   step?: number;
+  step_end?: number;
   highlighted: boolean;
 }
 
@@ -291,6 +308,7 @@ export interface TeachingStepInfo {
   title?: string;
   focus: string[];
   node_ids: string[];
+  params?: Record<string, number>;
 }
 
 export interface TeachingState {

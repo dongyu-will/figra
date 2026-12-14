@@ -6,10 +6,12 @@ import type {
   DisplayItem,
   DisplayList,
   ExportPngOptions,
+  ExportStoryboardSvgOptions,
   ExportSvgOptions,
   FillPattern,
   LabelVisibility,
   PathCommand,
+  StoryboardFrameInput,
 } from './types.js';
 
 function shouldRenderLabel(
@@ -201,12 +203,28 @@ function renderSvgLabel(
   );
 }
 
-export function displayListToSvg(dl: DisplayList, options?: ExportSvgOptions): string {
+export function resolveStoryboardColumns(frameCount: number, explicit?: number | null): number {
+  if (frameCount <= 0) return 1;
+  if (typeof explicit === 'number' && Number.isFinite(explicit) && explicit >= 1) {
+    return Math.min(Math.max(1, Math.trunc(explicit)), 6, frameCount);
+  }
+  if (frameCount === 1) return 1;
+  if (frameCount === 2) return 2;
+  if (frameCount === 3) return 3;
+  if (frameCount === 4) return 2;
+  return 3;
+}
+
+function displayListToSvgParts(
+  dl: DisplayList,
+  options: ExportSvgOptions | undefined,
+  idPrefix: string,
+): { defs: string[]; body: string[] } {
   const labelMode = options?.labelMode ?? 'foreignObject';
   const labels = options?.labels ?? 'all';
   const hasBackground = options?.background ?? true;
   const defs: string[] = [];
-  const clipId = 'figra-plot-clip';
+  const clipId = `${idPrefix}-plot-clip`;
   if (dl.plot_clip_rect) {
     const r = dl.plot_clip_rect;
     defs.push(
@@ -252,7 +270,7 @@ export function displayListToSvg(dl: DisplayList, options?: ExportSvgOptions): s
           let patId = patternIds.get(key);
           if (!patId) {
             patSeq += 1;
-            patId = `figra-pat-${patSeq}`;
+            patId = `${idPrefix}-pat-${patSeq}`;
             patternIds.set(key, patId);
             defs.push(buildPatternDef(patId, pat, fillColor, item.fill.opacity));
           }
@@ -276,7 +294,7 @@ export function displayListToSvg(dl: DisplayList, options?: ExportSvgOptions): s
           item.shape === 'hollow' || item.shape === 'circle_cross' || item.shape === 'circle_dot';
         if (isHollowRing && !hasBackground && body.length > 0) {
           holeSeq += 1;
-          const maskId = `figra-hole-${holeSeq}`;
+          const maskId = `${idPrefix}-hole-${holeSeq}`;
           defs.push(
             `<mask id="${maskId}" maskUnits="userSpaceOnUse" x="0" y="0" width="${fmtNum(dl.width)}" height="${fmtNum(dl.height)}">` +
               `<rect x="0" y="0" width="${fmtNum(dl.width)}" height="${fmtNum(dl.height)}" fill="white" />` +
@@ -376,11 +394,143 @@ export function displayListToSvg(dl: DisplayList, options?: ExportSvgOptions): s
     }
   }
 
+  return { defs, body };
+}
+
+export function displayListToSvg(dl: DisplayList, options?: ExportSvgOptions): string {
+  const { defs, body } = displayListToSvgParts(dl, options, 'figra');
   const titleEl = options?.title ? `<title>${escapeXml(options.title)}</title>` : '';
   const defsBlock = defs.length > 0 ? `<defs>${defs.join('')}</defs>` : '';
   return (
     `<svg xmlns="http://www.w3.org/2000/svg" width="${fmtNum(dl.width)}" height="${fmtNum(dl.height)}" ` +
     `viewBox="0 0 ${fmtNum(dl.width)} ${fmtNum(dl.height)}">` +
+    titleEl +
+    defsBlock +
+    body.join('') +
+    `</svg>`
+  );
+}
+
+export function storyboardFramesToSvg(
+  frames: StoryboardFrameInput[],
+  options?: ExportStoryboardSvgOptions,
+): string {
+  if (frames.length === 0) {
+    const titleEl = options?.title ? `<title>${escapeXml(options.title)}</title>` : '';
+    return `<svg xmlns="http://www.w3.org/2000/svg" width="320" height="120" viewBox="0 0 320 120">${titleEl}</svg>`;
+  }
+
+  const cols = resolveStoryboardColumns(frames.length, options?.columns);
+  const rows = Math.ceil(frames.length / cols);
+  const gap = Math.max(0, options?.gapPx ?? 16);
+  const pad = Math.max(0, options?.outerPaddingPx ?? 16);
+  const radius = Math.max(0, options?.panelRadiusPx ?? 8);
+  const showStepBadges = options?.showStepBadges ?? true;
+  const hasHeader = showStepBadges || frames.some((f) => Boolean(f.title));
+  const headerH = hasHeader ? Math.max(24, options?.headerHeightPx ?? 34) : 0;
+  const hasBackground = options?.background ?? true;
+
+  let cellW = 0;
+  let cellH = 0;
+  for (const frame of frames) {
+    cellW = Math.max(cellW, Math.max(1, frame.displayList.width));
+    cellH = Math.max(cellH, Math.max(1, frame.displayList.height));
+  }
+
+  const panelH = headerH + cellH;
+  const totalW = pad * 2 + cols * cellW + Math.max(0, cols - 1) * gap;
+  const totalH = pad * 2 + rows * panelH + Math.max(0, rows - 1) * gap;
+
+  const theme = frames[0].displayList.theme;
+  const canvasBg = escapeXml(resolveColor('canvas_bg', theme));
+  const gridCol = escapeXml(resolveColor('grid', theme));
+  const badgeBg = escapeXml(resolveColor('primary_curve', theme));
+  const badgeFg = escapeXml(resolveColor('point_stroke', theme));
+  const labelCol = escapeXml(resolveColor('label_text', theme));
+
+  const defs: string[] = [];
+  const body: string[] = [];
+  if (hasBackground) {
+    body.push(
+      `<rect x="0" y="0" width="${fmtNum(totalW)}" height="${fmtNum(totalH)}" fill="${canvasBg}" />`,
+    );
+  }
+
+  for (let idx = 0; idx < frames.length; idx += 1) {
+    const frame = frames[idx];
+    const col = idx % cols;
+    const row = Math.floor(idx / cols);
+    const px = pad + col * (cellW + gap);
+    const py = pad + row * (panelH + gap);
+
+    const panelClipId = `figra-sb-panel-${idx}`;
+    defs.push(
+      `<clipPath id="${panelClipId}"><rect x="${fmtNum(px)}" y="${fmtNum(py)}" width="${fmtNum(cellW)}" height="${fmtNum(panelH)}" rx="${fmtNum(radius)}" ry="${fmtNum(radius)}" /></clipPath>`,
+    );
+    body.push(`<g clip-path="url(#${panelClipId})">`);
+    if (hasBackground) {
+      body.push(
+        `<rect x="${fmtNum(px)}" y="${fmtNum(py)}" width="${fmtNum(cellW)}" height="${fmtNum(panelH)}" fill="${canvasBg}" />`,
+      );
+    }
+
+    if (headerH > 0) {
+      const hdrClipId = `figra-sb-hdr-${idx}`;
+      const hdrPad = 10;
+      defs.push(
+        `<clipPath id="${hdrClipId}"><rect x="${fmtNum(px + hdrPad)}" y="${fmtNum(py)}" width="${fmtNum(Math.max(0, cellW - hdrPad * 2))}" height="${fmtNum(headerH)}" /></clipPath>`,
+      );
+      body.push(`<g clip-path="url(#${hdrClipId})">`);
+      let textX = px + hdrPad;
+      if (showStepBadges) {
+        const badgeW = frame.step >= 10 ? 26 : 22;
+        const badgeH = 20;
+        const bx = px + hdrPad;
+        const by = py + 0.5 * (headerH - badgeH);
+        body.push(
+          `<rect x="${fmtNum(bx)}" y="${fmtNum(by)}" width="${fmtNum(badgeW)}" height="${fmtNum(badgeH)}" rx="6" fill="${badgeBg}" />`,
+        );
+        body.push(
+          `<text x="${fmtNum(bx + 0.5 * badgeW)}" y="${fmtNum(py + 0.5 * headerH)}" fill="${badgeFg}" font-size="12" font-weight="600" font-family="system-ui, -apple-system, sans-serif" text-anchor="middle" dominant-baseline="central">${frame.step}</text>`,
+        );
+        textX = bx + badgeW + 8;
+      }
+      const caption = frame.title && frame.title.trim() ? frame.title : `Step ${frame.step}`;
+      const labelMode = options?.labelMode ?? 'foreignObject';
+      const captionText =
+        labelMode === 'text' ? latexToReadableUnicode(caption) : caption;
+      body.push(
+        `<text x="${fmtNum(textX)}" y="${fmtNum(py + 0.5 * headerH)}" fill="${labelCol}" font-size="13" font-weight="500" font-family="KaTeX_Main, 'Times New Roman', Georgia, serif" dominant-baseline="central">${escapeXml(captionText)}</text>`,
+      );
+      body.push('</g>');
+      body.push(
+        `<line x1="${fmtNum(px)}" y1="${fmtNum(py + headerH)}" x2="${fmtNum(px + cellW)}" y2="${fmtNum(py + headerH)}" stroke="${gridCol}" stroke-width="1" />`,
+      );
+    }
+
+    const fw = Math.max(1, frame.displayList.width);
+    const fh = Math.max(1, frame.displayList.height);
+    const fx = px + 0.5 * (cellW - fw);
+    const fy = py + headerH + 0.5 * (cellH - fh);
+    const { defs: fDefs, body: fBody } = displayListToSvgParts(
+      frame.displayList,
+      options,
+      `figra-sb-s${frame.step}-${idx}`,
+    );
+    const fDefsBlock = fDefs.length > 0 ? `<defs>${fDefs.join('')}</defs>` : '';
+    body.push(
+      `<svg x="${fmtNum(fx)}" y="${fmtNum(fy)}" width="${fmtNum(fw)}" height="${fmtNum(fh)}" viewBox="0 0 ${fmtNum(fw)} ${fmtNum(fh)}">${fDefsBlock}${fBody.join('')}</svg></g>`,
+    );
+    body.push(
+      `<rect x="${fmtNum(px)}" y="${fmtNum(py)}" width="${fmtNum(cellW)}" height="${fmtNum(panelH)}" rx="${fmtNum(radius)}" ry="${fmtNum(radius)}" fill="none" stroke="${gridCol}" stroke-width="1" />`,
+    );
+  }
+
+  const titleEl = options?.title ? `<title>${escapeXml(options.title)}</title>` : '';
+  const defsBlock = defs.length > 0 ? `<defs>${defs.join('')}</defs>` : '';
+  return (
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${fmtNum(totalW)}" height="${fmtNum(totalH)}" ` +
+    `viewBox="0 0 ${fmtNum(totalW)} ${fmtNum(totalH)}">` +
     titleEl +
     defsBlock +
     body.join('') +

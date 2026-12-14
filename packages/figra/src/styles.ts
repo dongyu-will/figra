@@ -303,6 +303,68 @@ dialog.figra-lightbox::backdrop {
   font-size: 12px;
   opacity: 0.88;
 }
+
+.figra-storyboard {
+  display: grid;
+  gap: 14px;
+  max-width: 100%;
+}
+
+.figra-storyboard-panel {
+  display: flex;
+  flex-direction: column;
+  border-radius: 8px;
+  border: 1px solid var(--figra-sb-border);
+  background: var(--figra-sb-bg);
+  color: var(--figra-sb-text);
+  overflow: hidden;
+}
+
+.figra-storyboard[data-figra-transparent="true"] .figra-storyboard-panel {
+  background: transparent;
+}
+
+.figra-storyboard-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--figra-sb-border);
+  font: 500 13px/1.3 system-ui, -apple-system, sans-serif;
+  min-height: 34px;
+  box-sizing: border-box;
+}
+
+.figra-storyboard-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 22px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 6px;
+  background: var(--figra-sb-badge-bg);
+  color: var(--figra-sb-badge-fg);
+  font: 600 12px/1 system-ui, -apple-system, sans-serif;
+  flex: 0 0 auto;
+}
+
+.figra-storyboard-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.figra-storyboard-stage {
+  position: relative;
+  overflow: hidden;
+}
+
+@media (max-width: 640px) {
+  .figra-storyboard {
+    grid-template-columns: minmax(0, 1fr) !important;
+  }
+}
 `.trim();
 
 export function ensureFigraBaseStyles(): void {

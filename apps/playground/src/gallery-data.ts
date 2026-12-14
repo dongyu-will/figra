@@ -23,7 +23,9 @@ import subj04 from '../../../fixtures/subjects/04_slope_and_vector_field.json';
 import subj05 from '../../../fixtures/subjects/05_3d_cube_section.json';
 import subj06 from '../../../fixtures/subjects/06_3d_pyramid_and_solids.json';
 import calculus26Raw from '../../../fixtures/benchmark/calculus_26.jsonl?raw';
+import disciplines12Raw from '../../../fixtures/benchmark/disciplines_12.jsonl?raw';
 import geometryTeaching10Raw from '../../../fixtures/benchmark/geometry_teaching_10.jsonl?raw';
+import highSchool12Raw from '../../../fixtures/benchmark/high_school_12.jsonl?raw';
 import mathSuite16Raw from '../../../fixtures/benchmark/math_suite_16.jsonl?raw';
 import stemShowcase8Raw from '../../../fixtures/benchmark/stem_showcase_8.jsonl?raw';
 import stemV03Raw from '../../../fixtures/benchmark/stem_v03_4.jsonl?raw';
@@ -32,6 +34,8 @@ import type { FigraRuntime, ParamDef, QualityStatus, SceneJson } from 'figra';
 import { BENCHMARK_TITLES_ZH, type LocalizedText } from './i18n';
 
 export type GalleryGroupKey =
+  | 'highSchool12'
+  | 'disciplines12'
   | 'calculus26'
   | 'mathSuite16'
   | 'geometryTeaching10'
@@ -52,7 +56,7 @@ interface CardMeta {
   scene: SceneJson;
 }
 
-export type PresetCategory = 'featured' | 'stem' | 'math' | 'geometry';
+export type PresetCategory = 'featured' | 'high_school' | 'disciplines' | 'stem' | 'math' | 'geometry';
 
 export interface DslPreset {
   id: string;
@@ -64,6 +68,8 @@ export interface DslPreset {
 }
 
 export interface GalleryDataset {
+  highSchool12: CardMeta[];
+  disciplines12: CardMeta[];
   calculus26: CardMeta[];
   mathSuite16: CardMeta[];
   geometryTeaching10: CardMeta[];
@@ -314,6 +320,10 @@ const FEATURED_BADGES: Record<string, LocalizedText> = {
   stem_01_inclined_plane_fbd: { en: 'Physics · Mechanics', zh: '物理力学' },
   stem_04_am_modulation: { en: 'Signal Processing', zh: '信号处理' },
   stem_11_experimental_fit: { en: 'Experimental Data', zh: '实验数据' },
+  disc_10_lotka_volterra: { en: 'Biology · ODE Orbits', zh: '生物动力 · ODE 轨线' },
+  disc_04_activation_energy: { en: 'Chemistry · Reaction', zh: '化学反应 · 势能曲线' },
+  hs_01_double_median_aux: { en: 'Geometry · Double Median', zh: '几何辅助线 · 倍长中线' },
+  hs_07_charged_particle_bfield: { en: 'Physics · Lorentz Orbit', zh: '高中物理 · 磁场偏转' },
 };
 
 const FEATURED_ORDER = [
@@ -322,9 +332,15 @@ const FEATURED_ORDER = [
   'stem_01_inclined_plane_fbd',
   'stem_04_am_modulation',
   'stem_11_experimental_fit',
+  'disc_10_lotka_volterra',
+  'disc_04_activation_energy',
+  'hs_01_double_median_aux',
+  'hs_07_charged_particle_bfield',
 ];
 
 export function buildGalleryDataset(runtime: FigraRuntime): GalleryDataset {
+  const highSchool12 = buildJsonlCards(runtime, highSchool12Raw);
+  const disciplines12 = buildJsonlCards(runtime, disciplines12Raw);
   const calculus26 = buildJsonlCards(runtime, calculus26Raw);
   const mathSuite16 = buildJsonlCards(runtime, mathSuite16Raw);
   const geometryTeaching10 = buildJsonlCards(runtime, geometryTeaching10Raw);
@@ -334,7 +350,14 @@ export function buildGalleryDataset(runtime: FigraRuntime): GalleryDataset {
   ];
 
   const cardById = new Map<string, CardMeta>();
-  for (const card of [...calculus26, ...stemShowcase8, ...mathSuite16, ...geometryTeaching10]) {
+  for (const card of [
+    ...highSchool12,
+    ...disciplines12,
+    ...calculus26,
+    ...stemShowcase8,
+    ...mathSuite16,
+    ...geometryTeaching10,
+  ]) {
     cardById.set(card.id, card);
   }
 
@@ -364,12 +387,16 @@ export function buildGalleryDataset(runtime: FigraRuntime): GalleryDataset {
   const presets: DslPreset[] = [
     ...TEACHING_PRESETS,
     ...featuredCards,
+    ...mapGroup(highSchool12, 'high_school'),
+    ...mapGroup(disciplines12, 'disciplines'),
     ...mapGroup(stemShowcase8, 'stem'),
     ...mapGroup(mathSuite16, 'math'),
     ...mapGroup(geometryTeaching10, 'geometry'),
   ];
 
   return {
+    highSchool12,
+    disciplines12,
     calculus26,
     mathSuite16,
     geometryTeaching10,

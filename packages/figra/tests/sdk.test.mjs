@@ -7,18 +7,25 @@ import ts from 'typescript';
 import {
   FigraWasm,
   configureFigraRuntime,
+  createMacroPlugin,
   displayListToSvg,
   getDefaultWasmUrl,
+  getFigraPluginRevision,
+  getRegisteredFigraPlugins,
   getSharedFigraRuntime,
   observeHostTheme,
   registerFigraElement,
+  registerFigraPlugin,
   resolveColor,
   resolveHostTheme,
+  storyboardFramesToSvg,
+  unregisterFigraPlugin,
 } from '../dist/index.js';
 import {
   detectStreamingFigraFence,
   escapeHtmlAttr,
   markdownItFigra,
+  parseFigraFenceMeta,
   remarkFigra,
   renderFigraBlockHtml,
 } from '../dist/markdown.js';
@@ -591,5 +598,164 @@ test('WASM teaching session controls and SVG opacity alignment work end-to-end',
     assert.throws(() => legacySession.getTeachingState(), /does not support/);
   } finally {
     legacySession.dispose();
+  }
+});
+
+test('Multi-frame WASM lifetimes/overrides, storyboardFramesToSvg, and markdown fence meta', async () => {
+  const wasmBytes = fs.readFileSync(path.resolve('wasm/figra.wasm'));
+  const wasm = await FigraWasm.load(wasmBytes);
+
+  const dsl = [
+    'range auto',
+    'param a = 1 in -3..3',
+    'step 1 "a = -1" set a=-1 focus=f',
+    'step 2 "a = 0" set a=0 focus=[f, T]',
+    'step 3 "a = 1" set a=1 focus=[f, R]',
+    'f(x) = x^2 - a on -2..2',
+    'point T = (0, 0), only=2, "T"',
+    'point R = (1, 0), step=3.., "R"',
+    'point Aux = (-1, 2), step=1..2',
+  ].join('\n');
+
+  const scene = wasm.compileDsl(dsl);
+  const { session } = wasm.createSession(scene);
+  const frames = [];
+  try {
+    const s0 = session.getTeachingState();
+    assert.equal(s0.max_step, 3);
+    assert.equal(s0.steps[0].params?.a, -1);
+    assert.equal(s0.steps[2].params?.a, 1);
+
+    let firstXRange = null;
+    for (let k = 1; k <= s0.max_step; k += 1) {
+      session.setActiveStep(k, true);
+      const dl = session.render();
+      if (firstXRange === null) {
+        firstXRange = dl.world_x_range;
+      } else {
+        assert.deepEqual(dl.world_x_range, firstXRange);
+      }
+      frames.push({
+        step: k,
+        title: s0.steps[k - 1]?.title,
+        displayList: dl,
+      });
+    }
+    assert.ok(frames[0].displayList.items.some((it) => it.source === 'Aux'));
+    assert.ok(!frames[0].displayList.items.some((it) => it.source === 'T'));
+    assert.ok(frames[1].displayList.items.some((it) => it.source === 'T'));
+    assert.ok(!frames[2].displayList.items.some((it) => it.source === 'Aux'));
+    assert.ok(frames[2].displayList.items.some((it) => it.source === 'R'));
+  } finally {
+    session.dispose();
+  }
+
+  const sbSvg = storyboardFramesToSvg(frames, { labelMode: 'text', columns: 3 });
+  assert.match(sbSvg, /<svg xmlns="http:\/\/www\.w3\.org\/2000\/svg"/);
+  assert.equal(sbSvg.match(/<svg /g)?.length, 4);
+  assert.match(sbSvg, /figra-sb-s1-0-plot-clip/);
+  assert.match(sbSvg, /figra-sb-s2-1-plot-clip/);
+  assert.match(sbSvg, /figra-sb-s3-2-plot-clip/);
+
+  // Markdown fence metadata parsing for storyboard and step
+  assert.deepEqual(parseFigraFenceMeta('figra storyboard cols=2'), {
+    lang: 'figra',
+    layout: 'storyboard',
+    columns: 2,
+    step: undefined,
+  });
+  assert.deepEqual(parseFigraFenceMeta('figra step=3'), {
+    lang: 'figra',
+    layout: undefined,
+    columns: undefined,
+    step: 3,
+  });
+
+  const mdHtml = renderFigraBlockHtml('range auto\ny=x', {
+    layout: 'storyboard',
+    columns: 2,
+    step: 1,
+  });
+  assert.match(mdHtml, /layout="storyboard"/);
+  assert.match(mdHtml, /columns="2"/);
+  assert.match(mdHtml, /step="1"/);
+
+  const remarkTree = {
+    type: 'root',
+    children: [
+      {
+        type: 'code',
+        lang: 'figra',
+        meta: 'storyboard cols=2',
+        value: 'step 1 "A"\nf(x)=x',
+      },
+    ],
+  };
+  remarkFigra({ mode: 'hast' })(remarkTree);
+  assert.equal(remarkTree.children[0].data.hProperties.layout, 'storyboard');
+  assert.equal(remarkTree.children[0].data.hProperties.columns, '2');
+
+  const mdTokens = [{ info: 'figra storyboard cols=3', content: 'step 1 "A"\nf(x)=x' }];
+  const fakeMd = { renderer: { rules: {} } };
+  markdownItFigra(fakeMd);
+  const renderedFence = fakeMd.renderer.rules.fence(mdTokens, 0, {}, {}, {});
+  assert.match(renderedFence, /layout="storyboard"/);
+  assert.match(renderedFence, /columns="3"/);
+});
+
+test('SDK plugin & macro layer transforms custom domain syntax and scenes', async () => {
+  const wasmBytes = fs.readFileSync(path.resolve('wasm/figra.wasm'));
+  const wasm = await FigraWasm.load(wasmBytes);
+
+  const rev0 = getFigraPluginRevision();
+  const chemPlugin = createMacroPlugin('chemistry-ring', {
+    benzene: (args) => {
+      const [cxRaw, cyRaw] = args.split(',').map((s) => Number(s.trim()));
+      const cx = Number.isFinite(cxRaw) ? cxRaw : 0;
+      const cy = Number.isFinite(cyRaw) ? cyRaw : 0;
+      const r = 1.0;
+      const verts = Array.from({ length: 6 }, (_, i) => {
+        const th = (Math.PI / 6) + (i * Math.PI) / 3;
+        return `(${(cx + r * Math.cos(th)).toFixed(4)}, ${(cy + r * Math.sin(th)).toFixed(4)})`;
+      }).join(', ');
+      return [
+        `polygon (${verts}), c=primary, f=shaded, fop=0.12`,
+        `circle ((${cx}, ${cy}), 0.56), c=accent, dashed`,
+      ].join('\n');
+    },
+  });
+  let sceneHookCalled = false;
+  const tagPlugin = {
+    name: 'scene-tagger',
+    transformScene(scene) {
+      sceneHookCalled = true;
+      return scene;
+    },
+  };
+
+  registerFigraPlugin(chemPlugin);
+  registerFigraPlugin(tagPlugin);
+  assert.equal(getRegisteredFigraPlugins().length, 2);
+  assert.ok(getFigraPluginRevision() > rev0);
+
+  try {
+    const dsl = [
+      'range x=-2..2 y=-2..2 lock',
+      'axes off',
+      'benzene 0, 0',
+    ].join('\n');
+    const scene = wasm.compileDsl(dsl);
+    assert.ok(sceneHookCalled, 'transformScene must execute during compileDsl');
+    assert.ok(scene.nodes.some((n) => n.kind === 'polygon'));
+    assert.ok(scene.nodes.some((n) => n.kind === 'circle'));
+
+    const audit = wasm.auditDsl(dsl);
+    assert.equal(audit.compile.ok, true);
+    assert.notEqual(audit.quality?.status, 'fail');
+  } finally {
+    assert.equal(unregisterFigraPlugin('chemistry-ring'), true);
+    assert.equal(unregisterFigraPlugin('scene-tagger'), true);
+    assert.equal(unregisterFigraPlugin('missing-plugin'), false);
+    assert.equal(getRegisteredFigraPlugins().length, 0);
   }
 });

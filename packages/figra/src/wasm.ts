@@ -1,3 +1,4 @@
+import { applyFigraPluginsToDsl, applyFigraPluginsToScene } from './plugins.js';
 import type {
   AuditDslResult,
   DisplayList,
@@ -313,7 +314,9 @@ export class FigraWasm {
     if (!fn) {
       throw new Error('This WASM build does not include the `dsl` feature');
     }
-    return this._callRawText<SceneJson>((p, l) => fn(p, l), source);
+    const transformed = applyFigraPluginsToDsl(source);
+    const scene = this._callRawText<SceneJson>((p, l) => fn(p, l), transformed);
+    return applyFigraPluginsToScene(scene);
   }
 
   auditDsl(
@@ -327,8 +330,9 @@ export class FigraWasm {
     if (!fn) {
       throw new Error('This WASM build does not include the `audit` feature');
     }
+    const transformed = applyFigraPluginsToDsl(dsl);
     return this._callJsonWithBytes<AuditDslResult>((p, l) => fn(p, l), {
-      dsl,
+      dsl: transformed,
       theme: options?.theme,
       metrics: options?.metrics,
     });

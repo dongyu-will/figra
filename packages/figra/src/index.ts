@@ -15,7 +15,17 @@ export {
 } from './lightbox.js';
 export { renderMathText } from './math-text.js';
 export { resolveColor, type PaletteOverrides } from './palette.js';
-export { displayListToSvg } from './export.js';
+export { displayListToSvg, storyboardFramesToSvg } from './export.js';
+export {
+  applyFigraPluginsToDsl,
+  applyFigraPluginsToScene,
+  createMacroPlugin,
+  getFigraPluginRevision,
+  getRegisteredFigraPlugins,
+  registerFigraPlugin,
+  unregisterFigraPlugin,
+  type FigraDslPlugin,
+} from './plugins.js';
 export { observeHostTheme, resolveHostTheme } from './theme.js';
 export { FigraSession, FigraWasm, type FigraWasmSource } from './wasm.js';
 export type * from './types.js';

@@ -1,6 +1,6 @@
 import { configureFigraRuntime, registerFigraElement, type FigraDiagramElement } from './figra-element.js';
 import { ensureFigraBaseStyles } from './styles.js';
-import type { LabelVisibility, ThemePreference } from './types.js';
+import type { DiagramLayout, LabelVisibility, ThemePreference } from './types.js';
 
 export interface FigraMarkdownOptions {
   theme?: ThemePreference;
@@ -10,6 +10,9 @@ export interface FigraMarkdownOptions {
   scrollGuard?: boolean;
   transparent?: boolean;
   interactive?: boolean;
+  layout?: DiagramLayout;
+  columns?: number;
+  step?: number;
   wasmUrl?: string;
   className?: string;
   streaming?: boolean;
@@ -143,6 +146,37 @@ export function detectStreamingFigraFence(markdown: string): StreamingFenceState
   };
 }
 
+export function parseFigraFenceMeta(info: string): {
+  lang: string;
+  layout?: DiagramLayout;
+  columns?: number;
+  step?: number;
+} {
+  const tokens = info.trim().split(/\s+/).filter(Boolean);
+  const lang = tokens[0]?.toLowerCase() ?? '';
+  let layout: DiagramLayout | undefined;
+  let columns: number | undefined;
+  let step: number | undefined;
+
+  for (let i = 1; i < tokens.length; i += 1) {
+    const tok = tokens[i].toLowerCase();
+    if (tok === 'storyboard') {
+      layout = 'storyboard';
+    } else if (tok.startsWith('cols=') || tok.startsWith('columns=')) {
+      const val = Number.parseInt(tok.split('=', 2)[1] ?? '', 10);
+      if (Number.isFinite(val) && val >= 1 && val <= 6) {
+        columns = val;
+      }
+    } else if (tok.startsWith('step=')) {
+      const val = Number.parseInt(tok.slice(5), 10);
+      if (Number.isFinite(val) && val >= 0) {
+        step = val;
+      }
+    }
+  }
+  return { lang, layout, columns, step };
+}
+
 export function renderFigraBlockHtml(dsl: string, options?: FigraMarkdownOptions): string {
   if (options?.streaming) {
     return options.streamingPlaceholderHtml ?? DEFAULT_STREAMING_HTML;
@@ -164,6 +198,13 @@ export function renderFigraBlockHtml(dsl: string, options?: FigraMarkdownOptions
   if (options?.transparent) attrs.push('transparent');
   if (options?.labels && options.labels !== 'all') attrs.push(`labels="${escapeHtmlAttr(options.labels)}"`);
   if (interactive) attrs.push('interactive');
+  if (options?.layout === 'storyboard') attrs.push('layout="storyboard"');
+  if (typeof options?.columns === 'number' && Number.isFinite(options.columns) && options.columns >= 1) {
+    attrs.push(`columns="${Math.min(6, Math.trunc(options.columns))}"`);
+  }
+  if (typeof options?.step === 'number' && Number.isFinite(options.step) && options.step >= 0) {
+    attrs.push(`step="${Math.trunc(options.step)}"`);
+  }
   if (options?.wasmUrl) attrs.push(`wasm-url="${escapeHtmlAttr(options.wasmUrl)}"`);
   attrs.push(`dsl="${escapeHtmlAttr(dsl)}"`);
 
@@ -208,12 +249,15 @@ export function markdownItFigra(md: MarkdownItLike, options?: FigraMarkdownPlugi
   const prevFence = md.renderer.rules.fence;
   md.renderer.rules.fence = (tokens, idx, mdOpts, env, self) => {
     const token = tokens[idx];
-    const lang = (token.info ?? '').trim().split(/\s+/)[0]?.toLowerCase();
-    if (lang === 'figra') {
+    const meta = parseFigraFenceMeta(token.info ?? '');
+    if (meta.lang === 'figra') {
       const streamingUnclosed =
         Boolean(options?.isStreaming?.()) && Boolean(token.meta?.figraStreamingUnclosed);
       return renderFigraBlockHtml(token.content, {
         ...options,
+        layout: meta.layout ?? options?.layout,
+        columns: meta.columns ?? options?.columns,
+        step: meta.step ?? options?.step,
         streaming: streamingUnclosed,
       });
     }
@@ -236,12 +280,18 @@ export function remarkFigra(options?: RemarkFigraOptions): (tree: MdastNode) => 
   const className = options?.className ?? 'figra-md-block';
 
   const visit = (node: MdastNode): void => {
-    if (
-      node.type === 'code' &&
-      typeof node.lang === 'string' &&
-      node.lang.trim().toLowerCase() === 'figra'
-    ) {
+    const rawInfo = [
+      typeof node.lang === 'string' ? node.lang : '',
+      typeof node.meta === 'string' ? node.meta : '',
+    ]
+      .filter(Boolean)
+      .join(' ');
+    const fenceMeta = parseFigraFenceMeta(rawInfo);
+    if (node.type === 'code' && fenceMeta.lang === 'figra') {
       const dsl = typeof node.value === 'string' ? node.value : '';
+      const effectiveLayout = fenceMeta.layout ?? options?.layout;
+      const effectiveColumns = fenceMeta.columns ?? options?.columns;
+      const effectiveStep = fenceMeta.step ?? options?.step;
       if (mode === 'hast') {
         const hProperties: Record<string, unknown> = {
           theme,
@@ -254,6 +304,13 @@ export function remarkFigra(options?: RemarkFigraOptions): (tree: MdastNode) => 
         if (transparent) hProperties.transparent = '';
         if (labels !== 'all') hProperties.labels = labels;
         if (interactive) hProperties.interactive = '';
+        if (effectiveLayout === 'storyboard') hProperties.layout = 'storyboard';
+        if (typeof effectiveColumns === 'number') {
+          hProperties.columns = String(Math.min(6, Math.trunc(effectiveColumns)));
+        }
+        if (typeof effectiveStep === 'number') {
+          hProperties.step = String(Math.trunc(effectiveStep));
+        }
         if (options?.wasmUrl) hProperties['wasm-url'] = options.wasmUrl;
         delete node.lang;
         delete node.meta;
@@ -267,7 +324,12 @@ export function remarkFigra(options?: RemarkFigraOptions): (tree: MdastNode) => 
           hChildren: [],
         };
       } else {
-        const html = renderFigraBlockHtml(dsl, options);
+        const html = renderFigraBlockHtml(dsl, {
+          ...options,
+          layout: effectiveLayout,
+          columns: effectiveColumns,
+          step: effectiveStep,
+        });
         delete node.lang;
         delete node.meta;
         node.type = 'html';
