@@ -938,4 +938,52 @@ mod tests {
         assert!(session_reset_visibility_json(handle).contains(r#""ok":true"#));
         session_destroy(handle);
     }
+
+    #[test]
+    fn wasm_multiframe_lifetimes_and_param_overrides_work() {
+        let dsl = r#"
+            range auto
+            param a = 1 in -3..3
+            step 1 "Negative" set a=-1 focus=f
+            step 2 "Positive" set a=2 focus=[f, P]
+            f(x) = a*x on -2..2
+            point P = (1, a), only=2
+            point Aux = (0, a), step=1..1
+        "#;
+        let compiled_raw = compile_dsl_json(dsl);
+        let compiled: serde_json::Value = serde_json::from_str(&compiled_raw).unwrap();
+        assert!(compiled.get("ok").is_some(), "{compiled_raw}");
+        let scene_json = serde_json::to_string(&compiled["ok"]).unwrap();
+        let created_raw = session_create_json(&format!(r#"{{"scene":{scene_json}}}"#));
+        let created: serde_json::Value = serde_json::from_str(&created_raw).unwrap();
+        let handle = created["ok"]["handle"].as_u64().unwrap() as u32;
+
+        let state0: serde_json::Value =
+            serde_json::from_str(&session_get_teaching_state_json(handle)).unwrap();
+        assert_eq!(state0["ok"]["max_step"], 2);
+        assert_eq!(state0["ok"]["steps"][0]["params"]["a"], -1.0);
+        assert_eq!(state0["ok"]["steps"][1]["params"]["a"], 2.0);
+        let p_info = state0["ok"]["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|n| n["id"] == "P")
+            .unwrap();
+        assert_eq!(p_info["step"], 2);
+        assert_eq!(p_info["step_end"], 2);
+
+        assert!(session_set_active_step_json(handle, r#"{"step":1}"#).contains(r#""ok":true"#));
+        let dl1: serde_json::Value = serde_json::from_str(&session_render_json(handle)).unwrap();
+        let items1 = dl1["ok"]["items"].as_array().unwrap();
+        assert!(items1.iter().any(|it| it["source"] == "Aux"));
+        assert!(!items1.iter().any(|it| it["source"] == "P"));
+
+        assert!(session_set_active_step_json(handle, r#"{"step":2}"#).contains(r#""ok":true"#));
+        let dl2: serde_json::Value = serde_json::from_str(&session_render_json(handle)).unwrap();
+        let items2 = dl2["ok"]["items"].as_array().unwrap();
+        assert!(!items2.iter().any(|it| it["source"] == "Aux"));
+        assert!(items2.iter().any(|it| it["source"] == "P"));
+
+        session_destroy(handle);
+    }
 }

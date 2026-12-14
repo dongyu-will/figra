@@ -1030,4 +1030,252 @@ mod tests {
             Some("declare node `Missng` in this diagram")
         );
     }
+
+    #[test]
+    fn multiframe_step_lifetimes_and_overrides_parse_and_validate() {
+        let dsl = r#"
+            range auto
+            param a = 1 in -3..3
+            param b = 0 in -2..2
+            step 1 "a < 0" set a=-1, b=pi/2 focus=f range x=-2..2 y=-1..4
+            step 2 "a = 0" focus=[f, P] set(a=0, b=1) camera(yaw=-30, pitch=20, zoom=1.2)
+            step 3 set a=1 b=2 "a > 0" range x -4..4 y -2..6 camera yaw=-45 pitch=25
+            f(x) = a*x^2 + b, step=1..2
+            point P = (0, b), only=2
+            point Q = (1, a), step=..2
+            point R = (2, a), step=2..
+        "#;
+        let scene = compile_dsl(dsl).expect("multiframe DSL compiles cleanly");
+        assert_eq!(scene.steps.len(), 3);
+
+        let s1 = &scene.steps[0];
+        assert_eq!(s1.title.as_deref(), Some("a < 0"));
+        assert_eq!(s1.params.len(), 2);
+        assert_eq!(s1.params[0].param.0, "a");
+        assert!((s1.params[0].value - (-1.0)).abs() < 1e-9);
+        assert!((s1.params[1].value - std::f64::consts::FRAC_PI_2).abs() < 1e-9);
+        assert_eq!(s1.focus, vec![figra_scene::NodeId("f".into())]);
+        let r1 = s1.range.as_ref().unwrap();
+        assert_eq!(r1.x_range, Some([-2.0, 2.0]));
+        assert_eq!(r1.y_range, Some([-1.0, 4.0]));
+
+        let s2 = &scene.steps[1];
+        assert_eq!(s2.params[0].value, 0.0);
+        assert_eq!(s2.params[1].value, 1.0);
+        let c2 = s2.camera.as_ref().unwrap();
+        assert_eq!(c2.yaw_deg, Some(-30.0));
+        assert_eq!(c2.pitch_deg, Some(20.0));
+        assert_eq!(c2.zoom, Some(1.2));
+
+        let s3 = &scene.steps[2];
+        assert_eq!(s3.title.as_deref(), Some("a > 0"));
+        assert_eq!(s3.params.len(), 2);
+        assert_eq!(s3.params[1].value, 2.0);
+        assert_eq!(s3.range.as_ref().unwrap().x_range, Some([-4.0, 4.0]));
+        assert_eq!(s3.camera.as_ref().unwrap().pitch_deg, Some(25.0));
+
+        let f = scene.nodes.iter().find(|n| n.id.0 == "f").unwrap();
+        assert_eq!(f.step, Some(1));
+        assert_eq!(f.step_end, Some(2));
+        let p = scene.nodes.iter().find(|n| n.id.0 == "P").unwrap();
+        assert_eq!(p.step, Some(2));
+        assert_eq!(p.step_end, Some(2));
+        let q = scene.nodes.iter().find(|n| n.id.0 == "Q").unwrap();
+        assert_eq!(q.step, None);
+        assert_eq!(q.step_end, Some(2));
+        let r = scene.nodes.iter().find(|n| n.id.0 == "R").unwrap();
+        assert_eq!(r.step, Some(2));
+        assert_eq!(r.step_end, None);
+
+        // Diagnostics: conflicting step+only, inverted step range, unknown param in set
+        let rep_conflict = compile_dsl_with_diagnostics("f(x) = x, step=1, only=2");
+        assert!(!rep_conflict.ok);
+        assert_eq!(rep_conflict.errors[0].code, "E_DSL_SYNTAX");
+
+        let rep_inverted = compile_dsl_with_diagnostics("f(x) = x, step=3..1");
+        assert!(!rep_inverted.ok);
+        assert_eq!(rep_inverted.errors[0].code, "E_INVALID_VALUE");
+
+        let rep_bad_param = compile_dsl_with_diagnostics("f(x) = x\nstep 1 set f=2");
+        assert!(!rep_bad_param.ok);
+        assert_eq!(rep_bad_param.errors[0].code, "E_VALIDATION");
+        assert_eq!(rep_bad_param.errors[0].line, 2);
+
+        // Node IDs matching clause keywords (`camera`, `set`, `range`) stay intact in focus=
+        let focus_kw_dsl =
+            "point camera = (1, 1)\npoint A = (0, 0)\nstep 1 \"Focus\" focus=A,camera";
+        let focus_kw_scene = compile_dsl(focus_kw_dsl).expect("focus=A,camera must parse");
+        assert_eq!(
+            focus_kw_scene.steps[0].focus,
+            vec![
+                figra_scene::NodeId("A".into()),
+                figra_scene::NodeId("camera".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn multi_discipline_ode_contour_spline_and_domain_sugar_compile_and_render() {
+        let ode_contour_dsl = r#"
+            range x=-3..3 y=-3..3 lock
+            axes xy
+            param r0 = 1.5 in 0.5..2.5 step 0.1
+            ode traj: (-y, x) from (r0, 0) on -pi..pi, steps=180, arrow, c=primary
+            contour pot: x^2 + y^2, levels=[1, 2.25, 4], grid=40x40, c=aux
+            contour pot2: x^2 + y^2 levels=1..4, n=3, dashed, c=secondary
+        "#;
+        let scene = compile_dsl(ode_contour_dsl).expect("ode + contour DSL compiles");
+        let mut session = SceneSession::new(CompiledScene::compile(scene).unwrap());
+        let dl1 = session.render(&HeuristicLabelMeasurer).unwrap();
+        assert!(
+            dl1.items
+                .iter()
+                .any(|it| matches!(it, figra_core::DisplayItem::ArrowHead { .. }))
+        );
+        let path_count = dl1
+            .items
+            .iter()
+            .filter(|it| matches!(it, figra_core::DisplayItem::Path { .. }))
+            .count();
+        assert!(path_count >= 5);
+
+        session
+            .set_param(&figra_scene::NodeId::new("r0"), 2.2)
+            .unwrap();
+        let dl2 = session.render(&HeuristicLabelMeasurer).unwrap();
+        assert_ne!(dl1.items, dl2.items, "param r0 must update ODE trajectory");
+
+        let spline_bar_dsl = r#"
+            range x=0..6 y=0..6
+            axes xy
+            bar hist = [(1, 1.5), (2, 3.2), (3, 4.1), (4, 2.8)], f=primary, fop=0.25
+            bar hist2 = [(5, 1.0)], bw=0.5, c=accent
+            spline sp = [(0.5, 1.0), (1.5, 2.8), (2.5, 3.9), (3.5, 4.3), (4.5, 4.4)], c=accent
+            spline blob = [(1.2, 1.0), (1.8, 1.6), (1.2, 2.2), (0.6, 1.6)], closed, f=shaded, fop=0.2
+        "#;
+        let sb_scene = compile_dsl(spline_bar_dsl).expect("spline + bar DSL compiles");
+        let mut sb_session = SceneSession::new(CompiledScene::compile(sb_scene).unwrap());
+        let sb_dl = sb_session.render(&HeuristicLabelMeasurer).unwrap();
+        assert!(
+            sb_dl
+                .items
+                .iter()
+                .any(|it| matches!(it, figra_core::DisplayItem::Fill { .. }))
+        );
+
+        let phys_dsl = r#"
+            range x=-1..6 y=-1..5 lock
+            axes off
+            param h = 2.0 in 1.0..3.0 step 0.1
+            battery V = (0, 0) -- (0, 3), "V_0", pos=w
+            resistor R = (0, 3) -- (4, 3), n=6, "R", pos=n
+            capacitor C = (4, 3) -- (4, 0), "C", pos=e
+            segment (4, 0) -- (0, 0)
+            lens L1 = (2, -0.5) -- (2, h), mode=convex, c=primary, "L_1"
+            lens L2 = (4.8, -0.5) -- (4.8, 1.5), mode=concave, c=secondary
+        "#;
+        let phys_scene = compile_dsl(phys_dsl).expect("circuit + lens DSL compiles");
+        let mut phys_session = SceneSession::new(CompiledScene::compile(phys_scene).unwrap());
+        let pdl1 = phys_session.render(&HeuristicLabelMeasurer).unwrap();
+        phys_session
+            .set_param(&figra_scene::NodeId::new("h"), 2.8)
+            .unwrap();
+        let pdl2 = phys_session.render(&HeuristicLabelMeasurer).unwrap();
+        assert_ne!(pdl1.items, pdl2.items, "param h must update convex lens");
+    }
+
+    #[test]
+    fn high_school_geometry_aux_and_physics_sugar_compile_and_render() {
+        let aux_dsl = r#"
+            range auto lock
+            axes off
+            step 1 "Base triangle" focus=A,B,C
+            step 2 "Auxiliary constructions" focus=H,M,D,E
+            point A = (0, 0), "A", pos=sw, step=1
+            point B = (4, 0), "B", pos=se, step=1
+            point C = (1.5, 3), "C", pos=n, step=1
+            segment A -- B, step=1
+            segment B -- C, step=1
+            segment C -- A, step=1
+            altitude H = from C to A -- B, "H", pos=s, step=2
+            median M = from C to A -- B, ticks=1, "M", pos=s, step=2
+            bisector D = of (A, C, B), marks=1, radius=24, "D", pos=s, step=2
+            perp_bisector PM = of A -- B, "M_2", pos=s, step=2
+            extend E = C -- M by 1, "E", pos=s, step=2
+            segment A -- E, dashed, c=secondary, step=2
+        "#;
+        let scene = compile_dsl(aux_dsl).expect("2D geometry aux DSL compiles");
+        let d_node = scene.nodes.iter().find(|n| n.id.0 == "D").unwrap();
+        if let figra_scene::NodeKind::Point { style, .. } = &d_node.kind {
+            assert!(
+                style.radius_px < 10.0,
+                "bisector arc radius=24 must not bloat point D dot radius: {}",
+                style.radius_px
+            );
+        } else {
+            panic!("expected Point node for bisector D");
+        }
+        // Verify step=2 propagates to all helper segments and right-angle marks
+        let h_nodes: Vec<_> = scene.nodes.iter().filter(|n| n.step == Some(2)).collect();
+        assert!(h_nodes.len() >= 10);
+        let mut session = SceneSession::new(CompiledScene::compile(scene).unwrap());
+        session.set_active_step(Some(1), true).unwrap();
+        let dl1 = session.render(&HeuristicLabelMeasurer).unwrap();
+        session.set_active_step(Some(2), true).unwrap();
+        let dl2 = session.render(&HeuristicLabelMeasurer).unwrap();
+        assert!(dl2.items.len() > dl1.items.len());
+
+        let tangent_dsl = r#"
+            range x=-2..6 y=-3..3 lock
+            axes off
+            param px = 4.5 in 2.5..5.5 step 0.2
+            point O = (0, 0), "O"
+            circle C = (O, 1.5), c=primary
+            point P = (px, 0.5), c=accent, "P"
+            point T1 = tangent_pt(P, C, 1), c=secondary, "T_1"
+            point T2 = tangent_pt(P, C, -1), c=secondary, "T_2"
+            point D = bisector((0, 2), O, (2, 0)), c=accent, "D"
+            segment P -- T1
+            segment P -- T2
+        "#;
+        let t_scene =
+            compile_dsl(tangent_dsl).expect("tangent_pt & bisector point constructors compile");
+        let mut t_session = SceneSession::new(CompiledScene::compile(t_scene).unwrap());
+        let td1 = t_session.render(&HeuristicLabelMeasurer).unwrap();
+        t_session
+            .set_param(&figra_scene::NodeId::new("px"), 3.0)
+            .unwrap();
+        let td2 = t_session.render(&HeuristicLabelMeasurer).unwrap();
+        assert_ne!(td1.items, td2.items);
+
+        let aux3d_dsl = r#"
+            camera auto yaw=-55 pitch=22
+            point3d A = (0, 0, 0), "A"
+            point3d B = (2, 0, 0), "B"
+            point3d C = (1, 2, 0), "C"
+            point3d S = (0.8, 0.7, 2.2), "S"
+            solid pyr = pyramid(base=[A, B, C], apex=S), f=primary, fop=0.18, hidden_dash=dashed
+            altitude3d H = from S to (A, B, C), "H", pos=s, step=1
+        "#;
+        let scene3d = compile_dsl(aux3d_dsl).expect("altitude3d DSL compiles");
+        let mut s3d = SceneSession::new(CompiledScene::compile(scene3d).unwrap());
+        let dl3d = s3d.render(&HeuristicLabelMeasurer).unwrap();
+        assert!(!dl3d.items.is_empty());
+
+        let phys_hs = r#"
+            range x=-1..5 y=-1..4 lock
+            axes off
+            mag_field B = (0, 0)..(3, 2.5), grid=4x3, mode=in, c=aux
+            mag_field Bout = (3.2, 0)..(4.5, 2.5), grid=2x3, mode=out, c=secondary
+            pulley P = (1.5, 3.2), radius=0.35, c=axis
+        "#;
+        let phys_scene = compile_dsl(phys_hs).expect("mag_field and pulley DSL compile");
+        let mut ps = SceneSession::new(CompiledScene::compile(phys_scene).unwrap());
+        let pdl = ps.render(&HeuristicLabelMeasurer).unwrap();
+        assert!(
+            pdl.items
+                .iter()
+                .any(|it| matches!(it, figra_core::DisplayItem::PointMarker { .. }))
+        );
+    }
 }

@@ -13,7 +13,7 @@ use figra_scene::{
     InequalityConstraint, InequalityOp, InfBound, IntersectionSelector, IntervalBound, LabelAnchor,
     LabelPlacement, LineDef, LineRef, NodeId, NodeKind, PiecewiseBranch, PointCoordRef, PointDef,
     PointMarker, PointStyle, PolarBound, RiemannMode, ScalarRef, ScanDirection, SceneNode,
-    StrokeStyle, TangentAt, TangentAtTagged, VecEndpoint2d,
+    SeriesInterpolation, StrokeStyle, TangentAt, TangentAtTagged, VecEndpoint2d,
 };
 use std::collections::HashSet;
 
@@ -1074,6 +1074,45 @@ pub(super) fn parse_point_stmt(
             center: ctx.materialize_point(parts[1], line, declared, &mut extra)?,
             angle: parse_expr_or_num(parts[2]),
         }
+    } else if let Some(inner) = strip_call(rhs, "bisector") {
+        let parts = split_top_level(inner, ',');
+        if parts.len() != 3 {
+            return Err(DslError::new(
+                line,
+                1,
+                "bisector(a, vertex, b) requires 3 points",
+            ));
+        }
+        PointDef::AngleBisectorFoot {
+            a: ctx.materialize_point(parts[0], line, declared, &mut extra)?,
+            vertex: ctx.materialize_point(parts[1], line, declared, &mut extra)?,
+            b: ctx.materialize_point(parts[2], line, declared, &mut extra)?,
+        }
+    } else if let Some(inner) = strip_call(rhs, "tangent_pt") {
+        let parts = split_top_level(inner, ',');
+        if parts.len() != 3 {
+            return Err(DslError::new(
+                line,
+                1,
+                "tangent_pt(point, circle, 1|-1) requires 3 arguments",
+            ));
+        }
+        let side = match parts[2].trim() {
+            "1" | "+1" | "left" => 1_i8,
+            "-1" | "right" => -1_i8,
+            other => {
+                return Err(DslError::new(
+                    line,
+                    1,
+                    format!("invalid tangent_pt side `{other}` (expected 1 or -1)"),
+                ));
+            }
+        };
+        PointDef::CircleTangent {
+            point: ctx.materialize_point(parts[0], line, declared, &mut extra)?,
+            circle: NodeId(parts[1].trim().to_owned()),
+            side,
+        }
     } else if let Some(inner) = strip_call(rhs, "extrema") {
         let parts = split_top_level(inner, ',');
         if parts.len() != 3 {
@@ -1145,6 +1184,7 @@ pub(super) fn parse_point_stmt(
 
     let node_visible = attrs.visible.unwrap_or(true);
     let node_step = attrs.step;
+    let node_step_end = attrs.step_end;
     let mut out = extra;
     out.push(make_node(id, NodeKind::Point { def, marker, style }, attrs));
 
@@ -1158,6 +1198,7 @@ pub(super) fn parse_point_stmt(
                 interactive: false,
                 z_index: drop_z,
                 step: node_step,
+                step_end: node_step_end,
                 label: None,
                 kind: NodeKind::Point {
                     def: PointDef::FootOfPerpendicular {
@@ -1174,6 +1215,7 @@ pub(super) fn parse_point_stmt(
                 interactive: false,
                 z_index: drop_z,
                 step: node_step,
+                step_end: node_step_end,
                 label: None,
                 kind: NodeKind::Segment {
                     a: VecEndpoint2d::Node(NodeId(id.to_owned())),
@@ -1879,7 +1921,7 @@ pub(super) fn parse_riemann_stmt(
     let (a, b) = split_range_op(rng)
         .ok_or_else(|| DslError::new(line, 1, format!("invalid range `{rng}` in `riemann`")))?;
     let n = attrs.n.unwrap_or(8);
-    let mode = attrs.mode.unwrap_or(RiemannMode::Midpoint);
+    let mode = attrs.riemann_mode(line)?.unwrap_or(RiemannMode::Midpoint);
     let style = attrs.to_fill(ColorRole::ShadedFill, 0.28);
     let stroke = if attrs.border_width == Some(0.0) {
         None
@@ -2253,7 +2295,7 @@ pub(super) fn parse_vector2d_stmt(
     ))
 }
 
-fn parse_data_point_list(s: &str, line: usize) -> Result<Vec<DataPoint>, DslError> {
+pub(super) fn parse_data_point_list(s: &str, line: usize) -> Result<Vec<DataPoint>, DslError> {
     let t = s.trim();
     let inner = t
         .strip_prefix('[')
@@ -2298,6 +2340,26 @@ pub(super) fn parse_data_series_stmt(
     declared_ids: &HashSet<String>,
     ctx: &mut DesugarCtx,
 ) -> Result<SceneNode, DslError> {
+    parse_data_series_inner(rest, connect, false, line, declared_ids, ctx)
+}
+
+pub(super) fn parse_spline_stmt(
+    rest: &str,
+    line: usize,
+    declared_ids: &HashSet<String>,
+    ctx: &mut DesugarCtx,
+) -> Result<SceneNode, DslError> {
+    parse_data_series_inner(rest, true, true, line, declared_ids, ctx)
+}
+
+fn parse_data_series_inner(
+    rest: &str,
+    connect: bool,
+    default_smooth: bool,
+    line: usize,
+    declared_ids: &HashSet<String>,
+    ctx: &mut DesugarCtx,
+) -> Result<SceneNode, DslError> {
     let (body, attrs) = split_body_and_attrs(rest, line)?;
     let (id, rhs) = split_opt_eq(&body, ctx, declared_ids);
     let points = parse_data_point_list(rhs, line)?;
@@ -2320,6 +2382,13 @@ pub(super) fn parse_data_series_stmt(
             .or(attrs.dot_radius)
             .unwrap_or(if connect { 3.6 } else { 4.0 }),
     };
+    let interpolation = if default_smooth || attrs.smooth {
+        SeriesInterpolation::Smooth
+    } else {
+        SeriesInterpolation::Linear
+    };
+    let closed = attrs.closed;
+    let fill = attrs.optional_fill();
     Ok(make_node(
         &id,
         NodeKind::DataSeries {
@@ -2329,6 +2398,137 @@ pub(super) fn parse_data_series_stmt(
             point_style,
             style,
             basis: None,
+            interpolation,
+            closed,
+            fill,
+        },
+        attrs,
+    ))
+}
+
+pub(super) fn parse_ode_stmt(
+    rest: &str,
+    line: usize,
+    declared: &HashSet<String>,
+    ctx: &mut DesugarCtx,
+) -> Result<SceneNode, DslError> {
+    let (body, attrs) = split_body_and_attrs(rest, line)?;
+    let (id, rhs) = if let Some(idx) = find_top_level_str(&body, ":") {
+        (body[..idx].trim().to_owned(), body[idx + 1..].trim())
+    } else {
+        (ctx.next_anon(declared, &[]), body.trim())
+    };
+    let idx_from = find_top_level_str(rhs, " from ").ok_or_else(|| {
+        DslError::new(
+            line,
+            1,
+            "expected `ode [<id>:] (<dx>, <dy>) from <start> on <t0>..<t1>`",
+        )
+    })?;
+    let vec_str = rhs[..idx_from].trim();
+    let after_from = rhs[idx_from + 6..].trim();
+    let idx_on = find_top_level_str(after_from, " on ")
+        .ok_or_else(|| DslError::new(line, 1, "expected `on <t0>..<t1>` in `ode`"))?;
+    let start_str = after_from[..idx_on].trim();
+    let range_str = after_from[idx_on + 4..].trim();
+
+    let inner = strip_parens(vec_str)
+        .ok_or_else(|| DslError::new(line, 1, "expected `(<dx>, <dy>)` in `ode`"))?;
+    let parts = split_top_level(inner, ',');
+    if parts.len() != 2 {
+        return Err(DslError::new(
+            line,
+            1,
+            "ode requires 2 derivatives `(dx/dt, dy/dt)`",
+        ));
+    }
+    let start = parse_vec2_endpoint(start_str, line)?;
+    let (t0_s, t1_s) = split_range_op(range_str).ok_or_else(|| {
+        DslError::new(
+            line,
+            1,
+            format!("invalid time range `{range_str}` in `ode`"),
+        )
+    })?;
+    let steps = attrs.steps.unwrap_or(200);
+    let arrow_end = attrs.arrow.is_some();
+    let arrow_size_px = attrs.arrow.unwrap_or(7.5);
+    let style = attrs.to_stroke(ColorRole::PrimaryCurve);
+    Ok(make_node(
+        &id,
+        NodeKind::OdeCurve {
+            dx_expr: parts[0].trim().to_owned(),
+            dy_expr: parts[1].trim().to_owned(),
+            start,
+            t_range: [parse_expr_or_num(t0_s), parse_expr_or_num(t1_s)],
+            steps,
+            arrow_end,
+            arrow_size_px,
+            style,
+        },
+        attrs,
+    ))
+}
+
+pub(super) fn parse_contour_stmt(
+    rest: &str,
+    line: usize,
+    declared: &HashSet<String>,
+    ctx: &mut DesugarCtx,
+) -> Result<SceneNode, DslError> {
+    let (body, mut attrs) = split_body_and_attrs(rest, line)?;
+    let (id, rhs) = if let Some(idx) = find_top_level_str(&body, ":") {
+        (body[..idx].trim().to_owned(), body[idx + 1..].trim())
+    } else {
+        (ctx.next_anon(declared, &[]), body.trim())
+    };
+
+    let expr_str = if attrs.levels.is_none() && attrs.level_range.is_none() {
+        if let Some(lv_idx) = find_top_level_str(rhs, "levels=") {
+            let extra = super::attrs::parse_attrs(&[rhs[lv_idx..].trim()], line)?;
+            attrs.levels = extra.levels;
+            attrs.level_range = extra.level_range;
+            rhs[..lv_idx].trim()
+        } else {
+            rhs
+        }
+    } else {
+        rhs
+    };
+    if expr_str.is_empty() {
+        return Err(DslError::new(
+            line,
+            1,
+            "expected `contour [<id>:] <expr>, levels=[...]`",
+        ));
+    }
+    let levels = if let Some(vs) = attrs.levels.take() {
+        vs
+    } else if let Some([lo, hi]) = attrs.level_range.take() {
+        let count = attrs.n.unwrap_or(5).clamp(2, 24);
+        (0..count)
+            .map(|i| {
+                let v = lo + (hi - lo) * (i as f64 / (count - 1) as f64);
+                ExprOrNum::Num(v)
+            })
+            .collect()
+    } else {
+        return Err(DslError::new(
+            line,
+            1,
+            "contour requires `levels=[v1, v2, ...]` or `levels=lo..hi`",
+        ));
+    };
+    let (grid_x, grid_y) = attrs.grid.unwrap_or((80, 64));
+    let style = attrs.to_stroke(ColorRole::PrimaryCurve);
+    Ok(make_node(
+        &id,
+        NodeKind::ContourPlot {
+            expr: expr_str.to_owned(),
+            levels,
+            grid_x,
+            grid_y,
+            style,
         },
         attrs,
     ))
@@ -2382,6 +2582,9 @@ pub(super) fn parse_spring_stmt(
             point_style: PointStyle::default(),
             style,
             basis: Some([a, b]),
+            interpolation: SeriesInterpolation::Linear,
+            closed: false,
+            fill: None,
         },
         attrs,
     ))
@@ -2410,6 +2613,7 @@ pub(super) fn parse_ground_stmt(
     let z_index = attrs.z_index;
     let node_visible = attrs.visible.unwrap_or(true);
     let node_step = attrs.step;
+    let node_step_end = attrs.step_end;
     let style = attrs.to_stroke(ColorRole::Axis);
     let hatch_style = StrokeStyle {
         color: style.color.clone(),
@@ -2445,6 +2649,7 @@ pub(super) fn parse_ground_stmt(
             interactive: false,
             z_index,
             step: node_step,
+            step_end: node_step_end,
             label: None,
             kind: NodeKind::Segment {
                 a: VecEndpoint2d::FrameOffset {

@@ -68,8 +68,15 @@ pub(super) const ATTR_KEYS: &[&str] = &[
     "mode",
     "from",
     "coils",
+    "levels",
+    "steps",
+    "bw",
+    "bar_width",
+    "smooth",
+    "closed",
     "visible",
     "step",
+    "only",
 ];
 
 const ATTR_KEY_ALIASES: &[&str] = &["c", "f", "op", "fop", "w", "lbl"];
@@ -92,6 +99,8 @@ const BARE_ATTR_FLAGS: &[&str] = &[
     "wireframe",
     "nowireframe",
     "normalize",
+    "smooth",
+    "closed",
 ];
 
 fn is_quoted_literal(seg: &str) -> bool {
@@ -139,6 +148,9 @@ pub(super) struct ParsedAttrs {
     pub(super) font_size: Option<f64>,
     pub(super) visible: Option<bool>,
     pub(super) step: Option<u32>,
+    pub(super) step_end: Option<u32>,
+    pub(super) has_step_attr: bool,
+    pub(super) has_only_attr: bool,
     pub(super) interactive: bool,
     pub(super) marker: Option<PointMarker>,
     pub(super) hidden_dash: Option<DashPattern>,
@@ -180,9 +192,15 @@ pub(super) struct ParsedAttrs {
     pub(super) parallel: Option<u8>,
     pub(super) rot: Option<ExprOrNum>,
     pub(super) n: Option<usize>,
-    pub(super) mode: Option<RiemannMode>,
+    pub(super) mode_raw: Option<String>,
     pub(super) from: Option<String>,
     pub(super) coils: Option<usize>,
+    pub(super) levels: Option<Vec<ExprOrNum>>,
+    pub(super) level_range: Option<[f64; 2]>,
+    pub(super) steps: Option<usize>,
+    pub(super) bar_width: Option<f64>,
+    pub(super) smooth: bool,
+    pub(super) closed: bool,
 }
 
 impl ParsedAttrs {
@@ -239,6 +257,58 @@ impl ParsedAttrs {
             placement: self.label_pos.clone().unwrap_or_default(),
             param: self.label_param.clone(),
         })
+    }
+
+    pub(super) fn riemann_mode(&self, line: usize) -> Result<Option<RiemannMode>, DslError> {
+        let Some(raw) = &self.mode_raw else {
+            return Ok(None);
+        };
+        let mode = match raw.as_str() {
+            "left" => RiemannMode::Left,
+            "right" => RiemannMode::Right,
+            "mid" | "midpoint" => RiemannMode::Midpoint,
+            "trapezoid" | "trap" => RiemannMode::Trapezoid,
+            _ => {
+                return Err(DslError::new(
+                    line,
+                    1,
+                    format!(
+                        "invalid riemann mode `{raw}` (expected left, right, mid, or trapezoid)"
+                    ),
+                ));
+            }
+        };
+        Ok(Some(mode))
+    }
+
+    pub(super) fn lens_concave(&self, line: usize) -> Result<bool, DslError> {
+        let Some(raw) = &self.mode_raw else {
+            return Ok(false);
+        };
+        match raw.as_str() {
+            "convex" => Ok(false),
+            "concave" => Ok(true),
+            _ => Err(DslError::new(
+                line,
+                1,
+                format!("invalid lens mode `{raw}` (expected convex or concave)"),
+            )),
+        }
+    }
+
+    pub(super) fn mag_field_out(&self, line: usize) -> Result<bool, DslError> {
+        let Some(raw) = &self.mode_raw else {
+            return Ok(false);
+        };
+        match raw.as_str() {
+            "in" | "into" | "cross" => Ok(false),
+            "out" | "dot" => Ok(true),
+            _ => Err(DslError::new(
+                line,
+                1,
+                format!("invalid mag_field mode `{raw}` (expected in or out)"),
+            )),
+        }
     }
 }
 
@@ -396,6 +466,14 @@ pub(super) fn parse_attrs(segs: &[&str], line: usize) -> Result<ParsedAttrs, Dsl
             }
             "normalize" => {
                 out.normalize = Some(true);
+                continue;
+            }
+            "smooth" => {
+                out.smooth = true;
+                continue;
+            }
+            "closed" => {
+                out.closed = true;
                 continue;
             }
             _ => {}
@@ -629,21 +707,7 @@ pub(super) fn parse_attrs(segs: &[&str], line: usize) -> Result<ParsedAttrs, Dsl
                 out.n = Some(count);
             }
             "mode" => {
-                out.mode = Some(match val.trim() {
-                    "left" => RiemannMode::Left,
-                    "right" => RiemannMode::Right,
-                    "mid" | "midpoint" => RiemannMode::Midpoint,
-                    "trapezoid" | "trap" => RiemannMode::Trapezoid,
-                    _ => {
-                        return Err(DslError::new(
-                            line,
-                            1,
-                            format!(
-                                "invalid riemann mode `{val}` (expected left, right, mid, or trapezoid)"
-                            ),
-                        ));
-                    }
-                });
+                out.mode_raw = Some(val.trim().to_owned());
             }
             "from" => out.from = Some(unquote(val)),
             "coils" => {
@@ -659,25 +723,136 @@ pub(super) fn parse_attrs(segs: &[&str], line: usize) -> Result<ParsedAttrs, Dsl
                 }
                 out.coils = Some(c);
             }
-            "visible" => out.visible = Some(parse_bool(val, line, "visible")?),
-            "step" => {
-                let s = val.parse::<u32>().map_err(|_| {
-                    DslError::new(
-                        line,
-                        1,
-                        format!("invalid step `{val}` (expected integer in 1..={MAX_STEPS})"),
-                    )
-                    .with_code("E_INVALID_VALUE")
-                })?;
-                if s == 0 || s > MAX_STEPS as u32 {
+            "levels" => {
+                let vt = val.trim();
+                if let Some(inner) = vt.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+                    let mut list = Vec::new();
+                    for item in split_top_level(inner, ',') {
+                        let item = item.trim();
+                        if !item.is_empty() {
+                            list.push(parse_expr_or_num(item));
+                        }
+                    }
+                    if list.is_empty() {
+                        return Err(DslError::new(
+                            line,
+                            1,
+                            "contour `levels=[...]` requires at least one value",
+                        ));
+                    }
+                    out.levels = Some(list);
+                } else if let Some((lo_s, hi_s)) = split_range_op(vt) {
+                    let lo = parse_f64(lo_s, line, "levels")?;
+                    let hi = parse_f64(hi_s, line, "levels")?;
+                    if lo >= hi {
+                        return Err(DslError::new(
+                            line,
+                            1,
+                            "contour `levels=lo..hi` requires lo < hi",
+                        ));
+                    }
+                    out.level_range = Some([lo, hi]);
+                } else if !vt.is_empty() {
+                    out.levels = Some(vec![parse_expr_or_num(vt)]);
+                } else {
                     return Err(DslError::new(
                         line,
                         1,
-                        format!("step `{s}` out of range (expected 1..={MAX_STEPS})"),
-                    )
-                    .with_code("E_INVALID_VALUE"));
+                        "expected `levels=[v1, v2, ...]` or `levels=lo..hi`",
+                    ));
                 }
+            }
+            "steps" => {
+                let s = val.trim().parse::<usize>().map_err(|_| {
+                    DslError::new(
+                        line,
+                        1,
+                        format!("invalid steps `{val}` (expected 8..=1000)"),
+                    )
+                })?;
+                if !(8..=1_000).contains(&s) {
+                    return Err(DslError::new(
+                        line,
+                        1,
+                        format!("steps `{s}` out of range (expected 8..=1000)"),
+                    ));
+                }
+                out.steps = Some(s);
+            }
+            "bw" | "bar_width" => {
+                let w = parse_f64(val, line, "bw")?;
+                if w <= 0.0 {
+                    return Err(DslError::new(line, 1, "bar width `bw` must be > 0"));
+                }
+                out.bar_width = Some(w);
+            }
+            "smooth" => out.smooth = parse_bool(val, line, "smooth")?,
+            "closed" => out.closed = parse_bool(val, line, "closed")?,
+            "visible" => out.visible = Some(parse_bool(val, line, "visible")?),
+            "step" => {
+                if out.has_only_attr {
+                    return Err(DslError::new(
+                        line,
+                        1,
+                        "cannot combine `step=` and `only=` on the same node",
+                    )
+                    .with_code("E_DSL_SYNTAX"));
+                }
+                out.has_step_attr = true;
+                if let Some((lhs, rhs)) = val.split_once("..") {
+                    let lhs_t = lhs.trim();
+                    let rhs_t = rhs.trim();
+                    if rhs_t.contains("..") || (lhs_t.is_empty() && rhs_t.is_empty()) {
+                        return Err(DslError::new(
+                            line,
+                            1,
+                            format!(
+                                "invalid step range `{val}` (expected `a..b`, `a..`, or `..b` in 1..={MAX_STEPS})"
+                            ),
+                        )
+                        .with_code("E_INVALID_VALUE"));
+                    }
+                    let start = if lhs_t.is_empty() {
+                        None
+                    } else {
+                        Some(parse_step_num(lhs_t, line, "step")?)
+                    };
+                    let end = if rhs_t.is_empty() {
+                        None
+                    } else {
+                        Some(parse_step_num(rhs_t, line, "step")?)
+                    };
+                    if let (Some(s), Some(e)) = (start, end)
+                        && s > e
+                    {
+                        return Err(DslError::new(
+                            line,
+                            1,
+                            format!("step range `{s}..{e}` requires start <= end"),
+                        )
+                        .with_code("E_INVALID_VALUE"));
+                    }
+                    out.step = start;
+                    out.step_end = end;
+                } else {
+                    let s = parse_step_num(val, line, "step")?;
+                    out.step = Some(s);
+                    out.step_end = None;
+                }
+            }
+            "only" => {
+                if out.has_step_attr {
+                    return Err(DslError::new(
+                        line,
+                        1,
+                        "cannot combine `step=` and `only=` on the same node",
+                    )
+                    .with_code("E_DSL_SYNTAX"));
+                }
+                out.has_only_attr = true;
+                let s = parse_step_num(val, line, "only")?;
                 out.step = Some(s);
+                out.step_end = Some(s);
             }
             _ => {
                 return Err(DslError::new(line, 1, format!("unknown attribute `{key}`"))
@@ -687,6 +862,26 @@ pub(super) fn parse_attrs(segs: &[&str], line: usize) -> Result<ParsedAttrs, Dsl
         }
     }
     Ok(out)
+}
+
+fn parse_step_num(val: &str, line: usize, attr_name: &str) -> Result<u32, DslError> {
+    let s = val.parse::<u32>().map_err(|_| {
+        DslError::new(
+            line,
+            1,
+            format!("invalid {attr_name} `{val}` (expected integer in 1..={MAX_STEPS})"),
+        )
+        .with_code("E_INVALID_VALUE")
+    })?;
+    if s == 0 || s > MAX_STEPS as u32 {
+        return Err(DslError::new(
+            line,
+            1,
+            format!("{attr_name} `{s}` out of range (expected 1..={MAX_STEPS})"),
+        )
+        .with_code("E_INVALID_VALUE"));
+    }
+    Ok(s)
 }
 
 pub(super) fn parse_color(s: &str, line: usize) -> Result<ColorSpec, DslError> {

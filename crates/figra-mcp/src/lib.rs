@@ -1,9 +1,9 @@
 #![forbid(unsafe_code)]
 
-use figra_cli::{evaluate_dsl_item, render_source_to_svg};
+use figra_cli::{RenderTarget, evaluate_dsl_item, render_source_to_svg_with_target};
 use figra_core::QualityStatus;
 use figra_dsl::compile_dsl_with_diagnostics;
-use figra_scene::ThemeMode;
+use figra_scene::{MAX_STEPS, ThemeMode};
 use figra_svg::{LabelVisibility, SvgLabelMode, SvgOptions};
 use serde_json::{Map, Value, json};
 use std::io::{BufRead, Write};
@@ -112,6 +112,74 @@ fn optional_bool_arg(args: &Map<String, Value>, key: &str) -> Result<bool, (i64,
     }
 }
 
+fn optional_usize_arg(
+    args: &Map<String, Value>,
+    key: &str,
+    min: usize,
+    max: usize,
+) -> Result<Option<usize>, (i64, String)> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Number(n)) => {
+            let Some(v) = n.as_u64() else {
+                return Err((
+                    -32602,
+                    format!("invalid `{key}` (expected integer in {min}..={max})"),
+                ));
+            };
+            let v_usize = usize::try_from(v).map_err(|_| {
+                (
+                    -32602,
+                    format!("invalid `{key}` (expected integer in {min}..={max})"),
+                )
+            })?;
+            if v_usize < min || v_usize > max {
+                return Err((
+                    -32602,
+                    format!("`{key}` out of range (expected {min}..={max})"),
+                ));
+            }
+            Ok(Some(v_usize))
+        }
+        Some(_) => Err((
+            -32602,
+            format!("invalid `{key}` (expected integer in {min}..={max})"),
+        )),
+    }
+}
+
+fn optional_steps_array_arg(
+    args: &Map<String, Value>,
+    key: &str,
+) -> Result<Option<Vec<u32>>, (i64, String)> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Array(arr)) => {
+            if arr.is_empty() {
+                return Err((-32602, format!("`{key}` must not be empty")));
+            }
+            let mut out = Vec::with_capacity(arr.len());
+            for item in arr {
+                let Some(v) = item.as_u64() else {
+                    return Err((
+                        -32602,
+                        format!("invalid item in `{key}` (expected integer in 1..={MAX_STEPS})"),
+                    ));
+                };
+                if v == 0 || v > MAX_STEPS as u64 {
+                    return Err((
+                        -32602,
+                        format!("step `{v}` in `{key}` out of range (expected 1..={MAX_STEPS})"),
+                    ));
+                }
+                out.push(v as u32);
+            }
+            Ok(Some(out))
+        }
+        Some(_) => Err((-32602, format!("invalid `{key}` (expected integer array)"))),
+    }
+}
+
 fn handle_tool_call(name: &str, args: &Map<String, Value>) -> Result<Value, (i64, String)> {
     match name {
         "figra_compile" => {
@@ -189,6 +257,31 @@ fn handle_tool_call(name: &str, args: &Map<String, Value>) -> Result<Value, (i64
             };
             let strict = optional_bool_arg(args, "strict")?;
             let title = optional_str_arg(args, "title")?.map(str::to_owned);
+            let step = optional_usize_arg(args, "step", 1, MAX_STEPS)?.map(|v| v as u32);
+            let storyboard = optional_bool_arg(args, "storyboard")?;
+            let columns = optional_usize_arg(args, "columns", 1, 6)?;
+            let steps = optional_steps_array_arg(args, "steps")?;
+
+            if step.is_some() && storyboard {
+                return Err((
+                    -32602,
+                    "`step` and `storyboard` cannot both be specified".to_owned(),
+                ));
+            }
+            if !storyboard && (columns.is_some() || steps.is_some()) {
+                return Err((
+                    -32602,
+                    "`columns` and `steps` require `storyboard: true`".to_owned(),
+                ));
+            }
+
+            let target = if let Some(s) = step {
+                RenderTarget::Step(s)
+            } else if storyboard {
+                RenderTarget::Storyboard { steps, columns }
+            } else {
+                RenderTarget::Final
+            };
 
             let svg_options = SvgOptions {
                 title,
@@ -202,22 +295,26 @@ fn handle_tool_call(name: &str, args: &Map<String, Value>) -> Result<Value, (i64
                 ..Default::default()
             };
 
-            match render_source_to_svg(source, is_json, theme, &svg_options) {
+            match render_source_to_svg_with_target(source, is_json, theme, &svg_options, &target) {
                 Ok(rendered) => {
                     let failed_strict = strict && rendered.quality.status == QualityStatus::Fail;
-                    let structured = json!({
+                    let mut structured_obj = json!({
                         "svg": rendered.svg,
                         "quality": rendered.quality,
                         "self_correction_prompt": rendered.self_correction_prompt,
                     });
+                    if storyboard {
+                        structured_obj["frame_count"] = json!(rendered.frame_count);
+                        structured_obj["step_qualities"] = json!(rendered.step_qualities);
+                    }
                     if failed_strict {
                         let msg = rendered
                             .self_correction_prompt
                             .clone()
                             .unwrap_or_else(|| "Diagram failed strict quality audit".to_owned());
-                        Ok(tool_result(msg, structured, true))
+                        Ok(tool_result(msg, structured_obj, true))
                     } else {
-                        Ok(tool_result(rendered.svg, structured, false))
+                        Ok(tool_result(rendered.svg, structured_obj, false))
                     }
                 }
                 Err(err_prompt) => Ok(tool_result(
@@ -257,7 +354,7 @@ fn tools_list_payload() -> Value {
             },
             {
                 "name": "figra_audit",
-                "description": "Compile, evaluate, and run the 8-check deterministic Figra quality audit; returns QualityReport and self_correction_prompt on failure.",
+                "description": "Compile, evaluate, and run the 8-check deterministic Figra quality audit (auditing every step frame when steps are defined); returns QualityReport and self_correction_prompt on failure.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -269,7 +366,7 @@ fn tools_list_payload() -> Value {
             },
             {
                 "name": "figra_render_svg",
-                "description": "Render Figra DSL or Scene JSON directly into standalone SVG with deterministic quality checks.",
+                "description": "Render Figra DSL or Scene JSON directly into standalone SVG (or a multi-panel storyboard SVG grid when storyboard=true) with deterministic quality checks.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -280,7 +377,15 @@ fn tools_list_payload() -> Value {
                         "title": { "type": "string", "description": "Optional SVG <title>." },
                         "raw_latex": { "type": "boolean", "description": "Keep raw LaTeX text instead of Unicode conversion." },
                         "labels": { "type": "string", "enum": ["all", "axes", "none"], "description": "Filter rendered labels (default: all)." },
-                        "strict": { "type": "boolean", "description": "Treat quality fail status as a tool error." }
+                        "strict": { "type": "boolean", "description": "Treat quality fail status as a tool error." },
+                        "step": { "type": "integer", "minimum": 1, "description": "Render a single step frame (1..=max_step)." },
+                        "storyboard": { "type": "boolean", "description": "Render all (or selected) steps as a multi-panel storyboard SVG grid." },
+                        "columns": { "type": "integer", "minimum": 1, "maximum": 6, "description": "Grid column count when storyboard=true." },
+                        "steps": {
+                            "type": "array",
+                            "items": { "type": "integer", "minimum": 1 },
+                            "description": "Optional subset of step numbers when storyboard=true."
+                        }
                     },
                     "required": ["source"],
                     "additionalProperties": false
@@ -911,6 +1016,52 @@ mod tests {
         let null_spec_v: Value = serde_json::from_str(&null_spec).unwrap();
         assert!(null_spec_v.get("error").is_none(), "{null_spec_v}");
         assert_eq!(null_spec_v["result"]["structuredContent"]["section"], "all");
+
+        // Storyboard and single-step rendering via MCP
+        let sb_dsl = "range auto\nparam a = 1 in -2..2\nstep 1 \"a=-1\" set a=-1 focus=f\nstep 2 \"a=1\" set a=1 focus=f\nf(x)=x^2+a on -2..2";
+        let sb_req = json!({
+            "jsonrpc": "2.0",
+            "id": 24,
+            "method": "tools/call",
+            "params": {
+                "name": "figra_render_svg",
+                "arguments": {
+                    "source": sb_dsl,
+                    "storyboard": true,
+                    "columns": 2
+                }
+            }
+        });
+        let sb_resp: Value = serde_json::from_str(
+            &handle_jsonrpc_line(&serde_json::to_string(&sb_req).unwrap()).unwrap(),
+        )
+        .unwrap();
+        assert!(sb_resp.get("error").is_none(), "{sb_resp}");
+        assert_eq!(sb_resp["result"]["structuredContent"]["frame_count"], 2);
+        let sb_svg = sb_resp["result"]["structuredContent"]["svg"]
+            .as_str()
+            .unwrap();
+        assert_eq!(sb_svg.matches("<svg ").count(), 3);
+
+        // Invalid combination: step + storyboard
+        let bad_combo = json!({
+            "jsonrpc": "2.0",
+            "id": 25,
+            "method": "tools/call",
+            "params": {
+                "name": "figra_render_svg",
+                "arguments": {
+                    "source": sb_dsl,
+                    "step": 1,
+                    "storyboard": true
+                }
+            }
+        });
+        let bad_combo_resp: Value = serde_json::from_str(
+            &handle_jsonrpc_line(&serde_json::to_string(&bad_combo).unwrap()).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(bad_combo_resp["error"]["code"], -32602);
     }
 
     #[test]

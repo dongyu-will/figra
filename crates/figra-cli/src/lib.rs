@@ -3,11 +3,15 @@
 pub mod semantic;
 
 use figra_core::{
-    CompiledScene, HeuristicLabelMeasurer, QualityReport, QualityStatus, SceneSession,
+    CompiledScene, HeuristicLabelMeasurer, QualityIssue, QualityMetrics, QualityReport,
+    QualityStatus, SceneSession, StepFrameRender,
 };
 use figra_dsl::{DslCompileReport, compile_dsl_with_diagnostics};
 use figra_scene::{Scene, ThemeMode};
-use figra_svg::{LabelVisibility, SvgOptions, render_display_list_svg};
+use figra_svg::{
+    LabelVisibility, StoryboardFrame, StoryboardOptions, SvgOptions, render_display_list_svg,
+    render_storyboard_svg,
+};
 pub use semantic::{
     SemanticCheck, SemanticCheckFailure, SemanticReport, evaluate_semantic_checks,
     format_semantic_correction_prompt,
@@ -15,11 +19,32 @@ pub use semantic::{
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StepQualitySummary {
+    pub step: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    pub quality: QualityReport,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum RenderTarget {
+    #[default]
+    Final,
+    Step(u32),
+    Storyboard {
+        steps: Option<Vec<u32>>,
+        columns: Option<usize>,
+    },
+}
+
 #[derive(Debug, Clone)]
 pub struct RenderSvgResult {
     pub svg: String,
     pub quality: QualityReport,
     pub self_correction_prompt: Option<String>,
+    pub frame_count: usize,
+    pub step_qualities: Option<Vec<StepQualitySummary>>,
 }
 
 pub fn render_source_to_svg(
@@ -28,6 +53,14 @@ pub fn render_source_to_svg(
     theme: Option<ThemeMode>,
     svg_options: &SvgOptions,
 ) -> Result<RenderSvgResult, String> {
+    render_source_to_svg_with_target(source, is_json, theme, svg_options, &RenderTarget::Final)
+}
+
+fn compile_source_to_session(
+    source: &str,
+    is_json: bool,
+    theme: Option<ThemeMode>,
+) -> Result<SceneSession, String> {
     let scene = if is_json {
         Scene::from_json_str(source).map_err(|e| format!("invalid scene JSON: {e}"))?
     } else {
@@ -44,26 +77,218 @@ pub fn render_source_to_svg(
     if let Some(t) = theme {
         session.set_theme(t);
     }
-    let (include_axis_labels, include_node_labels) = match svg_options.labels {
+    Ok(session)
+}
+
+fn label_flags(vis: LabelVisibility) -> (bool, bool) {
+    match vis {
         LabelVisibility::All => (true, true),
         LabelVisibility::Axes => (true, false),
         LabelVisibility::None => (false, false),
-    };
-    let res = session
-        .render_with_quality_for_labels(
+    }
+}
+
+fn aggregate_step_qualities(steps: &[StepQualitySummary]) -> QualityReport {
+    let mut status = QualityStatus::Pass;
+    let mut issues: Vec<QualityIssue> = Vec::new();
+    let mut metrics = QualityMetrics::default();
+
+    for entry in steps {
+        match entry.quality.status {
+            QualityStatus::Fail => status = QualityStatus::Fail,
+            QualityStatus::Warn if status == QualityStatus::Pass => status = QualityStatus::Warn,
+            _ => {}
+        }
+        for issue in &entry.quality.issues {
+            issues.push(QualityIssue {
+                code: issue.code.clone(),
+                severity: issue.severity,
+                node_id: issue.node_id.clone(),
+                message: format!("[step {}] {}", entry.step, issue.message),
+                suggestion: issue.suggestion.clone(),
+            });
+        }
+        let m = &entry.quality.metrics;
+        metrics.visible_node_count = metrics.visible_node_count.max(m.visible_node_count);
+        metrics.rendered_item_count = metrics.rendered_item_count.max(m.rendered_item_count);
+        metrics.label_count = metrics.label_count.max(m.label_count);
+        metrics.label_overlap_pairs = metrics
+            .label_overlap_pairs
+            .saturating_add(m.label_overlap_pairs);
+        metrics.label_clipped_count = metrics
+            .label_clipped_count
+            .saturating_add(m.label_clipped_count);
+        metrics.label_curve_collisions = metrics
+            .label_curve_collisions
+            .saturating_add(m.label_curve_collisions);
+        metrics.empty_geometry_nodes = metrics
+            .empty_geometry_nodes
+            .saturating_add(m.empty_geometry_nodes);
+        metrics.clipped_anchor_nodes = metrics
+            .clipped_anchor_nodes
+            .saturating_add(m.clipped_anchor_nodes);
+    }
+
+    QualityReport {
+        status,
+        issues,
+        metrics,
+    }
+}
+
+fn build_step_summaries(frames: &[StepFrameRender]) -> Vec<StepQualitySummary> {
+    frames
+        .iter()
+        .map(|f| StepQualitySummary {
+            step: f.step,
+            title: f.title.clone(),
+            quality: f.quality.clone(),
+        })
+        .collect()
+}
+
+pub fn render_source_to_svg_with_target(
+    source: &str,
+    is_json: bool,
+    theme: Option<ThemeMode>,
+    svg_options: &SvgOptions,
+    target: &RenderTarget,
+) -> Result<RenderSvgResult, String> {
+    let mut session = compile_source_to_session(source, is_json, theme)?;
+    let (include_axis_labels, include_node_labels) = label_flags(svg_options.labels);
+
+    match target {
+        RenderTarget::Final => {
+            let res = session
+                .render_with_quality_for_labels(
+                    &HeuristicLabelMeasurer,
+                    include_axis_labels,
+                    include_node_labels,
+                )
+                .map_err(|e| format!("render failed: {e}"))?;
+            let svg = render_display_list_svg(&res.display_list, svg_options);
+            let self_correction_prompt = (res.quality.status == QualityStatus::Fail)
+                .then(|| format_quality_correction_prompt(&res.quality));
+            Ok(RenderSvgResult {
+                svg,
+                quality: res.quality,
+                self_correction_prompt,
+                frame_count: 1,
+                step_qualities: None,
+            })
+        }
+        RenderTarget::Step(step) => {
+            let frames = session
+                .render_step_frames(
+                    &HeuristicLabelMeasurer,
+                    Some(&[*step]),
+                    include_axis_labels,
+                    include_node_labels,
+                )
+                .map_err(|e| format!("render failed: {e}"))?;
+            let frame = &frames[0];
+            let svg = render_display_list_svg(&frame.display_list, svg_options);
+            let summary = StepQualitySummary {
+                step: frame.step,
+                title: frame.title.clone(),
+                quality: frame.quality.clone(),
+            };
+            let self_correction_prompt = (frame.quality.status == QualityStatus::Fail)
+                .then(|| format_quality_correction_prompt(&frame.quality));
+            Ok(RenderSvgResult {
+                svg,
+                quality: frame.quality.clone(),
+                self_correction_prompt,
+                frame_count: 1,
+                step_qualities: Some(vec![summary]),
+            })
+        }
+        RenderTarget::Storyboard { steps, columns } => {
+            if session.max_step() == 0 {
+                return Err("scene defines no steps; cannot render storyboard".to_owned());
+            }
+            let rendered = session
+                .render_step_frames(
+                    &HeuristicLabelMeasurer,
+                    steps.as_deref(),
+                    include_axis_labels,
+                    include_node_labels,
+                )
+                .map_err(|e| format!("render failed: {e}"))?;
+            let summaries = build_step_summaries(&rendered);
+            let agg_quality = aggregate_step_qualities(&summaries);
+            let sb_frames: Vec<StoryboardFrame> = rendered
+                .into_iter()
+                .map(|f| StoryboardFrame {
+                    step: f.step,
+                    title: f.title,
+                    display_list: f.display_list,
+                })
+                .collect();
+            let sb_opts = StoryboardOptions {
+                columns: *columns,
+                svg: svg_options.clone(),
+                ..Default::default()
+            };
+            let svg = render_storyboard_svg(&sb_frames, &sb_opts);
+            let self_correction_prompt = (agg_quality.status == QualityStatus::Fail)
+                .then(|| format_step_quality_correction_prompt(&summaries));
+            Ok(RenderSvgResult {
+                svg,
+                quality: agg_quality,
+                self_correction_prompt,
+                frame_count: sb_frames.len(),
+                step_qualities: Some(summaries),
+            })
+        }
+    }
+}
+
+pub fn render_source_steps_to_svgs(
+    source: &str,
+    is_json: bool,
+    theme: Option<ThemeMode>,
+    svg_options: &SvgOptions,
+    steps: Option<&[u32]>,
+) -> Result<Vec<(u32, RenderSvgResult)>, String> {
+    let mut session = compile_source_to_session(source, is_json, theme)?;
+    if session.max_step() == 0 {
+        return Err("scene defines no steps; cannot export step frames".to_owned());
+    }
+    let (include_axis_labels, include_node_labels) = label_flags(svg_options.labels);
+    let rendered = session
+        .render_step_frames(
             &HeuristicLabelMeasurer,
+            steps,
             include_axis_labels,
             include_node_labels,
         )
         .map_err(|e| format!("render failed: {e}"))?;
-    let svg = render_display_list_svg(&res.display_list, svg_options);
-    let self_correction_prompt = (res.quality.status == QualityStatus::Fail)
-        .then(|| format_quality_correction_prompt(&res.quality));
-    Ok(RenderSvgResult {
-        svg,
-        quality: res.quality,
-        self_correction_prompt,
-    })
+
+    Ok(rendered
+        .into_iter()
+        .map(|frame| {
+            let svg = render_display_list_svg(&frame.display_list, svg_options);
+            let self_correction_prompt = (frame.quality.status == QualityStatus::Fail)
+                .then(|| format_quality_correction_prompt(&frame.quality));
+            let step = frame.step;
+            let summary = StepQualitySummary {
+                step,
+                title: frame.title,
+                quality: frame.quality.clone(),
+            };
+            (
+                step,
+                RenderSvgResult {
+                    svg,
+                    quality: frame.quality,
+                    self_correction_prompt,
+                    frame_count: 1,
+                    step_qualities: Some(vec![summary]),
+                },
+            )
+        })
+        .collect())
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -81,6 +306,8 @@ pub struct EvalItemReport {
     pub runtime_error: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub semantic: Option<SemanticReport>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub steps: Option<Vec<StepQualitySummary>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub self_correction_prompt: Option<String>,
 }
@@ -132,6 +359,7 @@ pub fn evaluate_dsl_item_with_checks(
             quality: None,
             runtime_error: None,
             semantic: None,
+            steps: None,
             self_correction_prompt: Some(prompt),
         };
     }
@@ -140,48 +368,125 @@ pub fn evaluate_dsl_item_with_checks(
     match CompiledScene::compile(scene) {
         Ok(compiled) => {
             let mut session = SceneSession::new(compiled);
-            match session.render_with_quality(&HeuristicLabelMeasurer) {
-                Ok(res) => {
-                    let status = res.quality.status;
-                    let semantic = checks.map(|c| evaluate_semantic_checks(&session, c));
-                    let mut prompt_parts = Vec::new();
-                    if status == QualityStatus::Fail {
-                        prompt_parts.push(format_quality_correction_prompt(&res.quality));
+            if session.max_step() > 0 {
+                match session.render_step_frames(&HeuristicLabelMeasurer, None, true, true) {
+                    Ok(frames) => {
+                        let step_summaries = build_step_summaries(&frames);
+                        let agg_quality = aggregate_step_qualities(&step_summaries);
+                        let status = agg_quality.status;
+                        let semantic = if let Some(c) = checks {
+                            if let Err(e) = session.render(&HeuristicLabelMeasurer) {
+                                let msg = e.to_string();
+                                return EvalItemReport {
+                                    id: id.to_owned(),
+                                    subject,
+                                    compile_ok: true,
+                                    runtime_ok: false,
+                                    quality_status: None,
+                                    compile,
+                                    quality: None,
+                                    runtime_error: Some(msg.clone()),
+                                    semantic: None,
+                                    steps: None,
+                                    self_correction_prompt: Some(format!(
+                                        "Figra runtime evaluation error: {msg}. Adjust expressions or domain bounds."
+                                    )),
+                                };
+                            }
+                            Some(evaluate_semantic_checks(&session, c))
+                        } else {
+                            None
+                        };
+                        let mut prompt_parts = Vec::new();
+                        if status == QualityStatus::Fail {
+                            prompt_parts
+                                .push(format_step_quality_correction_prompt(&step_summaries));
+                        }
+                        if let Some(sem) = &semantic
+                            && !sem.passed
+                        {
+                            prompt_parts.push(format_semantic_correction_prompt(sem));
+                        }
+                        let prompt = (!prompt_parts.is_empty()).then(|| prompt_parts.join("\n\n"));
+                        EvalItemReport {
+                            id: id.to_owned(),
+                            subject,
+                            compile_ok: true,
+                            runtime_ok: true,
+                            quality_status: Some(status),
+                            compile,
+                            quality: Some(agg_quality),
+                            runtime_error: None,
+                            semantic,
+                            steps: Some(step_summaries),
+                            self_correction_prompt: prompt,
+                        }
                     }
-                    if let Some(sem) = &semantic
-                        && !sem.passed
-                    {
-                        prompt_parts.push(format_semantic_correction_prompt(sem));
-                    }
-                    let prompt = (!prompt_parts.is_empty()).then(|| prompt_parts.join("\n\n"));
-                    EvalItemReport {
-                        id: id.to_owned(),
-                        subject,
-                        compile_ok: true,
-                        runtime_ok: true,
-                        quality_status: Some(status),
-                        compile,
-                        quality: Some(res.quality),
-                        runtime_error: None,
-                        semantic,
-                        self_correction_prompt: prompt,
+                    Err(e) => {
+                        let msg = e.to_string();
+                        EvalItemReport {
+                            id: id.to_owned(),
+                            subject,
+                            compile_ok: true,
+                            runtime_ok: false,
+                            quality_status: None,
+                            compile,
+                            quality: None,
+                            runtime_error: Some(msg.clone()),
+                            semantic: None,
+                            steps: None,
+                            self_correction_prompt: Some(format!(
+                                "Figra runtime evaluation error: {msg}. Adjust expressions or domain bounds."
+                            )),
+                        }
                     }
                 }
-                Err(e) => {
-                    let msg = e.to_string();
-                    EvalItemReport {
-                        id: id.to_owned(),
-                        subject,
-                        compile_ok: true,
-                        runtime_ok: false,
-                        quality_status: None,
-                        compile,
-                        quality: None,
-                        runtime_error: Some(msg.clone()),
-                        semantic: None,
-                        self_correction_prompt: Some(format!(
-                            "Figra runtime evaluation error: {msg}. Adjust expressions or domain bounds."
-                        )),
+            } else {
+                match session.render_with_quality(&HeuristicLabelMeasurer) {
+                    Ok(res) => {
+                        let status = res.quality.status;
+                        let semantic = checks.map(|c| evaluate_semantic_checks(&session, c));
+                        let mut prompt_parts = Vec::new();
+                        if status == QualityStatus::Fail {
+                            prompt_parts.push(format_quality_correction_prompt(&res.quality));
+                        }
+                        if let Some(sem) = &semantic
+                            && !sem.passed
+                        {
+                            prompt_parts.push(format_semantic_correction_prompt(sem));
+                        }
+                        let prompt = (!prompt_parts.is_empty()).then(|| prompt_parts.join("\n\n"));
+                        EvalItemReport {
+                            id: id.to_owned(),
+                            subject,
+                            compile_ok: true,
+                            runtime_ok: true,
+                            quality_status: Some(status),
+                            compile,
+                            quality: Some(res.quality),
+                            runtime_error: None,
+                            semantic,
+                            steps: None,
+                            self_correction_prompt: prompt,
+                        }
+                    }
+                    Err(e) => {
+                        let msg = e.to_string();
+                        EvalItemReport {
+                            id: id.to_owned(),
+                            subject,
+                            compile_ok: true,
+                            runtime_ok: false,
+                            quality_status: None,
+                            compile,
+                            quality: None,
+                            runtime_error: Some(msg.clone()),
+                            semantic: None,
+                            steps: None,
+                            self_correction_prompt: Some(format!(
+                                "Figra runtime evaluation error: {msg}. Adjust expressions or domain bounds."
+                            )),
+                        }
                     }
                 }
             }
@@ -198,6 +503,7 @@ pub fn evaluate_dsl_item_with_checks(
                 quality: None,
                 runtime_error: Some(msg.clone()),
                 semantic: None,
+                steps: None,
                 self_correction_prompt: Some(format!(
                     "Figra scene compilation error: {msg}. Fix referenced nodes or expressions."
                 )),
@@ -300,6 +606,23 @@ fn format_quality_correction_prompt(q: &QualityReport) -> String {
             s.push_str(&format!(" (fix: {sug})"));
         }
         lines.push(s);
+    }
+    lines.join("\n")
+}
+
+fn format_step_quality_correction_prompt(steps: &[StepQualitySummary]) -> String {
+    let mut lines = vec!["Fix the following Figra multi-frame quality audit failures:".to_owned()];
+    for entry in steps {
+        if entry.quality.status != QualityStatus::Fail {
+            continue;
+        }
+        for issue in &entry.quality.issues {
+            let mut s = format!("- [step {}][{}] {}", entry.step, issue.code, issue.message);
+            if let Some(sug) = &issue.suggestion {
+                s.push_str(&format!(" (fix: {sug})"));
+            }
+            lines.push(s);
+        }
     }
     lines.join("\n")
 }
@@ -433,6 +756,68 @@ mod tests {
     }
 
     #[test]
+    fn disciplines_12_passes_without_fail() {
+        let path = format!(
+            "{}/../../fixtures/benchmark/disciplines_12.jsonl",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let raw = std::fs::read_to_string(&path).expect("disciplines_12.jsonl exists");
+        let (reports, summary) = evaluate_jsonl(&raw).expect("valid jsonl");
+        assert_eq!(summary.total, 12);
+        for r in &reports {
+            assert!(
+                r.compile_ok && r.runtime_ok,
+                "item {} failed compile/runtime: compile={:?}, runtime={:?}",
+                r.id,
+                r.compile.errors,
+                r.runtime_error
+            );
+            assert_ne!(
+                r.quality_status,
+                Some(QualityStatus::Fail),
+                "item {} failed quality audit: {:?}",
+                r.id,
+                r.quality
+            );
+        }
+        assert_eq!(summary.compile_fail, 0);
+        assert_eq!(summary.runtime_err, 0);
+        assert_eq!(summary.quality_fail, 0);
+        assert_eq!(summary.quality_pass, 12);
+    }
+
+    #[test]
+    fn high_school_12_passes_without_fail() {
+        let path = format!(
+            "{}/../../fixtures/benchmark/high_school_12.jsonl",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let raw = std::fs::read_to_string(&path).expect("high_school_12.jsonl exists");
+        let (reports, summary) = evaluate_jsonl(&raw).expect("valid jsonl");
+        assert_eq!(summary.total, 12);
+        for r in &reports {
+            assert!(
+                r.compile_ok && r.runtime_ok,
+                "item {} failed compile/runtime: compile={:?}, runtime={:?}",
+                r.id,
+                r.compile.errors,
+                r.runtime_error
+            );
+            assert_ne!(
+                r.quality_status,
+                Some(QualityStatus::Fail),
+                "item {} failed quality audit: {:?}",
+                r.id,
+                r.quality
+            );
+        }
+        assert_eq!(summary.compile_fail, 0);
+        assert_eq!(summary.runtime_err, 0);
+        assert_eq!(summary.quality_fail, 0);
+        assert_eq!(summary.quality_pass, 12);
+    }
+
+    #[test]
     fn calculus_26_benchmark_passes_without_fail() {
         let path = format!(
             "{}/../../fixtures/benchmark/calculus_26.jsonl",
@@ -531,6 +916,8 @@ mod tests {
             "geometry_teaching_10.jsonl",
             "stem_showcase_8.jsonl",
             "stem_v03_4.jsonl",
+            "disciplines_12.jsonl",
+            "high_school_12.jsonl",
         ] {
             let path = format!(
                 "{}/../../fixtures/benchmark/{bench}",
@@ -892,5 +1279,62 @@ mod tests {
         let res = render_source_to_svg(&compact_json, true, None, &SvgOptions::default())
             .expect("compiled dense Scene JSON must remain renderable");
         assert!(res.svg.starts_with("<svg "));
+    }
+
+    #[test]
+    fn multiframe_audit_and_storyboard_render_verify_all_steps() {
+        let dsl = r#"
+            range auto
+            param a = 1 in -3..3
+            step 1 "a = -1" set a=-1 focus=f
+            step 2 "a = 0" set a=0 focus=f
+            step 3 "a = 1" set a=1 focus=f
+            f(x) = x^2 - a on -2..2
+        "#;
+        let report = evaluate_dsl_item("sb_test", None, dsl);
+        assert!(report.compile_ok && report.runtime_ok);
+        let step_reports = report.steps.as_ref().expect("per-step audit reports");
+        assert_eq!(step_reports.len(), 3);
+        assert_eq!(report.quality_status, Some(QualityStatus::Pass));
+
+        let sb = render_source_to_svg_with_target(
+            dsl,
+            false,
+            None,
+            &SvgOptions::default(),
+            &RenderTarget::Storyboard {
+                steps: None,
+                columns: Some(3),
+            },
+        )
+        .expect("storyboard renders");
+        assert_eq!(sb.frame_count, 3);
+        assert_eq!(sb.svg.matches("<svg ").count(), 4);
+        assert!(sb.svg.contains("a = -1"));
+        assert!(sb.svg.contains("a = 1"));
+
+        let per_step =
+            render_source_steps_to_svgs(dsl, false, None, &SvgOptions::default(), Some(&[1, 3]))
+                .expect("step export works");
+        assert_eq!(per_step.len(), 2);
+        assert_eq!(per_step[0].0, 1);
+        assert_eq!(per_step[1].0, 3);
+
+        // Failing step 1 (only=1 empty/clipped or off-canvas point) surfaces in per-step audit
+        let bad_step_dsl = r#"
+            range x -2..2 y -2..2
+            step 1 "Bad"
+            step 2 "Good"
+            point Off = (10, 10), only=1, "Off"
+            f(x) = x on -1..1, step=2
+        "#;
+        let bad_rep = evaluate_dsl_item("bad_step", None, bad_step_dsl);
+        assert_eq!(bad_rep.quality_status, Some(QualityStatus::Fail));
+        assert!(
+            bad_rep
+                .self_correction_prompt
+                .as_deref()
+                .is_some_and(|p| p.contains("[step 1]"))
+        );
     }
 }

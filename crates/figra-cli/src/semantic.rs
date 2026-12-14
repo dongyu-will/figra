@@ -452,6 +452,8 @@ fn node_kind_name(kind: &NodeKind) -> &'static str {
         NodeKind::StemPlot { .. } => "stem_plot",
         NodeKind::StepPlot { .. } => "step_plot",
         NodeKind::DataSeries { .. } => "data_series",
+        NodeKind::OdeCurve { .. } => "ode_curve",
+        NodeKind::ContourPlot { .. } => "contour_plot",
     }
 }
 

@@ -5,7 +5,8 @@ use super::tokens::{
 use crate::error::DslError;
 use figra_scene::{
     AxesConfig, AxesMode, AxisScale, Camera3D, MAX_STEP_TITLE_BYTES, MAX_STEPS, NodeId,
-    Projection3D, StepSpec, TickMark, TickSpec, Viewport,
+    Projection3D, StepCameraOverride, StepParamOverride, StepRangeOverride, StepSpec, TickMark,
+    TickSpec, Viewport,
 };
 
 pub(super) fn parse_size(rest: &str, line: usize, vp: &mut Viewport) -> Result<(), DslError> {
@@ -433,13 +434,397 @@ fn parse_focus_list(raw: &str, line: usize) -> Result<Vec<NodeId>, DslError> {
     Ok(out)
 }
 
+fn starts_step_clause(s: &str) -> bool {
+    let t = s.trim_start();
+    if t.starts_with('"') || t.starts_with("focus=") {
+        return true;
+    }
+    for kw in ["set", "range", "camera"] {
+        if let Some(rest) = t.strip_prefix(kw)
+            && (rest.starts_with('(')
+                || (rest.starts_with(char::is_whitespace) && !rest.trim_start().is_empty()))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn strip_step_clause_kw<'a>(s: &'a str, kw: &str) -> Option<&'a str> {
+    let rest = s.strip_prefix(kw)?;
+    if rest.is_empty() || rest.starts_with(|c: char| c.is_whitespace() || c == '(') {
+        Some(rest.trim_start())
+    } else {
+        None
+    }
+}
+
+fn scan_unparen_clause_end(s: &str) -> (&str, &str) {
+    let mut in_quotes = false;
+    let mut escaped = false;
+    let mut paren = 0i32;
+    let mut bracket = 0i32;
+    let bytes = s.as_bytes();
+    for (i, ch) in s.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if in_quotes {
+            if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_quotes = false;
+            }
+            continue;
+        }
+        match ch {
+            '"' => {
+                if paren == 0 && bracket == 0 {
+                    return (&s[..i], &s[i..]);
+                }
+                in_quotes = true;
+            }
+            '(' => paren += 1,
+            ')' => paren = (paren - 1).max(0),
+            '[' => bracket += 1,
+            ']' => bracket = (bracket - 1).max(0),
+            c if paren == 0 && bracket == 0 && (c.is_whitespace() || c == ',') => {
+                let mut next = i + c.len_utf8();
+                while next < bytes.len()
+                    && (bytes[next].is_ascii_whitespace() || bytes[next] == b',')
+                {
+                    next += 1;
+                }
+                if starts_step_clause(&s[next..]) {
+                    return (&s[..i], &s[next..]);
+                }
+            }
+            _ => {}
+        }
+    }
+    (s, "")
+}
+
+fn extract_clause_body<'a>(
+    after_kw: &'a str,
+    kw: &str,
+    line: usize,
+) -> Result<(&'a str, &'a str), DslError> {
+    if let Some(after_open) = after_kw.strip_prefix('(') {
+        let mut depth = 1i32;
+        let mut in_quotes = false;
+        let mut escaped = false;
+        for (i, ch) in after_open.char_indices() {
+            if escaped {
+                escaped = false;
+                continue;
+            }
+            if in_quotes {
+                if ch == '\\' {
+                    escaped = true;
+                } else if ch == '"' {
+                    in_quotes = false;
+                }
+                continue;
+            }
+            match ch {
+                '"' => in_quotes = true,
+                '(' => depth += 1,
+                ')' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return Ok((after_open[..i].trim(), after_open[i + 1..].trim()));
+                    }
+                }
+                _ => {}
+            }
+        }
+        return Err(
+            DslError::new(line, 1, format!("unclosed `(` in `{kw}` clause"))
+                .with_code("E_DSL_SYNTAX"),
+        );
+    }
+    let (raw, rest) = scan_unparen_clause_end(after_kw);
+    Ok((
+        raw.trim_end_matches(|c: char| c.is_whitespace() || c == ',')
+            .trim(),
+        rest,
+    ))
+}
+
+fn is_ident_start(ch: char) -> bool {
+    ch.is_ascii_alphabetic() || ch == '_'
+}
+
+fn is_ident_char(ch: char) -> bool {
+    ch.is_ascii_alphanumeric() || ch == '_' || ch == '-'
+}
+
+fn looks_like_inline_assign(s: &str) -> bool {
+    let mut chars = s.char_indices();
+    let Some((_, first)) = chars.next() else {
+        return false;
+    };
+    if !is_ident_start(first) {
+        return false;
+    }
+    for (idx, ch) in chars {
+        if ch == '=' {
+            return !s[idx + 1..].starts_with('=');
+        }
+        if !is_ident_char(ch) {
+            return false;
+        }
+    }
+    false
+}
+
+fn split_space_assignments(seg: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let mut start = 0usize;
+    let mut paren = 0i32;
+    let mut bracket = 0i32;
+    let mut prev_ws = false;
+    for (i, ch) in seg.char_indices() {
+        match ch {
+            '(' => paren += 1,
+            ')' => paren = (paren - 1).max(0),
+            '[' => bracket += 1,
+            ']' => bracket = (bracket - 1).max(0),
+            c if paren == 0 && bracket == 0 && c.is_whitespace() => {
+                prev_ws = true;
+                continue;
+            }
+            _ => {
+                if paren == 0 && bracket == 0 && prev_ws && looks_like_inline_assign(&seg[i..]) {
+                    let piece = seg[start..i].trim();
+                    if !piece.is_empty() {
+                        parts.push(piece);
+                    }
+                    start = i;
+                }
+            }
+        }
+        prev_ws = false;
+    }
+    let tail = seg[start..].trim();
+    if !tail.is_empty() {
+        parts.push(tail);
+    }
+    parts
+}
+
+fn parse_step_set_clause(
+    body: &str,
+    line: usize,
+    out: &mut Vec<StepParamOverride>,
+) -> Result<(), DslError> {
+    if body.is_empty() {
+        return Err(
+            DslError::new(line, 1, "`set` requires `<param>=<value>` assignments")
+                .with_code("E_DSL_SYNTAX"),
+        );
+    }
+    for seg in split_top_level(body, ',') {
+        let seg_t = seg.trim();
+        if seg_t.is_empty() {
+            continue;
+        }
+        for assign in split_space_assignments(seg_t) {
+            let Some((lhs, rhs)) = assign.split_once('=') else {
+                return Err(DslError::new(
+                    line,
+                    1,
+                    format!("expected `<param>=<value>` in `set`, got `{assign}`"),
+                )
+                .with_code("E_DSL_SYNTAX"));
+            };
+            let param = lhs.trim();
+            let val_str = rhs.trim();
+            if param.is_empty() || val_str.is_empty() || param.chars().any(char::is_whitespace) {
+                return Err(DslError::new(
+                    line,
+                    1,
+                    format!("invalid assignment `{assign}` in `set`"),
+                )
+                .with_code("E_INVALID_VALUE"));
+            }
+            if out.iter().any(|p| p.param.0 == param) {
+                return Err(
+                    DslError::new(line, 1, format!("duplicate param `{param}` in `step`"))
+                        .with_code("E_DSL_SYNTAX"),
+                );
+            }
+            let value = parse_const_expr_f64(val_str, line, param)?;
+            out.push(StepParamOverride {
+                param: NodeId(param.to_owned()),
+                value,
+            });
+        }
+    }
+    if out.is_empty() {
+        return Err(
+            DslError::new(line, 1, "`set` requires `<param>=<value>` assignments")
+                .with_code("E_DSL_SYNTAX"),
+        );
+    }
+    Ok(())
+}
+
+fn parse_step_range_clause(body: &str, line: usize) -> Result<StepRangeOverride, DslError> {
+    if body.is_empty() {
+        return Err(
+            DslError::new(line, 1, "`range` requires `x=lo..hi` and/or `y=lo..hi`")
+                .with_code("E_DSL_SYNTAX"),
+        );
+    }
+    let mut x_range: Option<[f64; 2]> = None;
+    let mut y_range: Option<[f64; 2]> = None;
+    for comma_part in split_top_level(body, ',') {
+        let tokens = split_space_tokens(comma_part.trim());
+        let mut i = 0;
+        while i < tokens.len() {
+            let tok = tokens[i];
+            if tok == "x" {
+                i += 1;
+                let rng = tokens.get(i).ok_or_else(|| {
+                    DslError::new(line, 1, "expected `lo..hi` after `x` in step `range`")
+                        .with_code("E_DSL_SYNTAX")
+                })?;
+                let mut auto = false;
+                let mut vals = [0.0; 2];
+                apply_axis_range(rng, "x", line, &mut vals, &mut auto)?;
+                if auto {
+                    return Err(
+                        DslError::new(line, 1, "step `range` does not accept `auto`")
+                            .with_code("E_INVALID_VALUE"),
+                    );
+                }
+                x_range = Some(vals);
+            } else if tok == "y" {
+                i += 1;
+                let rng = tokens.get(i).ok_or_else(|| {
+                    DslError::new(line, 1, "expected `lo..hi` after `y` in step `range`")
+                        .with_code("E_DSL_SYNTAX")
+                })?;
+                let mut auto = false;
+                let mut vals = [0.0; 2];
+                apply_axis_range(rng, "y", line, &mut vals, &mut auto)?;
+                if auto {
+                    return Err(
+                        DslError::new(line, 1, "step `range` does not accept `auto`")
+                            .with_code("E_INVALID_VALUE"),
+                    );
+                }
+                y_range = Some(vals);
+            } else if let Some(rng) = tok.strip_prefix("x=") {
+                let mut auto = false;
+                let mut vals = [0.0; 2];
+                apply_axis_range(rng, "x", line, &mut vals, &mut auto)?;
+                if auto {
+                    return Err(
+                        DslError::new(line, 1, "step `range` does not accept `auto`")
+                            .with_code("E_INVALID_VALUE"),
+                    );
+                }
+                x_range = Some(vals);
+            } else if let Some(rng) = tok.strip_prefix("y=") {
+                let mut auto = false;
+                let mut vals = [0.0; 2];
+                apply_axis_range(rng, "y", line, &mut vals, &mut auto)?;
+                if auto {
+                    return Err(
+                        DslError::new(line, 1, "step `range` does not accept `auto`")
+                            .with_code("E_INVALID_VALUE"),
+                    );
+                }
+                y_range = Some(vals);
+            } else {
+                return Err(DslError::new(
+                    line,
+                    1,
+                    format!("unexpected token `{tok}` in step `range`"),
+                )
+                .with_code("E_UNKNOWN_OPTION"));
+            }
+            i += 1;
+        }
+    }
+    if x_range.is_none() && y_range.is_none() {
+        return Err(
+            DslError::new(line, 1, "`range` requires `x=lo..hi` and/or `y=lo..hi`")
+                .with_code("E_DSL_SYNTAX"),
+        );
+    }
+    Ok(StepRangeOverride { x_range, y_range })
+}
+
+fn parse_step_camera_clause(body: &str, line: usize) -> Result<StepCameraOverride, DslError> {
+    if body.is_empty() {
+        return Err(DslError::new(
+            line,
+            1,
+            "`camera` requires `yaw=..`, `pitch=..`, or `zoom=..`",
+        )
+        .with_code("E_DSL_SYNTAX"));
+    }
+    let mut yaw_deg = None;
+    let mut pitch_deg = None;
+    let mut zoom = None;
+    for comma_part in split_top_level(body, ',') {
+        let trimmed = comma_part.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        for assign in split_space_assignments(trimmed) {
+            let Some((k, v)) = assign.split_once('=') else {
+                return Err(DslError::new(
+                    line,
+                    1,
+                    format!("expected `yaw=..|pitch=..|zoom=..` in step `camera`, got `{assign}`"),
+                )
+                .with_code("E_DSL_SYNTAX"));
+            };
+            match k.trim() {
+                "yaw" => yaw_deg = Some(parse_const_expr_f64(v.trim(), line, "yaw")?),
+                "pitch" => pitch_deg = Some(parse_const_expr_f64(v.trim(), line, "pitch")?),
+                "zoom" => zoom = Some(parse_const_expr_f64(v.trim(), line, "zoom")?),
+                other => {
+                    return Err(DslError::new(
+                        line,
+                        1,
+                        format!("unknown option `{other}` in step `camera`"),
+                    )
+                    .with_code("E_UNKNOWN_OPTION"));
+                }
+            }
+        }
+    }
+    if yaw_deg.is_none() && pitch_deg.is_none() && zoom.is_none() {
+        return Err(DslError::new(
+            line,
+            1,
+            "`camera` requires `yaw=..`, `pitch=..`, or `zoom=..`",
+        )
+        .with_code("E_DSL_SYNTAX"));
+    }
+    Ok(StepCameraOverride {
+        yaw_deg,
+        pitch_deg,
+        zoom,
+    })
+}
+
 pub(super) fn parse_step_directive(rest: &str, line: usize) -> Result<StepSpec, DslError> {
     let trimmed = rest.trim();
     if trimmed.is_empty() {
-        return Err(
-            DslError::new(line, 1, "expected `step <n> [\"title\"] [focus=a,b]`")
-                .with_code("E_DSL_SYNTAX"),
-        );
+        return Err(DslError::new(
+            line,
+            1,
+            "expected `step <n> [\"title\"] [set ...] [range ...] [camera ...] [focus=a,b]`",
+        )
+        .with_code("E_DSL_SYNTAX"));
     }
     let num_end = trimmed
         .find(|c: char| c.is_whitespace() || c == ',')
@@ -467,6 +852,9 @@ pub(super) fn parse_step_directive(rest: &str, line: usize) -> Result<StepSpec, 
         .trim();
     let mut title: Option<String> = None;
     let mut focus: Vec<NodeId> = Vec::new();
+    let mut params: Vec<StepParamOverride> = Vec::new();
+    let mut range: Option<StepRangeOverride> = None;
+    let mut camera: Option<StepCameraOverride> = None;
 
     while !tail.is_empty() {
         if tail.starts_with('"') {
@@ -510,13 +898,41 @@ pub(super) fn parse_step_directive(rest: &str, line: usize) -> Result<StepSpec, 
                         .with_code("E_DSL_SYNTAX"));
                 };
                 (&after_focus[..=close_br], &after_focus[close_br + 1..])
-            } else if let Some(quote_idx) = after_focus.find('"') {
-                (&after_focus[..quote_idx], &after_focus[quote_idx..])
             } else {
-                (after_focus, "")
+                scan_unparen_clause_end(after_focus)
             };
             let list_trimmed = raw_list.trim_end_matches(|c: char| c.is_whitespace() || c == ',');
             focus = parse_focus_list(list_trimmed, line)?;
+            tail = next_tail
+                .trim_start_matches(|c: char| c.is_whitespace() || c == ',')
+                .trim();
+        } else if let Some(after_set) = strip_step_clause_kw(tail, "set") {
+            let (body, next_tail) = extract_clause_body(after_set, "set", line)?;
+            parse_step_set_clause(body, line, &mut params)?;
+            tail = next_tail
+                .trim_start_matches(|c: char| c.is_whitespace() || c == ',')
+                .trim();
+        } else if let Some(after_range) = strip_step_clause_kw(tail, "range") {
+            if range.is_some() {
+                return Err(
+                    DslError::new(line, 1, "duplicate `range` in `step` directive")
+                        .with_code("E_DSL_SYNTAX"),
+                );
+            }
+            let (body, next_tail) = extract_clause_body(after_range, "range", line)?;
+            range = Some(parse_step_range_clause(body, line)?);
+            tail = next_tail
+                .trim_start_matches(|c: char| c.is_whitespace() || c == ',')
+                .trim();
+        } else if let Some(after_cam) = strip_step_clause_kw(tail, "camera") {
+            if camera.is_some() {
+                return Err(
+                    DslError::new(line, 1, "duplicate `camera` in `step` directive")
+                        .with_code("E_DSL_SYNTAX"),
+                );
+            }
+            let (body, next_tail) = extract_clause_body(after_cam, "camera", line)?;
+            camera = Some(parse_step_camera_clause(body, line)?);
             tail = next_tail
                 .trim_start_matches(|c: char| c.is_whitespace() || c == ',')
                 .trim();
@@ -524,10 +940,19 @@ pub(super) fn parse_step_directive(rest: &str, line: usize) -> Result<StepSpec, 
             return Err(
                 DslError::new(line, 1, format!("unexpected clause `{tail}` in `step`"))
                     .with_code("E_UNKNOWN_OPTION")
-                    .with_hint("expected `step <n> [\"title\"] [focus=id1,id2]`"),
+                    .with_hint(
+                        "expected `step <n> [\"title\"] [set ...] [range ...] [camera ...] [focus=id1,id2]`",
+                    ),
             );
         }
     }
 
-    Ok(StepSpec { step, title, focus })
+    Ok(StepSpec {
+        step,
+        title,
+        focus,
+        params,
+        range,
+        camera,
+    })
 }

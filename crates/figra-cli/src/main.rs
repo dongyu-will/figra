@@ -1,10 +1,11 @@
 #![forbid(unsafe_code)]
 
 use figra_cli::{
-    SemanticCheck, evaluate_dsl_item_with_checks, evaluate_jsonl, render_source_to_svg,
+    RenderTarget, SemanticCheck, evaluate_dsl_item_with_checks, evaluate_jsonl,
+    render_source_steps_to_svgs, render_source_to_svg_with_target,
 };
 use figra_core::QualityStatus;
-use figra_scene::{MAX_SCENE_JSON_BYTES, ThemeMode};
+use figra_scene::{MAX_SCENE_JSON_BYTES, MAX_STEPS, ThemeMode};
 use figra_svg::{LabelVisibility, SvgLabelMode, SvgOptions};
 use std::io::{Read, Write};
 use std::path::Path;
@@ -17,7 +18,7 @@ fn print_usage() {
          USAGE:\n\
            figra-cli audit <path.figra | -> [--json] [--semantic-checks-json <json>] [--semantic-checks-file <path>]\n\
            figra-cli eval <path.jsonl> [--out <out.jsonl>] [--summary-json] [--strict]\n\
-           figra-cli render <input.figra | input.json | -> [-o <out.svg>] [--theme light|dark] [--labels all|axes|none] [--transparent] [--title <text>] [--xml-header] [--raw-latex] [--strict]"
+           figra-cli render <input.figra | input.json | -> [-o <out.svg> | --out-dir <dir>] [--step <n> | --storyboard] [--steps <list>] [--cols <1..6>] [--theme light|dark] [--labels all|axes|none] [--transparent] [--title <text>] [--xml-header] [--raw-latex] [--strict]"
     );
 }
 
@@ -246,6 +247,46 @@ fn read_bounded_utf8<R: Read>(reader: R, max_bytes: usize) -> Result<String, Str
     String::from_utf8(buf).map_err(|e| format!("input is not valid UTF-8: {e}"))
 }
 
+fn parse_steps_list(raw: &str) -> Result<Vec<u32>, String> {
+    let mut out = Vec::new();
+    for seg in raw.split(',') {
+        let t = seg.trim();
+        if t.is_empty() {
+            continue;
+        }
+        if let Some((a_str, b_str)) = t.split_once("..") {
+            let a = a_str
+                .trim()
+                .parse::<u32>()
+                .map_err(|_| format!("invalid step `{a_str}` in `--steps`"))?;
+            let b = b_str
+                .trim()
+                .parse::<u32>()
+                .map_err(|_| format!("invalid step `{b_str}` in `--steps`"))?;
+            if a == 0 || b == 0 || a > b || b > MAX_STEPS as u32 {
+                return Err(format!(
+                    "invalid step range `{t}` (expected 1 <= a <= b <= {MAX_STEPS})"
+                ));
+            }
+            out.extend(a..=b);
+        } else {
+            let s = t
+                .parse::<u32>()
+                .map_err(|_| format!("invalid step `{t}` in `--steps`"))?;
+            if s == 0 || s > MAX_STEPS as u32 {
+                return Err(format!(
+                    "step `{s}` out of range (expected 1..={MAX_STEPS})"
+                ));
+            }
+            out.push(s);
+        }
+    }
+    if out.is_empty() {
+        return Err("`--steps` requires at least one step number".to_owned());
+    }
+    Ok(out)
+}
+
 fn cmd_render(args: &[String]) -> ExitCode {
     let Some(input_path) = args.first() else {
         eprintln!("missing <input.figra | input.json | ->");
@@ -253,6 +294,11 @@ fn cmd_render(args: &[String]) -> ExitCode {
     };
 
     let mut out_path: Option<String> = None;
+    let mut out_dir: Option<String> = None;
+    let mut step_num: Option<u32> = None;
+    let mut storyboard = false;
+    let mut steps_list: Option<Vec<u32>> = None;
+    let mut cols: Option<usize> = None;
     let mut theme: Option<ThemeMode> = None;
     let mut strict = false;
     let mut svg_options = SvgOptions::default();
@@ -267,6 +313,57 @@ fn cmd_render(args: &[String]) -> ExitCode {
                     return ExitCode::from(2);
                 };
                 out_path = Some(p.clone());
+            }
+            "--out-dir" => {
+                i += 1;
+                let Some(d) = args.get(i) else {
+                    eprintln!("expected directory path after `--out-dir`");
+                    return ExitCode::from(2);
+                };
+                out_dir = Some(d.clone());
+            }
+            "--step" => {
+                i += 1;
+                let Some(raw) = args.get(i) else {
+                    eprintln!("expected step number after `--step`");
+                    return ExitCode::from(2);
+                };
+                match raw.parse::<u32>() {
+                    Ok(s) if (1..=MAX_STEPS as u32).contains(&s) => step_num = Some(s),
+                    _ => {
+                        eprintln!("invalid step `{raw}` (expected integer in 1..={MAX_STEPS})");
+                        return ExitCode::from(2);
+                    }
+                }
+            }
+            "--storyboard" => storyboard = true,
+            "--steps" => {
+                i += 1;
+                let Some(raw) = args.get(i) else {
+                    eprintln!("expected comma-separated steps after `--steps`");
+                    return ExitCode::from(2);
+                };
+                match parse_steps_list(raw) {
+                    Ok(v) => steps_list = Some(v),
+                    Err(e) => {
+                        eprintln!("{e}");
+                        return ExitCode::from(2);
+                    }
+                }
+            }
+            "--cols" => {
+                i += 1;
+                let Some(raw) = args.get(i) else {
+                    eprintln!("expected column count after `--cols`");
+                    return ExitCode::from(2);
+                };
+                match raw.parse::<usize>() {
+                    Ok(c) if (1..=6).contains(&c) => cols = Some(c),
+                    _ => {
+                        eprintln!("invalid `--cols` value `{raw}` (expected 1..=6)");
+                        return ExitCode::from(2);
+                    }
+                }
             }
             "--theme" => {
                 i += 1;
@@ -321,6 +418,27 @@ fn cmd_render(args: &[String]) -> ExitCode {
         i += 1;
     }
 
+    if step_num.is_some() && storyboard {
+        eprintln!("`--step` and `--storyboard` cannot be combined");
+        return ExitCode::from(2);
+    }
+    if step_num.is_some() && (out_dir.is_some() || steps_list.is_some() || cols.is_some()) {
+        eprintln!("`--step` cannot be combined with `--out-dir`, `--steps`, or `--cols`");
+        return ExitCode::from(2);
+    }
+    if cols.is_some() && !storyboard {
+        eprintln!("`--cols` requires `--storyboard`");
+        return ExitCode::from(2);
+    }
+    if out_dir.is_some() && (out_path.is_some() || storyboard) {
+        eprintln!("`--out-dir` cannot be combined with `-o/--out` or `--storyboard`");
+        return ExitCode::from(2);
+    }
+    if steps_list.is_some() && !storyboard && out_dir.is_none() {
+        eprintln!("`--steps` requires `--storyboard` or `--out-dir`");
+        return ExitCode::from(2);
+    }
+
     let source = if input_path == "-" {
         match read_bounded_utf8(std::io::stdin(), MAX_SCENE_JSON_BYTES) {
             Ok(s) => s,
@@ -355,13 +473,68 @@ fn cmd_render(args: &[String]) -> ExitCode {
     };
 
     let is_json = input_path.ends_with(".json") || source.trim_start().starts_with('{');
-    let result = match render_source_to_svg(&source, is_json, theme, &svg_options) {
-        Ok(r) => r,
-        Err(err) => {
-            eprintln!("{err}");
-            return ExitCode::from(1);
+
+    if let Some(dir) = out_dir {
+        let frames = match render_source_steps_to_svgs(
+            &source,
+            is_json,
+            theme,
+            &svg_options,
+            steps_list.as_deref(),
+        ) {
+            Ok(f) => f,
+            Err(err) => {
+                eprintln!("{err}");
+                return ExitCode::from(1);
+            }
+        };
+        if strict {
+            let mut failed = false;
+            for (_, frame) in &frames {
+                if frame.quality.status == QualityStatus::Fail {
+                    failed = true;
+                    if let Some(prompt) = &frame.self_correction_prompt {
+                        eprintln!("{prompt}");
+                    }
+                }
+            }
+            if failed {
+                return ExitCode::from(1);
+            }
         }
+        if let Err(e) = std::fs::create_dir_all(&dir) {
+            eprintln!("failed to create directory `{dir}`: {e}");
+            return ExitCode::from(2);
+        }
+        for (step, frame) in frames {
+            let file_path = Path::new(&dir).join(format!("step-{step}.svg"));
+            if let Err(e) = std::fs::write(&file_path, &frame.svg) {
+                eprintln!("failed to write `{}`: {e}", file_path.display());
+                return ExitCode::from(2);
+            }
+        }
+        return ExitCode::SUCCESS;
+    }
+
+    let target = if let Some(step) = step_num {
+        RenderTarget::Step(step)
+    } else if storyboard {
+        RenderTarget::Storyboard {
+            steps: steps_list,
+            columns: cols,
+        }
+    } else {
+        RenderTarget::Final
     };
+
+    let result =
+        match render_source_to_svg_with_target(&source, is_json, theme, &svg_options, &target) {
+            Ok(r) => r,
+            Err(err) => {
+                eprintln!("{err}");
+                return ExitCode::from(1);
+            }
+        };
 
     if strict && result.quality.status == QualityStatus::Fail {
         if let Some(prompt) = &result.self_correction_prompt {

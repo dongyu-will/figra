@@ -1,5 +1,7 @@
 mod attrs;
 mod directives;
+mod domain;
+mod geometry_aux;
 mod stmt_2d;
 mod stmt_3d;
 mod tokens;
@@ -8,16 +10,24 @@ use attrs::{ParsedAttrs, split_body_and_attrs, split_surface3d_body_and_attrs};
 use directives::{
     dsl_default_axes, parse_axes, parse_camera3d, parse_range, parse_size, parse_step_directive,
 };
+use domain::{
+    parse_bar_stmt, parse_battery_stmt, parse_capacitor_stmt, parse_lens_stmt,
+    parse_mag_field_stmt, parse_pulley_stmt, parse_resistor_stmt,
+};
+use geometry_aux::{
+    parse_altitude_stmt, parse_altitude3d_stmt, parse_bisector_stmt, parse_extend_stmt,
+    parse_median_stmt, parse_perp_bisector_stmt,
+};
 use stmt_2d::{
     parse_angle_stmt, parse_arc_stmt, parse_area_stmt, parse_asymptote_stmt, parse_band_stmt,
-    parse_brace_stmt, parse_callout_stmt, parse_cdf_stmt, parse_circle_stmt,
+    parse_brace_stmt, parse_callout_stmt, parse_cdf_stmt, parse_circle_stmt, parse_contour_stmt,
     parse_data_series_stmt, parse_ellipse_stmt, parse_function_shorthand, parse_ground_stmt,
-    parse_implicit_stmt, parse_interval_stmt, parse_label_stmt, parse_line_stmt, parse_param_stmt,
-    parse_parametric_stmt, parse_piecewise_stmt, parse_pmf_stmt, parse_point_stmt,
-    parse_polar_area_stmt, parse_polar_slice_stmt, parse_polar_stmt, parse_polygon_stmt,
-    parse_region_stmt, parse_riemann_stmt, parse_scan_arrow_stmt, parse_segment_stmt,
-    parse_slice_stmt, parse_slope_field_stmt, parse_spring_stmt, parse_tangent_stmt,
-    parse_vector_field_stmt, parse_vector2d_stmt,
+    parse_implicit_stmt, parse_interval_stmt, parse_label_stmt, parse_line_stmt, parse_ode_stmt,
+    parse_param_stmt, parse_parametric_stmt, parse_piecewise_stmt, parse_pmf_stmt,
+    parse_point_stmt, parse_polar_area_stmt, parse_polar_slice_stmt, parse_polar_stmt,
+    parse_polygon_stmt, parse_region_stmt, parse_riemann_stmt, parse_scan_arrow_stmt,
+    parse_segment_stmt, parse_slice_stmt, parse_slope_field_stmt, parse_spline_stmt,
+    parse_spring_stmt, parse_tangent_stmt, parse_vector_field_stmt, parse_vector2d_stmt,
 };
 use stmt_3d::{
     parse_curve3d_stmt, parse_point3d_stmt, parse_polygon3d_stmt, parse_projection3d_stmt,
@@ -90,8 +100,24 @@ const DSL_KEYWORDS: &[&str] = &[
     "cdf",
     "scatter",
     "polyline",
+    "spline",
+    "bar",
     "spring",
     "ground",
+    "resistor",
+    "capacitor",
+    "battery",
+    "lens",
+    "pulley",
+    "mag_field",
+    "altitude",
+    "median",
+    "bisector",
+    "perp_bisector",
+    "extend",
+    "altitude3d",
+    "ode",
+    "contour",
     "vector",
     "vector3d",
     "point",
@@ -192,6 +218,7 @@ impl DesugarCtx {
                 interactive: false,
                 z_index: 0,
                 step: None,
+                step_end: None,
                 label: None,
                 kind: NodeKind::Point {
                     def: PointDef::Free {
@@ -276,8 +303,24 @@ fn extract_explicit_id(stmt: &str, line: usize) -> Option<String> {
         "cdf",
         "scatter",
         "polyline",
+        "spline",
+        "bar",
         "spring",
         "ground",
+        "resistor",
+        "capacitor",
+        "battery",
+        "lens",
+        "pulley",
+        "mag_field",
+        "altitude",
+        "median",
+        "bisector",
+        "perp_bisector",
+        "extend",
+        "altitude3d",
+        "ode",
+        "contour",
         "vector3d",
         "vector",
         "point",
@@ -327,7 +370,9 @@ fn extract_explicit_id(stmt: &str, line: usize) -> Option<String> {
             .map(|(l, _)| l.trim())?,
         "segment" | "circle" | "arc" | "ellipse" | "polygon" | "angle" | "right_angle"
         | "right_angle3d" | "brace" | "vector" | "vector3d" | "segment3d" | "polygon3d"
-        | "solid" | "pmf" | "cdf" | "scatter" | "polyline" | "spring" | "ground" => {
+        | "solid" | "pmf" | "cdf" | "scatter" | "polyline" | "spline" | "bar" | "spring"
+        | "ground" | "resistor" | "capacitor" | "battery" | "lens" | "pulley" | "mag_field"
+        | "altitude" | "median" | "bisector" | "perp_bisector" | "extend" | "altitude3d" => {
             tokens::find_top_level_str(body, "=").map(|idx| body[..idx].trim())?
         }
         "label" | "callout" => {
@@ -362,7 +407,9 @@ fn extract_explicit_id(stmt: &str, line: usize) -> Option<String> {
                 body[..idx].trim()
             }
         }
-        "vector_field" => tokens::find_top_level_str(body, ":").map(|idx| body[..idx].trim())?,
+        "vector_field" | "ode" | "contour" => {
+            tokens::find_top_level_str(body, ":").map(|idx| body[..idx].trim())?
+        }
         "scan_arrow" => {
             if let Some(after) = body.strip_prefix("in ") {
                 if after.trim_start().starts_with("in ") {
@@ -818,7 +865,7 @@ fn map_scene_error(
         SceneError::UnknownNodeRef { node, target } => {
             let is_step = node.starts_with("step ");
             let msg = if is_step {
-                format!("{node} focus references unknown node `{target}`")
+                format!("{node} references unknown node `{target}`")
             } else {
                 format!("node `{node}` references unknown node `{target}`")
             };
@@ -954,11 +1001,59 @@ fn parse_node_stmt(
             ctx,
         )?]);
     }
+    if let Some(rest) = strip_kw(stmt, "spline") {
+        return Ok(vec![parse_spline_stmt(rest, line, declared_ids, ctx)?]);
+    }
+    if let Some(rest) = strip_kw(stmt, "bar") {
+        return parse_bar_stmt(rest, line, declared_ids, ctx);
+    }
     if let Some(rest) = strip_kw(stmt, "spring") {
         return Ok(vec![parse_spring_stmt(rest, line, declared_ids, ctx)?]);
     }
     if let Some(rest) = strip_kw(stmt, "ground") {
         return parse_ground_stmt(rest, line, declared_ids, ctx);
+    }
+    if let Some(rest) = strip_kw(stmt, "resistor") {
+        return Ok(vec![parse_resistor_stmt(rest, line, declared_ids, ctx)?]);
+    }
+    if let Some(rest) = strip_kw(stmt, "capacitor") {
+        return parse_capacitor_stmt(rest, line, declared_ids, ctx);
+    }
+    if let Some(rest) = strip_kw(stmt, "battery") {
+        return parse_battery_stmt(rest, line, declared_ids, ctx);
+    }
+    if let Some(rest) = strip_kw(stmt, "lens") {
+        return Ok(vec![parse_lens_stmt(rest, line, declared_ids, ctx)?]);
+    }
+    if let Some(rest) = strip_kw(stmt, "pulley") {
+        return parse_pulley_stmt(rest, line, declared_ids, ctx);
+    }
+    if let Some(rest) = strip_kw(stmt, "mag_field") {
+        return parse_mag_field_stmt(rest, line, declared_ids, ctx);
+    }
+    if let Some(rest) = strip_kw(stmt, "altitude") {
+        return parse_altitude_stmt(rest, line, declared_ids, ctx);
+    }
+    if let Some(rest) = strip_kw(stmt, "median") {
+        return parse_median_stmt(rest, line, declared_ids, ctx);
+    }
+    if let Some(rest) = strip_kw(stmt, "bisector") {
+        return parse_bisector_stmt(rest, line, declared_ids, ctx);
+    }
+    if let Some(rest) = strip_kw(stmt, "perp_bisector") {
+        return parse_perp_bisector_stmt(rest, line, declared_ids, ctx);
+    }
+    if let Some(rest) = strip_kw(stmt, "extend") {
+        return parse_extend_stmt(rest, line, declared_ids, ctx);
+    }
+    if let Some(rest) = strip_kw(stmt, "altitude3d") {
+        return parse_altitude3d_stmt(rest, line, declared_ids, ctx);
+    }
+    if let Some(rest) = strip_kw(stmt, "ode") {
+        return Ok(vec![parse_ode_stmt(rest, line, declared_ids, ctx)?]);
+    }
+    if let Some(rest) = strip_kw(stmt, "contour") {
+        return Ok(vec![parse_contour_stmt(rest, line, declared_ids, ctx)?]);
     }
     if let Some(rest) = strip_kw(stmt, "vector3d") {
         return Ok(vec![parse_vector3d_stmt(rest, line, declared_ids, ctx)?]);
@@ -1054,6 +1149,7 @@ fn make_node(id: &str, kind: NodeKind, attrs: ParsedAttrs) -> SceneNode {
         interactive: attrs.interactive,
         z_index: attrs.z_index,
         step: attrs.step,
+        step_end: attrs.step_end,
         label: attrs.to_node_label(),
         kind,
     }
