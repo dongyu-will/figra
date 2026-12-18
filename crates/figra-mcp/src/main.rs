@@ -3,7 +3,8 @@
 use figra_mcp::serve_stdio;
 use std::process::ExitCode;
 
-fn main() -> ExitCode {
+#[tokio::main(flavor = "current_thread")]
+async fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.iter().any(|a| a == "-h" || a == "--help") {
         eprintln!(
@@ -19,10 +20,10 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
 
-    let stdin = std::io::stdin();
-    let stdout = std::io::stdout();
-    let out = std::io::BufWriter::new(stdout.lock());
-    let _ = serve_stdio(stdin.lock(), out);
+    if let Err(err) = serve_stdio().await {
+        eprintln!("figra-mcp error: {err}");
+        return ExitCode::FAILURE;
+    }
 
     ExitCode::SUCCESS
 }
