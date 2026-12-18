@@ -1265,6 +1265,7 @@ export class FigraView {
     }
     return displayListToSvg(this.lastDisplayList, {
       ...options,
+      wasm: options?.wasm ?? this.wasm,
       labels: options?.labels ?? this._labels,
       background: options?.background ?? !this._transparent,
     });
@@ -1276,6 +1277,7 @@ export class FigraView {
     }
     return exportViewToPngBlob(this.canvas, this.lastDisplayList, {
       ...options,
+      wasm: options?.wasm ?? this.wasm,
       labels: options?.labels ?? this._labels,
       background: options?.background ?? !this._transparent,
     });

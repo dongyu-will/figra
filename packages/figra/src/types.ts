@@ -1,3 +1,5 @@
+import type { FigraWasm } from './wasm.js';
+
 export type ThemeMode = 'light' | 'dark';
 export type ThemePreference = ThemeMode | 'auto';
 export type SvgLabelMode = 'foreignObject' | 'text';
@@ -9,6 +11,7 @@ export interface ExportSvgOptions {
   title?: string;
   labels?: LabelVisibility;
   background?: boolean;
+  wasm?: FigraWasm;
 }
 
 export interface StoryboardFrameInput {
@@ -30,6 +33,7 @@ export interface ExportPngOptions {
   scale?: number;
   labels?: LabelVisibility;
   background?: boolean;
+  wasm?: FigraWasm;
 }
 
 export type ColorRole =

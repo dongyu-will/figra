@@ -693,6 +693,7 @@ export class FigraDiagramElement extends BaseHTMLElement {
     if (this.storyboardFrames && this.storyboardFrames.length > 0) {
       return storyboardFramesToSvg(this.storyboardFrames, {
         ...options,
+        wasm: options?.wasm ?? this.activeRuntime?.wasm,
         labels: options?.labels ?? this._labels,
         background: options?.background ?? !this._transparent,
         columns: this.storyboardColumns ?? this._columns ?? undefined,

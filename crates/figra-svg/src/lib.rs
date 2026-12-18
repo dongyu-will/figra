@@ -326,12 +326,23 @@ fn build_pattern_def(id: &str, pattern: &FillPattern, color: &str, opacity: f64)
 }
 
 pub fn render_display_list_svg(dl: &DisplayList, options: &SvgOptions) -> String {
+    render_display_list_svg_with_label_overrides(dl, options, None)
+}
+
+/// Render a `DisplayList` to SVG, optionally substituting pre-rendered SVG
+/// fragments (such as browser KaTeX `<foreignObject>` blocks) for specific
+/// `DisplayItem::MathLabel` entries keyed by their index in `dl.items`.
+pub fn render_display_list_svg_with_label_overrides(
+    dl: &DisplayList,
+    options: &SvgOptions,
+    label_overrides: Option<&HashMap<usize, String>>,
+) -> String {
     let prefix = options
         .id_prefix
         .as_deref()
         .map(sanitize_id_prefix)
         .unwrap_or_else(|| default_id_prefix(dl));
-    let (defs, body) = render_display_list_svg_parts(dl, options, &prefix);
+    let (defs, body) = render_display_list_svg_parts(dl, options, &prefix, label_overrides);
 
     let mut out = String::with_capacity(body.len() + defs.len() + 256);
     if options.include_xml_header {
@@ -360,6 +371,7 @@ fn render_display_list_svg_parts(
     dl: &DisplayList,
     options: &SvgOptions,
     prefix: &str,
+    label_overrides: Option<&HashMap<usize, String>>,
 ) -> (String, String) {
     let overrides = options.palette_overrides.as_ref();
     let mut defs = String::new();
@@ -390,7 +402,7 @@ fn render_display_list_svg_parts(
         );
     }
 
-    for item in &dl.items {
+    for (item_idx, item) in dl.items.iter().enumerate() {
         let is_clipped = match item {
             DisplayItem::Path { clipped, .. } | DisplayItem::Fill { clipped, .. } => {
                 *clipped && dl.plot_clip_rect.is_some()
@@ -716,6 +728,10 @@ fn render_display_list_svg_parts(
                 if !options.labels.allows_node_label(source.is_some()) {
                     continue;
                 }
+                if let Some(custom) = label_overrides.and_then(|map| map.get(&item_idx)) {
+                    body.push_str(custom);
+                    continue;
+                }
                 let inner_markup = match options.label_mode {
                     SvgLabelMode::UnicodeText => latex_to_svg_markup(latex, *font_size, escape_xml),
                     SvgLabelMode::RawLatex => escape_xml(latex),
@@ -793,6 +809,16 @@ pub fn resolve_storyboard_columns(frame_count: usize, explicit: Option<usize>) -
 }
 
 pub fn render_storyboard_svg(frames: &[StoryboardFrame], options: &StoryboardOptions) -> String {
+    render_storyboard_svg_with_label_overrides(frames, options, None)
+}
+
+/// Render storyboard frames to a multi-panel SVG grid, optionally substituting
+/// per-frame pre-rendered SVG label fragments keyed by each frame's `items` index.
+pub fn render_storyboard_svg_with_label_overrides(
+    frames: &[StoryboardFrame],
+    options: &StoryboardOptions,
+    frame_label_overrides: Option<&[HashMap<usize, String>]>,
+) -> String {
     if frames.is_empty() {
         let mut out = String::new();
         if options.svg.include_xml_header {
@@ -976,8 +1002,13 @@ pub fn render_storyboard_svg(frames: &[StoryboardFrame], options: &StoryboardOpt
         let fx = px + 0.5 * (cell_w - fw);
         let fy = py + header_h + 0.5 * (cell_h - fh);
         let frame_prefix = format!("{root_prefix}-s{}-{idx}", frame.step);
-        let (f_defs, f_body) =
-            render_display_list_svg_parts(&frame.display_list, &options.svg, &frame_prefix);
+        let frame_overrides = frame_label_overrides.and_then(|slice| slice.get(idx));
+        let (f_defs, f_body) = render_display_list_svg_parts(
+            &frame.display_list,
+            &options.svg,
+            &frame_prefix,
+            frame_overrides,
+        );
         let _ = write!(
             body,
             "<svg x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" viewBox=\"0 0 {} {}\">",

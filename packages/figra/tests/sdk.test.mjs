@@ -87,7 +87,14 @@ test('Published declarations compile cleanly under TypeScript NodeNext moduleRes
   assert.deepEqual(diagnostics, []);
 });
 
-test('SVG export renders primitives, patterns, clipPath, and math labels in both modes', () => {
+test('storyboardFramesToSvg handles empty frame lists without requiring WASM', () => {
+  const emptySvg = storyboardFramesToSvg([], { title: 'Empty' });
+  assert.match(emptySvg, /^<svg xmlns="http:\/\/www\.w3\.org\/2000\/svg" width="320" height="120"/);
+  assert.match(emptySvg, /<title>Empty<\/title>/);
+});
+
+test('SVG export renders primitives, patterns, clipPath, and math labels in both modes', async () => {
+  const wasm = await FigraWasm.load(fs.readFileSync(path.resolve('wasm/figra.wasm')));
   const dl = {
     width: 400,
     height: 300,
@@ -173,7 +180,7 @@ test('SVG export renders primitives, patterns, clipPath, and math labels in both
   const svgFo = displayListToSvg(dl, { labelMode: 'foreignObject', title: 'Test Diagram' });
   assert.match(svgFo, /^<svg xmlns="http:\/\/www\.w3\.org\/2000\/svg"/);
   assert.match(svgFo, /<title>Test Diagram<\/title>/);
-  assert.match(svgFo, /<clipPath id="figra-plot-clip">/);
+  assert.match(svgFo, /<clipPath id="figra-clip">/);
   assert.match(svgFo, /<pattern id="figra-pat-1"/);
   assert.match(svgFo, /<pattern id="figra-pat-2"/);
   assert.match(svgFo, /stroke-dasharray="6 4"/);
@@ -188,6 +195,10 @@ test('SVG export renders primitives, patterns, clipPath, and math labels in both
   assert.match(svgText, /<text x="206" y="82"/);
   assert.match(svgText, /paint-order="stroke fill"/);
   assert.match(svgText, /\(π\)\/\(2\)/);
+  assert.equal(
+    wasm.latexToUnicode('\\in \\infty \\int \\frac{\\frac{a}{b}}{c}'),
+    '∈ ∞ ∫ ((a)/(b))/(c)',
+  );
 
   const dlWithAxis = {
     ...dl,
@@ -244,6 +255,42 @@ test('SVG export renders primitives, patterns, clipPath, and math labels in both
   const svgCalloutNone = displayListToSvg(dlWithCallout, { labelMode: 'text', labels: 'none' });
   assert.doesNotMatch(svgCalloutNone, /fill-opacity="0\.35"/);
   assert.doesNotMatch(svgCalloutNone, /M 90 110 L 140 130/);
+
+  // Storyboard column normalization handles fractional and non-positive values without throwing
+  const sbInputs = [
+    { step: 1, title: 'A', displayList: dl },
+    { step: 2, title: 'B', displayList: dl },
+    { step: 3, title: 'C', displayList: dl },
+    { step: 4, title: 'D', displayList: dl },
+  ];
+  for (const columns of [2.5, -1, 0]) {
+    const sb = storyboardFramesToSvg(sbInputs, { labelMode: 'text', columns });
+    assert.match(sb, /^<svg /);
+  }
+
+  // Large 64-frame storyboard (>8 MiB aggregate JSON) succeeds via streaming builder
+  const vfAudit = wasm.auditDsl(
+    'size 480 320\nrange x -2..2 y -2..2\nvector_field vf: (-y, x), grid=24x24, normalize',
+  );
+  assert.ok(vfAudit.display_list);
+  const largeFrames = Array.from({ length: 64 }, (_, idx) => ({
+    step: idx + 1,
+    displayList: vfAudit.display_list,
+  }));
+  const largeJsonBytes = JSON.stringify(largeFrames).length;
+  assert.ok(largeJsonBytes > 8 * 1024 * 1024, `expected > 8 MiB payload, got ${largeJsonBytes}`);
+  const largeSbSvg = storyboardFramesToSvg(largeFrames, { labelMode: 'text', wasm });
+  assert.equal(largeSbSvg.match(/<svg /g)?.length, 65);
+
+  // Loading an older WASM runtime without SVG exports does not clobber default SVG capability,
+  // and explicit options.wasm overrides the default runtime.
+  const minimalWasm = await FigraWasm.load(new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]));
+  assert.equal(minimalWasm.supportsSvgExport(), false);
+  assert.match(displayListToSvg(dl, { labelMode: 'text' }), /^<svg /);
+  assert.throws(
+    () => displayListToSvg(dl, { labelMode: 'text', wasm: minimalWasm }),
+    /figra_render_display_list_svg/,
+  );
 });
 
 test('Markdown helpers and plugins escape attrs, detect streaming fences (incl. blockquotes), and replace remark HAST nodes', () => {
@@ -653,9 +700,9 @@ test('Multi-frame WASM lifetimes/overrides, storyboardFramesToSvg, and markdown 
   const sbSvg = storyboardFramesToSvg(frames, { labelMode: 'text', columns: 3 });
   assert.match(sbSvg, /<svg xmlns="http:\/\/www\.w3\.org\/2000\/svg"/);
   assert.equal(sbSvg.match(/<svg /g)?.length, 4);
-  assert.match(sbSvg, /figra-sb-s1-0-plot-clip/);
-  assert.match(sbSvg, /figra-sb-s2-1-plot-clip/);
-  assert.match(sbSvg, /figra-sb-s3-2-plot-clip/);
+  assert.match(sbSvg, /figra-sb-s1-0-clip/);
+  assert.match(sbSvg, /figra-sb-s2-1-clip/);
+  assert.match(sbSvg, /figra-sb-s3-2-clip/);
 
   // Markdown fence metadata parsing for storyboard and step
   assert.deepEqual(parseFigraFenceMeta('figra storyboard cols=2'), {

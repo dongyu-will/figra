@@ -4,6 +4,11 @@ use figra_core::{
 };
 use figra_dsl::DslCompileReport;
 use figra_scene::{NodeId, Scene, ScreenPoint, ThemeMode, Viewport, WorldPoint};
+use figra_svg::{
+    LabelVisibility, StoryboardFrame, StoryboardOptions, SvgLabelMode, SvgOptions,
+    latex::latex_to_unicode, render_display_list_svg_with_label_overrides,
+    render_storyboard_svg_with_label_overrides,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
@@ -90,6 +95,84 @@ pub struct AuditSceneReq {
     pub metrics: Option<Vec<MeasuredLabelInput>>,
 }
 
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LabelVisibilityReq {
+    All,
+    Axes,
+    None,
+}
+
+impl From<LabelVisibilityReq> for LabelVisibility {
+    fn from(v: LabelVisibilityReq) -> Self {
+        match v {
+            LabelVisibilityReq::All => LabelVisibility::All,
+            LabelVisibilityReq::Axes => LabelVisibility::Axes,
+            LabelVisibilityReq::None => LabelVisibility::None,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct RenderDisplayListSvgReq {
+    pub display_list: DisplayList,
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default = "default_true")]
+    pub background: bool,
+    #[serde(default)]
+    pub labels: Option<LabelVisibilityReq>,
+    #[serde(default)]
+    pub raw_latex: bool,
+    #[serde(default)]
+    pub id_prefix: Option<String>,
+    #[serde(default)]
+    pub label_overrides: Option<HashMap<usize, String>>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct StoryboardFrameReq {
+    pub step: u32,
+    #[serde(default)]
+    pub title: Option<String>,
+    pub display_list: DisplayList,
+    #[serde(default)]
+    pub label_overrides: Option<HashMap<usize, String>>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct RenderStoryboardInitReq {
+    #[serde(default)]
+    pub columns: Option<usize>,
+    #[serde(default)]
+    pub gap_px: Option<f64>,
+    #[serde(default)]
+    pub outer_padding_px: Option<f64>,
+    #[serde(default)]
+    pub header_height_px: Option<f64>,
+    #[serde(default)]
+    pub panel_radius_px: Option<f64>,
+    #[serde(default = "default_true")]
+    pub show_step_badges: bool,
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default = "default_true")]
+    pub background: bool,
+    #[serde(default)]
+    pub labels: Option<LabelVisibilityReq>,
+    #[serde(default)]
+    pub raw_latex: bool,
+    #[serde(default)]
+    pub id_prefix: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct RenderStoryboardSvgReq {
+    pub frames: Vec<StoryboardFrameReq>,
+    #[serde(flatten)]
+    pub init: RenderStoryboardInitReq,
+}
+
 #[derive(Debug, Serialize)]
 pub struct AuditSceneResult {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -136,40 +219,95 @@ struct SessionStore {
 }
 
 const MAX_WASM_INPUT_BYTES: usize = 512 * 1024;
+const MAX_WASM_SVG_INPUT_BYTES: usize = 8 * 1024 * 1024;
 const MAX_ACTIVE_SESSIONS: usize = 128;
+const MAX_ACTIVE_STORYBOARDS: usize = 16;
+const MAX_STORYBOARD_FRAMES: usize = 128;
 const MAX_METRICS_ENTRIES: usize = 512;
 
 fn check_input_bytes(s: &str) -> Result<(), String> {
-    if s.len() > MAX_WASM_INPUT_BYTES {
+    check_input_bytes_limit(s, MAX_WASM_INPUT_BYTES)
+}
+
+fn check_input_bytes_limit(s: &str, max_bytes: usize) -> Result<(), String> {
+    if s.len() > max_bytes {
         return Err(format!(
-            "input payload {} bytes exceeds limit ({MAX_WASM_INPUT_BYTES})",
+            "input payload {} bytes exceeds limit ({max_bytes})",
             s.len()
         ));
     }
     Ok(())
 }
 
+fn allocate_handle<T>(
+    entries: &mut HashMap<u32, T>,
+    next_handle: &mut u32,
+    entry: T,
+    max_active: usize,
+    limit_err: String,
+) -> Result<u32, String> {
+    if entries.len() >= max_active {
+        return Err(limit_err);
+    }
+    *next_handle = next_handle.wrapping_add(1).max(1);
+    while entries.contains_key(next_handle) {
+        *next_handle = next_handle.wrapping_add(1).max(1);
+    }
+    let handle = *next_handle;
+    entries.insert(handle, entry);
+    Ok(handle)
+}
+
 impl SessionStore {
     fn insert(&mut self, entry: SessionEntry) -> Result<u32, String> {
-        if self.entries.len() >= MAX_ACTIVE_SESSIONS {
-            return Err(format!(
+        allocate_handle(
+            &mut self.entries,
+            &mut self.next_handle,
+            entry,
+            MAX_ACTIVE_SESSIONS,
+            format!(
                 "active session count exceeds limit ({MAX_ACTIVE_SESSIONS}); destroy unused sessions first"
-            ));
-        }
-        self.next_handle = self.next_handle.wrapping_add(1).max(1);
-        while self.entries.contains_key(&self.next_handle) {
-            self.next_handle = self.next_handle.wrapping_add(1).max(1);
-        }
-        let handle = self.next_handle;
-        self.entries.insert(handle, entry);
-        Ok(handle)
+            ),
+        )
+    }
+}
+
+struct StoryboardBuilderEntry {
+    options: StoryboardOptions,
+    frames: Vec<StoryboardFrame>,
+    label_overrides: Vec<HashMap<usize, String>>,
+    has_any_overrides: bool,
+}
+
+#[derive(Default)]
+struct StoryboardStore {
+    next_handle: u32,
+    entries: HashMap<u32, StoryboardBuilderEntry>,
+}
+
+impl StoryboardStore {
+    fn insert(&mut self, entry: StoryboardBuilderEntry) -> Result<u32, String> {
+        allocate_handle(
+            &mut self.entries,
+            &mut self.next_handle,
+            entry,
+            MAX_ACTIVE_STORYBOARDS,
+            format!(
+                "active storyboard count exceeds limit ({MAX_ACTIVE_STORYBOARDS}); destroy unused storyboards first"
+            ),
+        )
     }
 }
 
 static SESSIONS: OnceLock<Mutex<SessionStore>> = OnceLock::new();
+static STORYBOARDS: OnceLock<Mutex<StoryboardStore>> = OnceLock::new();
 
 fn session_store() -> &'static Mutex<SessionStore> {
     SESSIONS.get_or_init(|| Mutex::new(SessionStore::default()))
+}
+
+fn storyboard_store() -> &'static Mutex<StoryboardStore> {
+    STORYBOARDS.get_or_init(|| Mutex::new(StoryboardStore::default()))
 }
 
 fn serialize_ok<T: Serialize>(ok: T) -> String {
@@ -588,6 +726,173 @@ pub fn audit_scene_json(req_json: &str) -> String {
     serialize_ok(run_scene_audit(scene, req.theme, req.metrics))
 }
 
+pub fn render_display_list_svg_json(req_json: &str) -> String {
+    if let Err(e) = check_input_bytes_limit(req_json, MAX_WASM_SVG_INPUT_BYTES) {
+        return serialize_err(e);
+    }
+    let req: RenderDisplayListSvgReq = match serde_json::from_str(req_json) {
+        Ok(r) => r,
+        Err(e) => return serialize_err(format!("invalid SVG export request JSON: {e}")),
+    };
+    let options = SvgOptions {
+        title: req.title,
+        background: req.background,
+        labels: req.labels.map(Into::into).unwrap_or(LabelVisibility::All),
+        label_mode: if req.raw_latex {
+            SvgLabelMode::RawLatex
+        } else {
+            SvgLabelMode::UnicodeText
+        },
+        id_prefix: req.id_prefix,
+        ..Default::default()
+    };
+    let svg = render_display_list_svg_with_label_overrides(
+        &req.display_list,
+        &options,
+        req.label_overrides.as_ref(),
+    );
+    serialize_ok(svg)
+}
+
+fn build_storyboard_options(req: RenderStoryboardInitReq) -> StoryboardOptions {
+    let defaults = StoryboardOptions::default();
+    StoryboardOptions {
+        columns: req.columns,
+        gap_px: req.gap_px.unwrap_or(defaults.gap_px),
+        outer_padding_px: req.outer_padding_px.unwrap_or(defaults.outer_padding_px),
+        header_height_px: req.header_height_px.unwrap_or(defaults.header_height_px),
+        panel_radius_px: req.panel_radius_px.unwrap_or(defaults.panel_radius_px),
+        show_step_badges: req.show_step_badges,
+        svg: SvgOptions {
+            title: req.title,
+            background: req.background,
+            labels: req.labels.map(Into::into).unwrap_or(LabelVisibility::All),
+            label_mode: if req.raw_latex {
+                SvgLabelMode::RawLatex
+            } else {
+                SvgLabelMode::UnicodeText
+            },
+            id_prefix: req.id_prefix,
+            ..Default::default()
+        },
+    }
+}
+
+fn push_storyboard_frame(entry: &mut StoryboardBuilderEntry, frame: StoryboardFrameReq) {
+    if let Some(map) = frame.label_overrides {
+        if !map.is_empty() {
+            entry.has_any_overrides = true;
+        }
+        entry.label_overrides.push(map);
+    } else {
+        entry.label_overrides.push(HashMap::new());
+    }
+    entry.frames.push(StoryboardFrame {
+        step: frame.step,
+        title: frame.title,
+        display_list: frame.display_list,
+    });
+}
+
+pub fn render_storyboard_svg_json(req_json: &str) -> String {
+    if let Err(e) = check_input_bytes_limit(req_json, MAX_WASM_SVG_INPUT_BYTES) {
+        return serialize_err(e);
+    }
+    let req: RenderStoryboardSvgReq = match serde_json::from_str(req_json) {
+        Ok(r) => r,
+        Err(e) => return serialize_err(format!("invalid storyboard SVG request JSON: {e}")),
+    };
+    let mut entry = StoryboardBuilderEntry {
+        options: build_storyboard_options(req.init),
+        frames: Vec::with_capacity(req.frames.len()),
+        label_overrides: Vec::with_capacity(req.frames.len()),
+        has_any_overrides: false,
+    };
+    for frame in req.frames {
+        push_storyboard_frame(&mut entry, frame);
+    }
+    let svg = render_storyboard_svg_with_label_overrides(
+        &entry.frames,
+        &entry.options,
+        entry
+            .has_any_overrides
+            .then_some(entry.label_overrides.as_slice()),
+    );
+    serialize_ok(svg)
+}
+
+pub fn storyboard_create_json(req_json: &str) -> String {
+    if let Err(e) = check_input_bytes(req_json) {
+        return serialize_err(e);
+    }
+    let req: RenderStoryboardInitReq = match serde_json::from_str(req_json) {
+        Ok(r) => r,
+        Err(e) => return serialize_err(format!("invalid storyboard init JSON: {e}")),
+    };
+    let entry = StoryboardBuilderEntry {
+        options: build_storyboard_options(req),
+        frames: Vec::new(),
+        label_overrides: Vec::new(),
+        has_any_overrides: false,
+    };
+    let mut store = storyboard_store().lock().unwrap();
+    match store.insert(entry) {
+        Ok(handle) => serialize_ok(handle),
+        Err(e) => serialize_err(e),
+    }
+}
+
+pub fn storyboard_push_frame_json(handle: u32, req_json: &str) -> String {
+    if let Err(e) = check_input_bytes_limit(req_json, MAX_WASM_SVG_INPUT_BYTES) {
+        return serialize_err(e);
+    }
+    let frame: StoryboardFrameReq = match serde_json::from_str(req_json) {
+        Ok(r) => r,
+        Err(e) => return serialize_err(format!("invalid storyboard frame JSON: {e}")),
+    };
+    let mut store = storyboard_store().lock().unwrap();
+    let Some(entry) = store.entries.get_mut(&handle) else {
+        return serialize_err(format!("invalid storyboard handle {handle}"));
+    };
+    if entry.frames.len() >= MAX_STORYBOARD_FRAMES {
+        return serialize_err(format!(
+            "storyboard frame count exceeds limit ({MAX_STORYBOARD_FRAMES})"
+        ));
+    }
+    push_storyboard_frame(entry, frame);
+    serialize_ok(true)
+}
+
+pub fn storyboard_finish_json(handle: u32) -> String {
+    let entry = {
+        let mut store = storyboard_store().lock().unwrap();
+        store.entries.remove(&handle)
+    };
+    let Some(entry) = entry else {
+        return serialize_err(format!("invalid storyboard handle {handle}"));
+    };
+    let svg = render_storyboard_svg_with_label_overrides(
+        &entry.frames,
+        &entry.options,
+        entry
+            .has_any_overrides
+            .then_some(entry.label_overrides.as_slice()),
+    );
+    serialize_ok(svg)
+}
+
+pub fn storyboard_destroy(handle: u32) {
+    let mut store = storyboard_store().lock().unwrap();
+    store.entries.remove(&handle);
+}
+
+pub fn latex_to_unicode_json(latex: &str) -> String {
+    if let Err(e) = check_input_bytes(latex) {
+        return serialize_err(e);
+    }
+    serialize_ok(latex_to_unicode(latex))
+}
+
 fn pack_string(s: String) -> u64 {
     let boxed: Box<[u8]> = s.into_bytes().into_boxed_slice();
     let len = boxed.len() as u32;
@@ -598,12 +903,23 @@ fn pack_string(s: String) -> u64 {
 /// # Safety
 /// Caller must ensure `[ptr, ptr + len)` is a valid readable slice when `len > 0`.
 unsafe fn read_utf8_arg<'a>(ptr: *const u8, len: usize) -> Result<&'a str, String> {
+    // SAFETY: Forwarded from caller contract.
+    unsafe { read_utf8_arg_limit(ptr, len, MAX_WASM_INPUT_BYTES) }
+}
+
+/// # Safety
+/// Caller must ensure `[ptr, ptr + len)` is a valid readable slice when `len > 0`.
+unsafe fn read_utf8_arg_limit<'a>(
+    ptr: *const u8,
+    len: usize,
+    max_bytes: usize,
+) -> Result<&'a str, String> {
     if ptr.is_null() || len == 0 {
         return Ok("");
     }
-    if len > MAX_WASM_INPUT_BYTES {
+    if len > max_bytes {
         return Err(format!(
-            "input payload {len} bytes exceeds limit ({MAX_WASM_INPUT_BYTES})"
+            "input payload {len} bytes exceeds limit ({max_bytes})"
         ));
     }
     // SAFETY: Caller guarantees `[ptr, ptr + len)` is valid for reads.
@@ -691,6 +1007,55 @@ wasm_handle_str_export!(figra_session_set_active_step => session_set_active_step
 wasm_str_export!(figra_compile_dsl => compile_dsl_json);
 wasm_str_export!(figra_audit_dsl => audit_dsl_json);
 wasm_str_export!(figra_audit_scene => audit_scene_json);
+wasm_str_export!(figra_latex_to_unicode => latex_to_unicode_json);
+wasm_str_export!(figra_storyboard_create => storyboard_create_json);
+
+/// # Safety
+/// `ptr` must point to `len` valid UTF-8 bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn figra_storyboard_push_frame(
+    handle: u32,
+    ptr: *const u8,
+    len: usize,
+) -> u64 {
+    // SAFETY: Forwarded from caller contract.
+    match unsafe { read_utf8_arg_limit(ptr, len, MAX_WASM_SVG_INPUT_BYTES) } {
+        Ok(arg) => pack_string(storyboard_push_frame_json(handle, arg)),
+        Err(e) => pack_string(serialize_err(e)),
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn figra_storyboard_finish(handle: u32) -> u64 {
+    pack_string(storyboard_finish_json(handle))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn figra_storyboard_destroy(handle: u32) {
+    storyboard_destroy(handle);
+}
+
+/// # Safety
+/// `ptr` must point to `len` valid UTF-8 bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn figra_render_display_list_svg(ptr: *const u8, len: usize) -> u64 {
+    // SAFETY: Forwarded from caller contract.
+    match unsafe { read_utf8_arg_limit(ptr, len, MAX_WASM_SVG_INPUT_BYTES) } {
+        Ok(arg) => pack_string(render_display_list_svg_json(arg)),
+        Err(e) => pack_string(serialize_err(e)),
+    }
+}
+
+/// # Safety
+/// `ptr` must point to `len` valid UTF-8 bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn figra_render_storyboard_svg(ptr: *const u8, len: usize) -> u64 {
+    // SAFETY: Forwarded from caller contract.
+    match unsafe { read_utf8_arg_limit(ptr, len, MAX_WASM_SVG_INPUT_BYTES) } {
+        Ok(arg) => pack_string(render_storyboard_svg_json(arg)),
+        Err(e) => pack_string(serialize_err(e)),
+    }
+}
 
 #[unsafe(no_mangle)]
 pub extern "C" fn figra_session_reset_visibility(handle: u32) -> u64 {
@@ -1092,5 +1457,89 @@ mod tests {
             scene_err["ok"]["runtime_error"].as_str().is_some(),
             "expected runtime_error for invalid transformed scene: {scene_err_raw}"
         );
+    }
+
+    #[test]
+    fn wasm_svg_and_latex_endpoints_match_figra_svg() {
+        let audit_raw = audit_dsl_json(
+            &serde_json::json!({
+                "dsl": "size 420 280\nrange auto\nf(x) = x^2 on -2..2, label=\"\\frac{\\frac{a}{b}}{c}\""
+            })
+            .to_string(),
+        );
+        let audit: serde_json::Value = serde_json::from_str(&audit_raw).unwrap();
+        let dl = audit["ok"]["display_list"].clone();
+
+        let svg_raw = render_display_list_svg_json(
+            &serde_json::json!({
+                "display_list": dl,
+                "title": "Wasm SVG",
+                "id_prefix": "figra"
+            })
+            .to_string(),
+        );
+        let svg_v: serde_json::Value = serde_json::from_str(&svg_raw).unwrap();
+        let svg = svg_v["ok"].as_str().unwrap();
+        assert!(svg.starts_with("<svg "));
+        assert!(svg.contains("<title>Wasm SVG</title>"));
+        assert!(svg.contains("<clipPath id=\"figra-clip\">"));
+        assert!(svg.contains("((a)/(b))/(c)"));
+
+        let sb_raw = render_storyboard_svg_json(
+            &serde_json::json!({
+                "frames": [
+                    { "step": 1, "title": "Step 1", "display_list": dl }
+                ],
+                "id_prefix": "figra-sb"
+            })
+            .to_string(),
+        );
+        let sb_v: serde_json::Value = serde_json::from_str(&sb_raw).unwrap();
+        let sb_svg = sb_v["ok"].as_str().unwrap();
+        assert!(sb_svg.contains("figra-sb-s1-0-clip"));
+
+        // Streaming storyboard builder produces matching output and destroy frees unused handles
+        let created_sb_raw = storyboard_create_json(
+            &serde_json::json!({
+                "columns": 2,
+                "id_prefix": "figra-sb-stream"
+            })
+            .to_string(),
+        );
+        let created_sb: serde_json::Value = serde_json::from_str(&created_sb_raw).unwrap();
+        let sb_handle = created_sb["ok"].as_u64().unwrap() as u32;
+        assert!(
+            storyboard_push_frame_json(
+                sb_handle,
+                &serde_json::json!({ "step": 1, "title": "Step 1", "display_list": dl })
+                    .to_string()
+            )
+            .contains(r#""ok":true"#)
+        );
+        assert!(
+            storyboard_push_frame_json(
+                sb_handle,
+                &serde_json::json!({ "step": 2, "title": "Step 2", "display_list": dl })
+                    .to_string()
+            )
+            .contains(r#""ok":true"#)
+        );
+        let finished_raw = storyboard_finish_json(sb_handle);
+        let finished: serde_json::Value = serde_json::from_str(&finished_raw).unwrap();
+        let stream_svg = finished["ok"].as_str().unwrap();
+        assert!(stream_svg.contains("figra-sb-stream-s1-0-clip"));
+        assert!(stream_svg.contains("figra-sb-stream-s2-1-clip"));
+        // Finish consumes handle; second finish returns error
+        assert!(storyboard_finish_json(sb_handle).contains(r#""error":"#));
+
+        let temp_sb_raw = storyboard_create_json("{}");
+        let temp_sb: serde_json::Value = serde_json::from_str(&temp_sb_raw).unwrap();
+        let temp_handle = temp_sb["ok"].as_u64().unwrap() as u32;
+        storyboard_destroy(temp_handle);
+        assert!(storyboard_finish_json(temp_handle).contains(r#""error":"#));
+
+        let uni_raw = latex_to_unicode_json("\\in \\infty \\int \\frac{\\frac{a}{b}}{c}");
+        let uni_v: serde_json::Value = serde_json::from_str(&uni_raw).unwrap();
+        assert_eq!(uni_v["ok"], "∈ ∞ ∫ ((a)/(b))/(c)");
     }
 }

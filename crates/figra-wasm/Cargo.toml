@@ -19,5 +19,6 @@ crate-type = ["cdylib", "rlib"]
 figra-scene.workspace = true
 figra-core.workspace = true
 figra-dsl.workspace = true
+figra-svg.workspace = true
 serde.workspace = true
 serde_json.workspace = true

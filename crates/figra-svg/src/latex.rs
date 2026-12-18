@@ -118,6 +118,112 @@ fn replace_script_groups(input: &str, marker: char) -> String {
     out
 }
 
+fn lookup_latex_token(cmd: &str) -> Option<&'static str> {
+    match cmd {
+        "alpha" => Some("α"),
+        "beta" => Some("β"),
+        "gamma" => Some("γ"),
+        "delta" => Some("δ"),
+        "epsilon" | "varepsilon" => Some("ε"),
+        "theta" | "vartheta" => Some("θ"),
+        "lambda" => Some("λ"),
+        "mu" => Some("μ"),
+        "pi" => Some("π"),
+        "sigma" => Some("σ"),
+        "phi" | "varphi" => Some("φ"),
+        "omega" => Some("ω"),
+        "Delta" => Some("Δ"),
+        "Gamma" => Some("Γ"),
+        "Omega" => Some("Ω"),
+        "infty" => Some("∞"),
+        "le" => Some("≤"),
+        "ge" => Some("≥"),
+        "neq" => Some("≠"),
+        "approx" => Some("≈"),
+        "equiv" => Some("≡"),
+        "sim" => Some("∼"),
+        "times" => Some("×"),
+        "cdot" => Some("·"),
+        "pm" => Some("±"),
+        "mp" => Some("∓"),
+        "to" | "rightarrow" => Some("→"),
+        "circ" => Some("°"),
+        "in" => Some("∈"),
+        "notin" => Some("∉"),
+        "subset" => Some("⊂"),
+        "subseteq" => Some("⊆"),
+        "cup" => Some("∪"),
+        "cap" => Some("∩"),
+        "forall" => Some("∀"),
+        "exists" => Some("∃"),
+        "partial" => Some("∂"),
+        "nabla" => Some("∇"),
+        "int" => Some("∫"),
+        "iint" => Some("∬"),
+        "iiint" => Some("∭"),
+        "sum" => Some("∑"),
+        "prod" => Some("∏"),
+        "angle" => Some("∠"),
+        "triangle" => Some("△"),
+        "perp" => Some("⊥"),
+        "parallel" => Some("∥"),
+        "prop" => Some("∝"),
+        "left" | "right" => Some(""),
+        "sin" => Some("sin"),
+        "cos" => Some("cos"),
+        "tan" => Some("tan"),
+        "arcsin" => Some("arcsin"),
+        "arccos" => Some("arccos"),
+        "arctan" => Some("arctan"),
+        "ln" => Some("ln"),
+        "log" => Some("log"),
+        "exp" => Some("exp"),
+        "lim" => Some("lim"),
+        "max" => Some("max"),
+        "min" => Some("min"),
+        "sup" => Some("sup"),
+        "inf" => Some("inf"),
+        "det" => Some("det"),
+        "dim" => Some("dim"),
+        "ker" => Some("ker"),
+        "arg" => Some("arg"),
+        "gcd" => Some("gcd"),
+        _ => None,
+    }
+}
+
+/// Single-pass word-boundary LaTeX command replacer (avoids order-dependent
+/// substring collisions such as `\in` matching inside `\infty`, `\int`, or `\inf`).
+fn replace_latex_tokens(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let bytes = input.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'\\' {
+            let start = i + 1;
+            let mut end = start;
+            while end < bytes.len() && bytes[end].is_ascii_alphabetic() {
+                end += 1;
+            }
+            if end > start {
+                let cmd = &input[start..end];
+                if let Some(rep) = lookup_latex_token(cmd) {
+                    out.push_str(rep);
+                    i = end;
+                    continue;
+                }
+                out.push_str(&input[i..end]);
+                i = end;
+                continue;
+            }
+        }
+        let ch = input[i..].chars().next().expect("valid UTF-8 char");
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
 fn normalize_latex_commands(latex: &str) -> String {
     let mut s = latex.trim().to_owned();
 
@@ -150,85 +256,7 @@ fn normalize_latex_commands(latex: &str) -> String {
         s = replace_braced_cmd(&s, wrapper, 1, |a| a[0].to_owned());
     }
 
-    const TOKEN_MAP: &[(&str, &str)] = &[
-        ("\\varepsilon", "ε"),
-        ("\\vartheta", "θ"),
-        ("\\subseteq", "⊆"),
-        ("\\rightarrow", "→"),
-        ("\\triangle", "△"),
-        ("\\parallel", "∥"),
-        ("\\partial", "∂"),
-        ("\\arcsin", "arcsin"),
-        ("\\arccos", "arccos"),
-        ("\\arctan", "arctan"),
-        ("\\approx", "≈"),
-        ("\\forall", "∀"),
-        ("\\exists", "∃"),
-        ("\\lambda", "λ"),
-        ("\\notin", "∉"),
-        ("\\subset", "⊂"),
-        ("\\varphi", "φ"),
-        ("\\alpha", "α"),
-        ("\\gamma", "γ"),
-        ("\\delta", "δ"),
-        ("\\epsilon", "ε"),
-        ("\\theta", "θ"),
-        ("\\sigma", "σ"),
-        ("\\omega", "ω"),
-        ("\\infty", "∞"),
-        ("\\times", "×"),
-        ("\\iiint", "∭"),
-        ("\\nabla", "∇"),
-        ("\\angle", "∠"),
-        ("\\equiv", "≡"),
-        ("\\Delta", "Δ"),
-        ("\\Gamma", "Γ"),
-        ("\\Omega", "Ω"),
-        ("\\right", ""),
-        ("\\left", ""),
-        ("\\iint", "∬"),
-        ("\\beta", "β"),
-        ("\\cdot", "·"),
-        ("\\circ", "°"),
-        ("\\neq", "≠"),
-        ("\\perp", "⊥"),
-        ("\\prop", "∝"),
-        ("\\prod", "∏"),
-        ("\\phi", "φ"),
-        ("\\sin", "sin"),
-        ("\\cos", "cos"),
-        ("\\tan", "tan"),
-        ("\\log", "log"),
-        ("\\exp", "exp"),
-        ("\\lim", "lim"),
-        ("\\max", "max"),
-        ("\\min", "min"),
-        ("\\sup", "sup"),
-        ("\\inf", "inf"),
-        ("\\det", "det"),
-        ("\\dim", "dim"),
-        ("\\ker", "ker"),
-        ("\\arg", "arg"),
-        ("\\gcd", "gcd"),
-        ("\\int", "∫"),
-        ("\\sum", "∑"),
-        ("\\cup", "∪"),
-        ("\\cap", "∩"),
-        ("\\sim", "∼"),
-        ("\\mu", "μ"),
-        ("\\pi", "π"),
-        ("\\le", "≤"),
-        ("\\ge", "≥"),
-        ("\\pm", "±"),
-        ("\\mp", "∓"),
-        ("\\to", "→"),
-        ("\\in", "∈"),
-        ("\\ln", "ln"),
-    ];
-    for (pat, rep) in TOKEN_MAP {
-        s = s.replace(pat, rep);
-    }
-    s
+    replace_latex_tokens(&s)
 }
 
 fn clean_latex_escapes(s: &str) -> String {
@@ -445,6 +473,12 @@ mod tests {
         assert_eq!(latex_to_unicode("\\int_{-1}^{2} x^2 dx"), "∫_(-1)² x² dx");
         assert_eq!(latex_to_unicode("x^{a+b}"), "x^(a+b)");
         assert_eq!(latex_to_unicode("\\unknowncmd{x}"), "\\unknowncmdx");
+        // Word-boundary check: prefix commands like \in and \to must never clobber longer commands
+        assert_eq!(
+            latex_to_unicode("\\in \\infty \\int \\inf \\index \\to \\top"),
+            "∈ ∞ ∫ inf \\index → \\top"
+        );
+        assert_eq!(latex_to_unicode("\\frac{\\frac{a}{b}}{c}"), "((a)/(b))/(c)");
     }
 
     #[test]
