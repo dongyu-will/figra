@@ -1,8 +1,8 @@
 use crate::scene3d::{Camera3DTransform, Vec3};
 use crate::session::{EvaluatedNode, SceneSession};
 use crate::viewport::{ViewportTransform, map_axis, unmap_axis};
-use figra_scene::AxisScale;
-use std::collections::HashMap;
+use figra_scene::{AxisScale, NodeId, NodeKind};
+use std::collections::{HashMap, HashSet};
 
 impl SceneSession {
     /// Resolves `viewport.auto_x` / `viewport.auto_y` and `camera3d.auto_fit` once at
@@ -113,11 +113,13 @@ impl SceneSession {
                 });
             }
         } else {
-            let saved_step_params = std::mem::take(&mut self.step_param_overrides);
-            let saved_user_params = std::mem::take(&mut self.param_overrides);
+            let saved_step_params = self.step_param_overrides.clone();
+            let saved_user_params = self.param_overrides.clone();
 
-            self.dirty_nodes = self.compiled.topo_order.iter().cloned().collect();
-            let _ = self.evaluate_dirty_nodes(seed_tf);
+            if !saved_step_params.is_empty() || !saved_user_params.is_empty() {
+                self.apply_param_overrides_incremental(HashMap::new(), HashMap::new());
+                let _ = self.evaluate_dirty_nodes(seed_tf);
+            }
             let base_params = self.collect_param_map();
             let mut base_def = Vec::new();
             self.collect_auto_2d_pass(
@@ -145,12 +147,12 @@ impl SceneSession {
                 let explicit_x_range = spec.range.as_ref().and_then(|r| r.x_range);
                 let include_x = explicit_x_range.is_none();
                 let include_y = spec.range.as_ref().and_then(|r| r.y_range).is_none();
-                self.step_param_overrides = spec
+                let next_step_params: HashMap<NodeId, f64> = spec
                     .params
                     .iter()
                     .map(|ov| (ov.param.clone(), ov.value))
                     .collect();
-                self.dirty_nodes = self.compiled.topo_order.iter().cloned().collect();
+                self.apply_param_overrides_incremental(next_step_params, HashMap::new());
                 let _ = self.evaluate_dirty_nodes(seed_tf);
                 let step_params = self.collect_param_map();
                 let mut hxs = Vec::new();
@@ -188,9 +190,7 @@ impl SceneSession {
                 }
             }
 
-            self.step_param_overrides = saved_step_params;
-            self.param_overrides = saved_user_params;
-            self.dirty_nodes = self.compiled.topo_order.iter().cloned().collect();
+            self.apply_param_overrides_incremental(saved_step_params, saved_user_params);
             let _ = self.evaluate_dirty_nodes(seed_tf);
         }
 
@@ -507,24 +507,26 @@ impl SceneSession {
                     };
                     let bound = expr.bind_2(params, "x", "y");
                     let n = 36usize;
+                    let stride = n + 1;
+                    let (xs, ys, grid) = eval_vertex_grid(|x, y| bound.eval(x, y), xr, yr, n);
                     for ix in 0..n {
-                        let x0 = xr[0] + (xr[1] - xr[0]) * (ix as f64 / n as f64);
-                        let x1 = xr[0] + (xr[1] - xr[0]) * ((ix + 1) as f64 / n as f64);
+                        let x0 = xs[ix];
+                        let x1 = xs[ix + 1];
+                        let row0 = ix * stride;
+                        let row1 = (ix + 1) * stride;
                         for iy in 0..n {
-                            let y0 = yr[0] + (yr[1] - yr[0]) * (iy as f64 / n as f64);
-                            let y1 = yr[0] + (yr[1] - yr[0]) * ((iy + 1) as f64 / n as f64);
                             let vals = [
-                                bound.eval(x0, y0),
-                                bound.eval(x1, y0),
-                                bound.eval(x1, y1),
-                                bound.eval(x0, y1),
+                                grid[row0 + iy],
+                                grid[row1 + iy],
+                                grid[row1 + iy + 1],
+                                grid[row0 + iy + 1],
                             ];
                             if vals.iter().all(|v| v.is_finite()) {
                                 let has_pos = vals.iter().any(|v| *v >= 0.0);
                                 let has_neg = vals.iter().any(|v| *v <= 0.0);
                                 if has_pos && has_neg {
                                     curve_xs.push(0.5 * (x0 + x1));
-                                    curve_ys.push(0.5 * (y0 + y1));
+                                    curve_ys.push(0.5 * (ys[iy] + ys[iy + 1]));
                                 }
                             }
                         }
@@ -543,17 +545,19 @@ impl SceneSession {
                     };
                     let bound = expr.bind_2(params, "x", "y");
                     let n = 32usize;
+                    let stride = n + 1;
+                    let (xs, ys, grid) = eval_vertex_grid(|x, y| bound.eval(x, y), xr, yr, n);
                     for ix in 0..n {
-                        let x0 = xr[0] + (xr[1] - xr[0]) * (ix as f64 / n as f64);
-                        let x1 = xr[0] + (xr[1] - xr[0]) * ((ix + 1) as f64 / n as f64);
+                        let x0 = xs[ix];
+                        let x1 = xs[ix + 1];
+                        let row0 = ix * stride;
+                        let row1 = (ix + 1) * stride;
                         for iy in 0..n {
-                            let y0 = yr[0] + (yr[1] - yr[0]) * (iy as f64 / n as f64);
-                            let y1 = yr[0] + (yr[1] - yr[0]) * ((iy + 1) as f64 / n as f64);
                             let vals = [
-                                bound.eval(x0, y0),
-                                bound.eval(x1, y0),
-                                bound.eval(x1, y1),
-                                bound.eval(x0, y1),
+                                grid[row0 + iy],
+                                grid[row1 + iy],
+                                grid[row1 + iy + 1],
+                                grid[row0 + iy + 1],
                             ];
                             if vals.iter().all(|v| v.is_finite()) {
                                 for &lv in levels {
@@ -561,7 +565,7 @@ impl SceneSession {
                                         && vals.iter().any(|v| *v <= lv)
                                     {
                                         curve_xs.push(0.5 * (x0 + x1));
-                                        curve_ys.push(0.5 * (y0 + y1));
+                                        curve_ys.push(0.5 * (ys[iy] + ys[iy + 1]));
                                         break;
                                     }
                                 }
@@ -663,25 +667,25 @@ impl SceneSession {
         if param_steps.is_empty() {
             self.collect_auto_3d_points(&mut pts);
         } else {
-            let saved_step_params = std::mem::take(&mut self.step_param_overrides);
-            let saved_user_params = std::mem::take(&mut self.param_overrides);
+            let saved_step_params = self.step_param_overrides.clone();
+            let saved_user_params = self.param_overrides.clone();
             let tf = ViewportTransform::from_viewport(&self.viewport);
-            self.dirty_nodes = self.compiled.topo_order.iter().cloned().collect();
-            let _ = self.evaluate_dirty_nodes(&tf);
+            if !saved_step_params.is_empty() || !saved_user_params.is_empty() {
+                self.apply_param_overrides_incremental(HashMap::new(), HashMap::new());
+                let _ = self.evaluate_dirty_nodes(&tf);
+            }
             self.collect_auto_3d_points(&mut pts);
             for spec in &param_steps {
-                self.step_param_overrides = spec
+                let next_step_params: HashMap<NodeId, f64> = spec
                     .params
                     .iter()
                     .map(|ov| (ov.param.clone(), ov.value))
                     .collect();
-                self.dirty_nodes = self.compiled.topo_order.iter().cloned().collect();
+                self.apply_param_overrides_incremental(next_step_params, HashMap::new());
                 let _ = self.evaluate_dirty_nodes(&tf);
                 self.collect_auto_3d_points(&mut pts);
             }
-            self.step_param_overrides = saved_step_params;
-            self.param_overrides = saved_user_params;
-            self.dirty_nodes = self.compiled.topo_order.iter().cloned().collect();
+            self.apply_param_overrides_incremental(saved_step_params, saved_user_params);
             let _ = self.evaluate_dirty_nodes(&tf);
         }
         if pts.is_empty() {
@@ -794,6 +798,82 @@ impl SceneSession {
             }
         }
     }
+
+    fn apply_param_overrides_incremental(
+        &mut self,
+        next_step: HashMap<NodeId, f64>,
+        next_user: HashMap<NodeId, f64>,
+    ) {
+        let mut touched: HashSet<NodeId> = HashSet::with_capacity(
+            self.step_param_overrides.len()
+                + self.param_overrides.len()
+                + next_step.len()
+                + next_user.len(),
+        );
+        touched.extend(self.step_param_overrides.keys().cloned());
+        touched.extend(self.param_overrides.keys().cloned());
+        touched.extend(next_step.keys().cloned());
+        touched.extend(next_user.keys().cloned());
+
+        if touched.is_empty() {
+            self.step_param_overrides = next_step;
+            self.param_overrides = next_user;
+            return;
+        }
+
+        let mut old_effective: HashMap<NodeId, f64> = HashMap::with_capacity(touched.len());
+        for pid in &touched {
+            if let Some(node) = self.compiled.nodes_by_id.get(pid)
+                && let NodeKind::Param { value, .. } = node.kind
+            {
+                old_effective.insert(pid.clone(), self.effective_param_value(pid, value));
+            }
+        }
+
+        self.step_param_overrides = next_step;
+        self.param_overrides = next_user;
+
+        for pid in &touched {
+            let changed = self
+                .compiled
+                .nodes_by_id
+                .get(pid)
+                .and_then(|node| match node.kind {
+                    NodeKind::Param { value, .. } => {
+                        let new_val = self.effective_param_value(pid, value);
+                        Some(old_effective.get(pid).copied() != Some(new_val))
+                    }
+                    _ => None,
+                })
+                .unwrap_or(false);
+            if changed {
+                self.mark_dirty(pid);
+            }
+        }
+    }
+}
+
+fn eval_vertex_grid(
+    eval: impl Fn(f64, f64) -> f64,
+    xr: [f64; 2],
+    yr: [f64; 2],
+    n: usize,
+) -> (Vec<f64>, Vec<f64>, Vec<f64>) {
+    let stride = n + 1;
+    let mut xs = Vec::with_capacity(stride);
+    let mut ys = Vec::with_capacity(stride);
+    for i in 0..stride {
+        let t = i as f64 / n as f64;
+        xs.push(xr[0] + (xr[1] - xr[0]) * t);
+        ys.push(yr[0] + (yr[1] - yr[0]) * t);
+    }
+    let mut grid = Vec::with_capacity(stride * stride);
+    for &x in &xs {
+        for &y in &ys {
+            grid.push(eval(x, y));
+        }
+    }
+    (xs, ys, grid)
 }
 
 fn push_finite(vec: &mut Vec<f64>, v: f64) {
@@ -1091,5 +1171,123 @@ mod tests {
             it,
             crate::DisplayItem::MathLabel { latex, .. } if latex == "10^{2}" || latex == "10^{-2}"
         )));
+    }
+
+    #[test]
+    fn stepped_2d_auto_viewport_incremental_dirty_tracks_overrides_and_reverts() {
+        let json = r#"{
+            "viewport": { "width": 540, "height": 360, "auto_x": true, "auto_y": true },
+            "axes": { "grid": true },
+            "steps": [
+                { "step": 1, "params": [{ "param": "a", "value": 8 }] },
+                { "step": 2, "params": [{ "param": "b", "value": -6 }] }
+            ],
+            "nodes": [
+                { "id": "a", "kind": "param", "value": 1 },
+                { "id": "b", "kind": "param", "value": 2 },
+                { "id": "P", "kind": "point", "def": { "type": "free", "x": "a", "y": "a + b" } },
+                { "id": "S", "kind": "point", "def": { "type": "free", "x": -1, "y": 1 } },
+                {
+                    "id": "f",
+                    "kind": "function_plot",
+                    "expr": "0.25*x + b",
+                    "domain": [-2, 4],
+                    "label": { "latex": "f(x)", "param": "a" }
+                }
+            ]
+        }"#;
+        let scene = Scene::from_json_str(json).unwrap();
+        let compiled = CompiledScene::compile(scene).unwrap();
+        let mut session = SceneSession::new(compiled);
+
+        // Base: P=(1, 3); Step 1: a=8, b=2 -> P=(8, 10); Step 2: a reverts to 1, b=-6 -> P=(1, -5).
+        // Static S=(-1, 1) and f over [-2, 4] must remain framed, and base state must be restored.
+        let dl = session.render(&HeuristicLabelMeasurer).unwrap();
+        assert!(dl.world_x_range[0] <= -2.0 && dl.world_x_range[1] >= 8.0);
+        assert!(dl.world_y_range[0] <= -6.5 && dl.world_y_range[1] >= 10.0);
+
+        // Verify base-state restoration after auto-viewport sweep.
+        let p_base = session
+            .evaluated_point(&figra_scene::NodeId::from("P"))
+            .unwrap();
+        assert!((p_base.x - 1.0).abs() < 1e-9);
+        assert!((p_base.y - 3.0).abs() < 1e-9);
+        assert!(dl.items.iter().any(|it| matches!(
+            it,
+            crate::DisplayItem::MathLabel { latex, .. } if latex == "f(x)"
+        )));
+    }
+
+    #[test]
+    fn stepped_3d_auto_fit_incremental_dirty_frames_all_steps_and_reverts() {
+        let json = r#"{
+            "viewport": { "width": 540, "height": 380, "x_range": [-2, 2], "y_range": [-2, 2], "aspect_lock": true },
+            "axes": null,
+            "camera3d": { "auto_fit": true, "yaw_deg": -50, "pitch_deg": 24 },
+            "steps": [
+                { "step": 1, "params": [{ "param": "shift", "value": 4 }] },
+                { "step": 2, "params": [{ "param": "height", "value": 6 }] }
+            ],
+            "nodes": [
+                { "id": "shift", "kind": "param", "value": 0 },
+                { "id": "height", "kind": "param", "value": 0 },
+                { "id": "A", "kind": "point3d", "def": { "type": "free", "x": "shift", "y": 0, "z": "height" } },
+                { "id": "B", "kind": "point3d", "def": { "type": "free", "x": 0, "y": 2, "z": 0 } }
+            ]
+        }"#;
+        let scene = Scene::from_json_str(json).unwrap();
+        let compiled = CompiledScene::compile(scene).unwrap();
+        let mut session = SceneSession::new(compiled);
+
+        // Across base (0,0,0), step 1 (4,0,0), step 2 (0,0,6), and static B (0,2,0):
+        // bounding box is x in [0, 4], y in [0, 2], z in [0, 6] => center (2, 1, 3).
+        let cam = session.camera3d().unwrap();
+        assert!((cam.target[0] - 2.0).abs() < 1e-6);
+        assert!((cam.target[1] - 1.0).abs() < 1e-6);
+        assert!((cam.target[2] - 3.0).abs() < 1e-6);
+
+        // Base state must be restored after 3D sweep.
+        let dl = session.render(&HeuristicLabelMeasurer).unwrap();
+        assert!(!dl.items.is_empty());
+        assert_eq!(session.param_values().get("shift"), Some(&0.0));
+        assert_eq!(session.param_values().get("height"), Some(&0.0));
+    }
+
+    #[test]
+    fn auto_viewport_shared_grid_frames_implicit_and_contour() {
+        let implicit_json = r#"{
+            "viewport": { "width": 540, "height": 360, "auto_x": true, "auto_y": true },
+            "axes": { "grid": true },
+            "nodes": [
+                { "id": "circ", "kind": "implicit_plot", "expr": "(x - 1)^2 + (y + 2)^2 - 4" }
+            ]
+        }"#;
+        let implicit_scene = Scene::from_json_str(implicit_json).unwrap();
+        let implicit_compiled = CompiledScene::compile(implicit_scene).unwrap();
+        let mut implicit_session = SceneSession::new(implicit_compiled);
+        let implicit_dl = implicit_session.render(&HeuristicLabelMeasurer).unwrap();
+        // Circle centered at (1, -2) with radius 2 spans x in [-1, 3], y in [-4, 0].
+        assert!(implicit_dl.world_x_range[0] <= -1.0 && implicit_dl.world_x_range[1] >= 3.0);
+        assert!(implicit_dl.world_y_range[0] <= -4.0 && implicit_dl.world_y_range[1] >= 0.0);
+
+        let contour_json = r#"{
+            "viewport": { "width": 540, "height": 360, "auto_x": true, "auto_y": true },
+            "axes": { "grid": true },
+            "nodes": [
+                {
+                    "id": "iso",
+                    "kind": "contour_plot",
+                    "expr": "(x + 1)^2 + (y - 1)^2",
+                    "levels": [1, 4]
+                }
+            ]
+        }"#;
+        let contour_scene = Scene::from_json_str(contour_json).unwrap();
+        let contour_compiled = CompiledScene::compile(contour_scene).unwrap();
+        let mut contour_session = SceneSession::new(contour_compiled);
+        let contour_dl = contour_session.render(&HeuristicLabelMeasurer).unwrap();
+        // Outer level=4 circle centered at (-1, 1) with radius 2 spans x in [-3, 1], y in [-1, 3].
+        assert!(contour_dl.world_x_range[0] <= -3.0 && contour_dl.world_x_range[1] >= 1.0);
+        assert!(contour_dl.world_y_range[0] <= -1.0 && contour_dl.world_y_range[1] >= 3.0);
     }
 }

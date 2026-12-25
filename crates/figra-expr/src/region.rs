@@ -232,6 +232,7 @@ pub fn sample_inequality_regions(
         xs: &xs,
         ys: &ys,
         values: &values,
+        level: 0.0,
         sign_rule: SignRule::StrictlyPositive,
         clamp_bounds: Some(([x0, x1], [y0, y1])),
     };

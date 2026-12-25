@@ -1,5 +1,5 @@
 use crate::ast::Expr;
-use crate::dual::{Dual2, Jet2};
+use crate::dual::{Dual2, DualGrad2, Jet2};
 use crate::rpn::RpnProgram;
 use std::collections::HashMap;
 
@@ -218,53 +218,42 @@ impl<'a> BoundExpr2<'a> {
         }
     }
 
-    /// Evaluates `(f(a, b), ∂f/∂a, ∂f/∂b)`.
+    /// Evaluates `(f(a, b), ∂f/∂a, ∂f/∂b)` in a single first-order RPN pass.
+    #[inline]
     pub fn eval_grad(&self, a: f64, b: f64) -> (f64, f64, f64) {
-        let eval_dir = |var_a_diff: bool| -> Dual2 {
-            let n = self.slots.len();
-            if n <= INLINE_SLOT_CAP {
-                let mut buf = [Dual2::constant(0.0); INLINE_SLOT_CAP];
-                for (dst, &src) in buf[..n].iter_mut().zip(self.slots.iter()) {
-                    *dst = Dual2::constant(src);
-                }
-                if let Some(ia) = self.slot_a {
-                    buf[ia] = if var_a_diff {
-                        Dual2::variable(a)
-                    } else {
-                        Dual2::constant(a)
-                    };
-                }
-                if let Some(ib) = self.slot_b {
-                    buf[ib] = if !var_a_diff {
-                        Dual2::variable(b)
-                    } else {
-                        Dual2::constant(b)
-                    };
-                }
-                self.program.eval(&buf[..n])
+        if self.slot_a.is_none() && self.slot_b.is_none() {
+            let v = self.program.eval(&self.slots);
+            return if v.is_nan() {
+                (f64::NAN, f64::NAN, f64::NAN)
             } else {
-                let mut buf: Vec<Dual2> = self.slots.iter().map(|&v| Dual2::constant(v)).collect();
-                if let Some(ia) = self.slot_a {
-                    buf[ia] = if var_a_diff {
-                        Dual2::variable(a)
-                    } else {
-                        Dual2::constant(a)
-                    };
-                }
-                if let Some(ib) = self.slot_b {
-                    buf[ib] = if !var_a_diff {
-                        Dual2::variable(b)
-                    } else {
-                        Dual2::constant(b)
-                    };
-                }
-                self.program.eval(&buf)
+                (v, 0.0, 0.0)
+            };
+        }
+        let n = self.slots.len();
+        let res = if n <= INLINE_SLOT_CAP {
+            let mut buf = [DualGrad2::constant(0.0); INLINE_SLOT_CAP];
+            for (dst, &src) in buf[..n].iter_mut().zip(self.slots.iter()) {
+                *dst = DualGrad2::constant(src);
             }
+            if let Some(ia) = self.slot_a {
+                buf[ia] = DualGrad2::var_a(a);
+            }
+            if let Some(ib) = self.slot_b {
+                buf[ib] = DualGrad2::var_b(b);
+            }
+            self.program.eval(&buf[..n])
+        } else {
+            let mut buf: Vec<DualGrad2> =
+                self.slots.iter().map(|&v| DualGrad2::constant(v)).collect();
+            if let Some(ia) = self.slot_a {
+                buf[ia] = DualGrad2::var_a(a);
+            }
+            if let Some(ib) = self.slot_b {
+                buf[ib] = DualGrad2::var_b(b);
+            }
+            self.program.eval(&buf)
         };
-
-        let ja = eval_dir(true);
-        let jb = eval_dir(false);
-        (ja.value, ja.d1, jb.d1)
+        (res.value, res.da, res.db)
     }
 }
 

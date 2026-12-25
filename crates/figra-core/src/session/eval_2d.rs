@@ -2,6 +2,9 @@ use super::*;
 
 impl SceneSession {
     pub(crate) fn evaluate_dirty_nodes(&mut self, tf: &ViewportTransform) -> Result<(), CoreError> {
+        if self.dirty_nodes.is_empty() {
+            return Ok(());
+        }
         let needed_when_stepped: Option<HashSet<NodeId>> = if self.active_step.is_some() {
             let mut needed = HashSet::new();
             for id in self.compiled.topo_order.iter().rev() {
@@ -20,22 +23,30 @@ impl SceneSession {
             None
         };
 
-        let order = self.compiled.topo_order.clone();
-        let params = self.collect_param_map();
-        for id in order {
-            if !self.dirty_nodes.contains(&id) {
+        let mut params = self.collect_param_map();
+        for idx in 0..self.compiled.topo_order.len() {
+            let id = &self.compiled.topo_order[idx];
+            if !self.dirty_nodes.contains(id) {
                 continue;
             }
             if let Some(needed) = &needed_when_stepped
-                && !needed.contains(&id)
+                && !needed.contains(id)
             {
                 continue;
             }
-            let node = self.compiled.nodes_by_id.get(&id).unwrap().clone();
-            let evaluated = self.evaluate_single_node(&node, &params, tf)?;
-            self.geo_cache.insert(id.clone(), evaluated);
-            self.curve_sample_cache.remove(&id);
-            self.dirty_nodes.remove(&id);
+            let node = &self.compiled.nodes_by_id[id];
+            let evaluated = self.evaluate_single_node(node, &params, tf)?;
+            if let EvaluatedNode::Param(v) = evaluated {
+                params.insert(id.0.clone(), v);
+            }
+            let id = &self.compiled.topo_order[idx];
+            self.curve_sample_cache.remove(id);
+            self.dirty_nodes.remove(id);
+            if let Some(slot) = self.geo_cache.get_mut(id) {
+                *slot = evaluated;
+            } else {
+                self.geo_cache.insert(id.clone(), evaluated);
+            }
         }
         Ok(())
     }

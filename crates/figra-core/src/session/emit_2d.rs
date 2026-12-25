@@ -454,6 +454,7 @@ impl SceneSession {
                         style,
                         true,
                         tf,
+                        params,
                         Some(&|p| WorldPoint::new(p, bound.eval(p))),
                         measurer,
                         items,
@@ -517,6 +518,7 @@ impl SceneSession {
                         style,
                         true,
                         tf,
+                        params,
                         Some(&|t| WorldPoint::new(bx.eval(t), by.eval(t))),
                         measurer,
                         items,
@@ -578,6 +580,7 @@ impl SceneSession {
                         style,
                         true,
                         tf,
+                        params,
                         Some(&|th| {
                             let r = br.eval(th);
                             WorldPoint::new(r * th.cos(), r * th.sin())
@@ -633,6 +636,7 @@ impl SceneSession {
                         style,
                         true,
                         tf,
+                        params,
                         None,
                         measurer,
                         items,
@@ -698,6 +702,7 @@ impl SceneSession {
                         style,
                         true,
                         tf,
+                        params,
                         None,
                         measurer,
                         items,
@@ -728,6 +733,7 @@ impl SceneSession {
                         style,
                         true,
                         tf,
+                        params,
                         None,
                         measurer,
                         items,
@@ -2464,6 +2470,7 @@ impl SceneSession {
         style: &StrokeStyle,
         clipped: bool,
         tf: &ViewportTransform,
+        params: &HashMap<String, f64>,
         eval_at_param: Option<&dyn Fn(f64) -> WorldPoint>,
         measurer: &dyn LabelMeasurer,
         items: &mut Vec<DisplayItem>,
@@ -2508,8 +2515,7 @@ impl SceneSession {
             let (anchor, alt_anchors) = if let Some(p_expr) = &lbl.param
                 && let Some(eval_fn) = eval_at_param
             {
-                let params = self.collect_param_map();
-                let t = self.eval_expr_or_num(node.id.as_str(), p_expr, &params)?;
+                let t = self.eval_expr_or_num(node.id.as_str(), p_expr, params)?;
                 (tf.world_to_screen(eval_fn(t)), Vec::new())
             } else if let Some(pts) = longest_screen {
                 pick_visible_anchor_candidates(&pts, tf)
