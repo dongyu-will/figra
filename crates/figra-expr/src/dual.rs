@@ -733,3 +733,603 @@ impl ScalarOps for Dual2 {
         }
     }
 }
+
+/// Internal first-order two-variable dual number `(f(a, b), ∂f/∂a, ∂f/∂b)` with independent
+/// activity tracking per differentiation variable to match `Dual2` singularity and `NaN` rules
+/// in a single RPN pass.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct DualGrad2 {
+    pub(crate) value: f64,
+    pub(crate) da: f64,
+    pub(crate) db: f64,
+    pub(crate) active_a: bool,
+    pub(crate) active_b: bool,
+}
+
+impl DualGrad2 {
+    #[inline]
+    pub(crate) const fn constant(value: f64) -> Self {
+        if value.is_nan() {
+            Self::nan(false, false)
+        } else {
+            Self {
+                value,
+                da: 0.0,
+                db: 0.0,
+                active_a: false,
+                active_b: false,
+            }
+        }
+    }
+
+    #[inline]
+    pub(crate) const fn var_a(value: f64) -> Self {
+        if value.is_nan() {
+            Self::nan(true, false)
+        } else {
+            Self {
+                value,
+                da: 1.0,
+                db: 0.0,
+                active_a: true,
+                active_b: false,
+            }
+        }
+    }
+
+    #[inline]
+    pub(crate) const fn var_b(value: f64) -> Self {
+        if value.is_nan() {
+            Self::nan(false, true)
+        } else {
+            Self {
+                value,
+                da: 0.0,
+                db: 1.0,
+                active_a: false,
+                active_b: true,
+            }
+        }
+    }
+
+    #[inline]
+    pub(crate) const fn nan(active_a: bool, active_b: bool) -> Self {
+        Self {
+            value: f64::NAN,
+            da: f64::NAN,
+            db: f64::NAN,
+            active_a,
+            active_b,
+        }
+    }
+}
+
+#[inline]
+fn chain_grad(a: DualGrad2, v: f64, g1: f64) -> DualGrad2 {
+    if v.is_nan() {
+        return DualGrad2::nan(a.active_a, a.active_b);
+    }
+    DualGrad2 {
+        value: v,
+        da: if a.active_a { g1 * a.da } else { 0.0 },
+        db: if a.active_b { g1 * a.db } else { 0.0 },
+        active_a: a.active_a,
+        active_b: a.active_b,
+    }
+}
+
+#[inline]
+fn mul_grad_dir(av: f64, ad: f64, a_act: bool, bv: f64, bd: f64, b_act: bool) -> f64 {
+    if !a_act && !b_act {
+        0.0
+    } else if !a_act {
+        av * bd
+    } else if !b_act {
+        ad * bv
+    } else {
+        ad * bv + av * bd
+    }
+}
+
+#[inline]
+fn div_grad_dir(v: f64, ad: f64, a_act: bool, bv: f64, bd: f64, b_act: bool) -> f64 {
+    if !b_act {
+        if !a_act { 0.0 } else { ad / bv }
+    } else {
+        (ad - v * bd) * (1.0 / bv)
+    }
+}
+
+#[inline]
+fn pow_grad_dir(
+    av: f64,
+    ad: f64,
+    a_act: bool,
+    bv: f64,
+    bd: f64,
+    b_act: bool,
+    v: f64,
+) -> (f64, bool) {
+    if !b_act {
+        if bv == 0.0 {
+            return (0.0, false);
+        }
+        if bv == 1.0 {
+            return (ad, a_act);
+        }
+        if bv == 2.0 {
+            return (2.0 * av * ad, a_act);
+        }
+        if !a_act {
+            return (0.0, false);
+        }
+        if av == 0.0 {
+            return if bv > 1.0 {
+                (0.0, true)
+            } else if bv > 0.0 && ad != 0.0 {
+                ((bv * ad) / 0.0, true)
+            } else {
+                (f64::NAN, true)
+            };
+        }
+        let g1 = bv * av.powf(bv - 1.0);
+        return (g1 * ad, true);
+    }
+
+    if !a_act {
+        return if av > 0.0 {
+            (v * av.ln() * bd, true)
+        } else {
+            (f64::NAN, true)
+        };
+    }
+
+    if av > 0.0 {
+        let ln_a = av.ln();
+        let prod_d1 = bd * ln_a + bv * (ad / av);
+        (v * prod_d1, true)
+    } else {
+        (f64::NAN, true)
+    }
+}
+
+#[inline]
+fn join_equal_minmax_grad(a: DualGrad2, b: DualGrad2) -> DualGrad2 {
+    DualGrad2 {
+        value: a.value,
+        da: if a.da == b.da { a.da } else { f64::NAN },
+        db: if a.db == b.db { a.db } else { f64::NAN },
+        active_a: a.active_a || b.active_a,
+        active_b: a.active_b || b.active_b,
+    }
+}
+
+impl ScalarOps for DualGrad2 {
+    #[inline]
+    fn from_f64(v: f64) -> Self {
+        Self::constant(v)
+    }
+
+    #[inline]
+    fn neg(self) -> Self {
+        if self.value.is_nan() {
+            return Self::nan(self.active_a, self.active_b);
+        }
+        Self {
+            value: -self.value,
+            da: -self.da,
+            db: -self.db,
+            active_a: self.active_a,
+            active_b: self.active_b,
+        }
+    }
+
+    #[inline]
+    fn add(self, rhs: Self) -> Self {
+        let active_a = self.active_a || rhs.active_a;
+        let active_b = self.active_b || rhs.active_b;
+        let v = self.value + rhs.value;
+        if v.is_nan() {
+            return Self::nan(active_a, active_b);
+        }
+        Self {
+            value: v,
+            da: self.da + rhs.da,
+            db: self.db + rhs.db,
+            active_a,
+            active_b,
+        }
+    }
+
+    #[inline]
+    fn sub(self, rhs: Self) -> Self {
+        let active_a = self.active_a || rhs.active_a;
+        let active_b = self.active_b || rhs.active_b;
+        let v = self.value - rhs.value;
+        if v.is_nan() {
+            return Self::nan(active_a, active_b);
+        }
+        Self {
+            value: v,
+            da: self.da - rhs.da,
+            db: self.db - rhs.db,
+            active_a,
+            active_b,
+        }
+    }
+
+    #[inline]
+    fn mul(self, rhs: Self) -> Self {
+        let active_a = self.active_a || rhs.active_a;
+        let active_b = self.active_b || rhs.active_b;
+        let v = self.value * rhs.value;
+        if v.is_nan() {
+            return Self::nan(active_a, active_b);
+        }
+        Self {
+            value: v,
+            da: mul_grad_dir(
+                self.value,
+                self.da,
+                self.active_a,
+                rhs.value,
+                rhs.da,
+                rhs.active_a,
+            ),
+            db: mul_grad_dir(
+                self.value,
+                self.db,
+                self.active_b,
+                rhs.value,
+                rhs.db,
+                rhs.active_b,
+            ),
+            active_a,
+            active_b,
+        }
+    }
+
+    #[inline]
+    fn div(self, rhs: Self) -> Self {
+        let active_a = self.active_a || rhs.active_a;
+        let active_b = self.active_b || rhs.active_b;
+        let v = self.value / rhs.value;
+        if v.is_nan() {
+            return Self::nan(active_a, active_b);
+        }
+        Self {
+            value: v,
+            da: div_grad_dir(v, self.da, self.active_a, rhs.value, rhs.da, rhs.active_a),
+            db: div_grad_dir(v, self.db, self.active_b, rhs.value, rhs.db, rhs.active_b),
+            active_a,
+            active_b,
+        }
+    }
+
+    fn pow(self, rhs: Self) -> Self {
+        let active_a = self.active_a || rhs.active_a;
+        let active_b = self.active_b || rhs.active_b;
+        if self.value.is_nan() || rhs.value.is_nan() {
+            return Self::nan(active_a, active_b);
+        }
+        if !rhs.active_a && !rhs.active_b {
+            let p = rhs.value;
+            if p == 0.0 {
+                return Self::constant(1.0);
+            }
+            if p == 1.0 {
+                return self;
+            }
+            if p == 2.0 {
+                return Self {
+                    value: self.value * self.value,
+                    da: 2.0 * self.value * self.da,
+                    db: 2.0 * self.value * self.db,
+                    active_a: self.active_a,
+                    active_b: self.active_b,
+                };
+            }
+            let v = self.value.powf(p);
+            if v.is_nan() {
+                return Self::nan(self.active_a, self.active_b);
+            }
+            if !self.active_a && !self.active_b {
+                return Self::constant(v);
+            }
+            if self.value != 0.0 {
+                let g1 = p * self.value.powf(p - 1.0);
+                return chain_grad(self, v, g1);
+            }
+            let (da, aa) = pow_grad_dir(self.value, self.da, self.active_a, p, 0.0, false, v);
+            let (db, ab) = pow_grad_dir(self.value, self.db, self.active_b, p, 0.0, false, v);
+            return Self {
+                value: v,
+                da,
+                db,
+                active_a: aa,
+                active_b: ab,
+            };
+        }
+
+        let v = self.value.powf(rhs.value);
+        if v.is_nan() {
+            return Self::nan(active_a, active_b);
+        }
+        let (da, aa) = pow_grad_dir(
+            self.value,
+            self.da,
+            self.active_a,
+            rhs.value,
+            rhs.da,
+            rhs.active_a,
+            v,
+        );
+        let (db, ab) = pow_grad_dir(
+            self.value,
+            self.db,
+            self.active_b,
+            rhs.value,
+            rhs.db,
+            rhs.active_b,
+            v,
+        );
+        Self {
+            value: v,
+            da,
+            db,
+            active_a: aa,
+            active_b: ab,
+        }
+    }
+
+    fn call_unary(func: BuiltinFunc, a: Self) -> Self {
+        match func {
+            BuiltinFunc::Sin => {
+                let (s, c) = a.value.sin_cos();
+                chain_grad(a, s, c)
+            }
+            BuiltinFunc::Cos => {
+                let (s, c) = a.value.sin_cos();
+                chain_grad(a, c, -s)
+            }
+            BuiltinFunc::Tan => {
+                let (s, c) = a.value.sin_cos();
+                chain_grad(a, s / c, 1.0 / (c * c))
+            }
+            BuiltinFunc::Cot => {
+                let (s, c) = a.value.sin_cos();
+                chain_grad(a, c / s, -1.0 / (s * s))
+            }
+            BuiltinFunc::Sec => {
+                let (s, c) = a.value.sin_cos();
+                let sec = 1.0 / c;
+                chain_grad(a, sec, sec * (s / c))
+            }
+            BuiltinFunc::Csc => {
+                let (s, c) = a.value.sin_cos();
+                let csc = 1.0 / s;
+                chain_grad(a, csc, -csc * (c / s))
+            }
+            BuiltinFunc::Asin => {
+                let v = a.value.asin();
+                let g1 = 1.0 / (1.0 - a.value * a.value).sqrt();
+                chain_grad(a, v, g1)
+            }
+            BuiltinFunc::Acos => {
+                let v = a.value.acos();
+                let g1 = -1.0 / (1.0 - a.value * a.value).sqrt();
+                chain_grad(a, v, g1)
+            }
+            BuiltinFunc::Atan => {
+                let v = a.value.atan();
+                let g1 = 1.0 / (1.0 + a.value * a.value);
+                chain_grad(a, v, g1)
+            }
+            BuiltinFunc::Sinh => chain_grad(a, a.value.sinh(), a.value.cosh()),
+            BuiltinFunc::Cosh => chain_grad(a, a.value.cosh(), a.value.sinh()),
+            BuiltinFunc::Tanh => {
+                let th = a.value.tanh();
+                let ch = a.value.cosh();
+                chain_grad(a, th, 1.0 / (ch * ch))
+            }
+            BuiltinFunc::Ln => chain_grad(a, a.value.ln(), 1.0 / a.value),
+            BuiltinFunc::Log | BuiltinFunc::Log10 => {
+                chain_grad(a, a.value.log10(), std::f64::consts::LOG10_E / a.value)
+            }
+            BuiltinFunc::Log2 => chain_grad(a, a.value.log2(), std::f64::consts::LOG2_E / a.value),
+            BuiltinFunc::Exp => {
+                let e = a.value.exp();
+                chain_grad(a, e, e)
+            }
+            BuiltinFunc::Sqrt => {
+                if a.value.is_nan() || a.value < 0.0 {
+                    return Self::nan(a.active_a, a.active_b);
+                }
+                if a.value == 0.0 {
+                    let da = if !a.active_a {
+                        0.0
+                    } else if a.da != 0.0 {
+                        (0.5 * a.da) / 0.0
+                    } else {
+                        f64::NAN
+                    };
+                    let db = if !a.active_b {
+                        0.0
+                    } else if a.db != 0.0 {
+                        (0.5 * a.db) / 0.0
+                    } else {
+                        f64::NAN
+                    };
+                    return Self {
+                        value: 0.0,
+                        da,
+                        db,
+                        active_a: a.active_a,
+                        active_b: a.active_b,
+                    };
+                }
+                let r = a.value.sqrt();
+                chain_grad(a, r, 0.5 / r)
+            }
+            BuiltinFunc::Cbrt => {
+                if a.value.is_nan() {
+                    return Self::nan(a.active_a, a.active_b);
+                }
+                if a.value == 0.0 {
+                    let da = if !a.active_a {
+                        0.0
+                    } else if a.da != 0.0 {
+                        a.da / 0.0
+                    } else {
+                        f64::NAN
+                    };
+                    let db = if !a.active_b {
+                        0.0
+                    } else if a.db != 0.0 {
+                        a.db / 0.0
+                    } else {
+                        f64::NAN
+                    };
+                    return Self {
+                        value: 0.0,
+                        da,
+                        db,
+                        active_a: a.active_a,
+                        active_b: a.active_b,
+                    };
+                }
+                let r = a.value.cbrt();
+                chain_grad(a, r, 1.0 / (3.0 * r * r))
+            }
+            BuiltinFunc::Abs => {
+                if a.value.is_nan() {
+                    Self::nan(a.active_a, a.active_b)
+                } else if a.value > 0.0 {
+                    a
+                } else if a.value < 0.0 {
+                    a.neg()
+                } else {
+                    Self {
+                        value: 0.0,
+                        da: if a.active_a { f64::NAN } else { 0.0 },
+                        db: if a.active_b { f64::NAN } else { 0.0 },
+                        active_a: a.active_a,
+                        active_b: a.active_b,
+                    }
+                }
+            }
+            BuiltinFunc::Floor => {
+                if a.value.is_nan() {
+                    return Self::nan(a.active_a, a.active_b);
+                }
+                let v = a.value.floor();
+                let is_int = a.value.fract() == 0.0;
+                Self {
+                    value: v,
+                    da: if is_int && a.active_a { f64::NAN } else { 0.0 },
+                    db: if is_int && a.active_b { f64::NAN } else { 0.0 },
+                    active_a: a.active_a,
+                    active_b: a.active_b,
+                }
+            }
+            BuiltinFunc::Ceil => {
+                if a.value.is_nan() {
+                    return Self::nan(a.active_a, a.active_b);
+                }
+                let v = a.value.ceil();
+                let is_int = a.value.fract() == 0.0;
+                Self {
+                    value: v,
+                    da: if is_int && a.active_a { f64::NAN } else { 0.0 },
+                    db: if is_int && a.active_b { f64::NAN } else { 0.0 },
+                    active_a: a.active_a,
+                    active_b: a.active_b,
+                }
+            }
+            BuiltinFunc::Sign => {
+                if a.value.is_nan() {
+                    return Self::nan(a.active_a, a.active_b);
+                }
+                let v = f64::call_unary(BuiltinFunc::Sign, a.value);
+                let is_zero = a.value == 0.0;
+                Self {
+                    value: v,
+                    da: if is_zero && a.active_a { f64::NAN } else { 0.0 },
+                    db: if is_zero && a.active_b { f64::NAN } else { 0.0 },
+                    active_a: a.active_a,
+                    active_b: a.active_b,
+                }
+            }
+            BuiltinFunc::Atan2 | BuiltinFunc::Min | BuiltinFunc::Max | BuiltinFunc::Pow => {
+                Self::nan(a.active_a, a.active_b)
+            }
+        }
+    }
+
+    fn call_binary(func: BuiltinFunc, a: Self, b: Self) -> Self {
+        let active_a = a.active_a || b.active_a;
+        let active_b = a.active_b || b.active_b;
+        match func {
+            BuiltinFunc::Atan2 => {
+                let v = a.value.atan2(b.value);
+                if v.is_nan() {
+                    return Self::nan(active_a, active_b);
+                }
+                if !active_a && !active_b {
+                    return Self::constant(v);
+                }
+                let r2 = a.value * a.value + b.value * b.value;
+                if r2 == 0.0 {
+                    return Self::nan(active_a, active_b);
+                }
+                let da = if active_a {
+                    (b.value * a.da - a.value * b.da) / r2
+                } else {
+                    0.0
+                };
+                let db = if active_b {
+                    (b.value * a.db - a.value * b.db) / r2
+                } else {
+                    0.0
+                };
+                Self {
+                    value: v,
+                    da,
+                    db,
+                    active_a,
+                    active_b,
+                }
+            }
+            BuiltinFunc::Min => match (a.value.is_nan(), b.value.is_nan()) {
+                (true, true) => Self::nan(active_a, active_b),
+                (true, false) => b,
+                (false, true) => a,
+                (false, false) => {
+                    if a.value < b.value {
+                        a
+                    } else if b.value < a.value {
+                        b
+                    } else {
+                        join_equal_minmax_grad(a, b)
+                    }
+                }
+            },
+            BuiltinFunc::Max => match (a.value.is_nan(), b.value.is_nan()) {
+                (true, true) => Self::nan(active_a, active_b),
+                (true, false) => b,
+                (false, true) => a,
+                (false, false) => {
+                    if a.value > b.value {
+                        a
+                    } else if b.value > a.value {
+                        b
+                    } else {
+                        join_equal_minmax_grad(a, b)
+                    }
+                }
+            },
+            BuiltinFunc::Pow => a.pow(b),
+            _ => Self::nan(active_a, active_b),
+        }
+    }
+}
