@@ -68,16 +68,7 @@ export interface DslPreset {
 }
 
 export interface GalleryDataset {
-  highSchool12: CardMeta[];
-  disciplines12: CardMeta[];
-  calculus26: CardMeta[];
-  mathSuite16: CardMeta[];
-  geometryTeaching10: CardMeta[];
-  stemShowcase8: CardMeta[];
-  calculus: CardMeta[];
-  subjects: CardMeta[];
-  interactive: CardMeta[];
-  golden: CardMeta[];
+  getGroup: (key: GalleryGroupKey) => CardMeta[];
   presets: DslPreset[];
 }
 
@@ -264,21 +255,51 @@ interface JsonlBenchmarkRow {
   dsl: string;
 }
 
-function buildJsonlCards(runtime: FigraRuntime, raw: string): CardMeta[] {
-  const out: CardMeta[] = [];
+interface ParsedBenchmarkRow extends JsonlBenchmarkRow {
+  title: string | LocalizedText;
+}
+
+type JsonlGroupKey =
+  | 'highSchool12'
+  | 'disciplines12'
+  | 'calculus26'
+  | 'mathSuite16'
+  | 'geometryTeaching10'
+  | 'stemShowcase8';
+
+const STATIC_GROUPS: Partial<Record<GalleryGroupKey, CardMeta[]>> = {
+  calculus: CALCULUS_FIGURES,
+  subjects: SUBJECT_FIGURES,
+  interactive: INTERACTIVE_FIGURES,
+  golden: GOLDEN_FIGURES,
+};
+
+function parseJsonlRows(raw: string): ParsedBenchmarkRow[] {
+  const out: ParsedBenchmarkRow[] = [];
   for (const line of raw.split('\n')) {
     const trimmed = line.trim();
     if (!trimmed) continue;
     const row = JSON.parse(trimmed) as JsonlBenchmarkRow;
+    const enTitle = row.subject ?? row.id;
+    const zhTitle = BENCHMARK_TITLES_ZH[row.id];
+    out.push({
+      ...row,
+      title: zhTitle ? { en: enTitle, zh: zhTitle } : enTitle,
+    });
+  }
+  return out;
+}
+
+function buildJsonlCards(runtime: FigraRuntime, rows: ParsedBenchmarkRow[]): CardMeta[] {
+  const out: CardMeta[] = [];
+  for (const row of rows) {
     const audited = runtime.wasm.auditDsl(row.dsl);
     if (!audited.compile.ok || !audited.compile.scene) continue;
     const scene = audited.compile.scene;
     const isInteractive = Boolean(scene.camera3d || extractParams(scene).length > 0);
-    const enTitle = row.subject ?? row.id;
-    const zhTitle = BENCHMARK_TITLES_ZH[row.id];
     out.push({
       id: row.id,
-      title: zhTitle ? { en: enTitle, zh: zhTitle } : enTitle,
+      title: row.title,
       interactive: isInteractive,
       dsl: row.dsl,
       qualityStatus: audited.quality?.status,
@@ -339,36 +360,45 @@ const FEATURED_ORDER = [
 ];
 
 export function buildGalleryDataset(runtime: FigraRuntime): GalleryDataset {
-  const highSchool12 = buildJsonlCards(runtime, highSchool12Raw);
-  const disciplines12 = buildJsonlCards(runtime, disciplines12Raw);
-  const calculus26 = buildJsonlCards(runtime, calculus26Raw);
-  const mathSuite16 = buildJsonlCards(runtime, mathSuite16Raw);
-  const geometryTeaching10 = buildJsonlCards(runtime, geometryTeaching10Raw);
-  const stemShowcase8 = [
-    ...buildJsonlCards(runtime, stemShowcase8Raw),
-    ...buildJsonlCards(runtime, stemV03Raw),
+  const highSchool12Rows = parseJsonlRows(highSchool12Raw);
+  const disciplines12Rows = parseJsonlRows(disciplines12Raw);
+  const calculus26Rows = parseJsonlRows(calculus26Raw);
+  const mathSuite16Rows = parseJsonlRows(mathSuite16Raw);
+  const geometryTeaching10Rows = parseJsonlRows(geometryTeaching10Raw);
+  const stemShowcase8Rows = [
+    ...parseJsonlRows(stemShowcase8Raw),
+    ...parseJsonlRows(stemV03Raw),
   ];
 
-  const cardById = new Map<string, CardMeta>();
-  for (const card of [
-    ...highSchool12,
-    ...disciplines12,
-    ...calculus26,
-    ...stemShowcase8,
-    ...mathSuite16,
-    ...geometryTeaching10,
+  const jsonlGroupRows: Record<JsonlGroupKey, ParsedBenchmarkRow[]> = {
+    highSchool12: highSchool12Rows,
+    disciplines12: disciplines12Rows,
+    calculus26: calculus26Rows,
+    mathSuite16: mathSuite16Rows,
+    geometryTeaching10: geometryTeaching10Rows,
+    stemShowcase8: stemShowcase8Rows,
+  };
+
+  const rowById = new Map<string, ParsedBenchmarkRow>();
+  for (const row of [
+    ...highSchool12Rows,
+    ...disciplines12Rows,
+    ...calculus26Rows,
+    ...stemShowcase8Rows,
+    ...mathSuite16Rows,
+    ...geometryTeaching10Rows,
   ]) {
-    cardById.set(card.id, card);
+    rowById.set(row.id, row);
   }
 
   const featuredCards: DslPreset[] = FEATURED_ORDER.flatMap((id) => {
-    const card = cardById.get(id);
-    if (!card?.dsl) return [];
+    const row = rowById.get(id);
+    if (!row?.dsl) return [];
     return [
       {
-        id: card.id,
-        name: card.title,
-        source: card.dsl,
+        id: row.id,
+        name: row.title,
+        source: row.dsl,
         category: 'featured' as const,
         featured: true,
         featuredLabel: FEATURED_BADGES[id],
@@ -377,34 +407,42 @@ export function buildGalleryDataset(runtime: FigraRuntime): GalleryDataset {
   });
 
   const seenIds = new Set<string>([...TEACHING_PRESETS, ...featuredCards].map((p) => p.id));
-  const mapGroup = (cards: CardMeta[], category: PresetCategory): DslPreset[] =>
-    cards.flatMap((card) => {
-      if (!card.dsl || seenIds.has(card.id)) return [];
-      seenIds.add(card.id);
-      return [{ id: card.id, name: card.title, source: card.dsl, category }];
+  const mapGroup = (rows: ParsedBenchmarkRow[], category: PresetCategory): DslPreset[] =>
+    rows.flatMap((row) => {
+      if (!row.dsl || seenIds.has(row.id)) return [];
+      seenIds.add(row.id);
+      return [{ id: row.id, name: row.title, source: row.dsl, category }];
     });
 
   const presets: DslPreset[] = [
     ...TEACHING_PRESETS,
     ...featuredCards,
-    ...mapGroup(highSchool12, 'high_school'),
-    ...mapGroup(disciplines12, 'disciplines'),
-    ...mapGroup(stemShowcase8, 'stem'),
-    ...mapGroup(mathSuite16, 'math'),
-    ...mapGroup(geometryTeaching10, 'geometry'),
+    ...mapGroup(highSchool12Rows, 'high_school'),
+    ...mapGroup(disciplines12Rows, 'disciplines'),
+    ...mapGroup(stemShowcase8Rows, 'stem'),
+    ...mapGroup(mathSuite16Rows, 'math'),
+    ...mapGroup(geometryTeaching10Rows, 'geometry'),
   ];
 
+  const groupCache = new Map<GalleryGroupKey, CardMeta[]>();
+
+  function getGroup(key: GalleryGroupKey): CardMeta[] {
+    const cached = groupCache.get(key);
+    if (cached) return cached;
+
+    const staticCards = STATIC_GROUPS[key];
+    if (staticCards) {
+      groupCache.set(key, staticCards);
+      return staticCards;
+    }
+
+    const cards = buildJsonlCards(runtime, jsonlGroupRows[key as JsonlGroupKey]);
+    groupCache.set(key, cards);
+    return cards;
+  }
+
   return {
-    highSchool12,
-    disciplines12,
-    calculus26,
-    mathSuite16,
-    geometryTeaching10,
-    stemShowcase8,
-    calculus: CALCULUS_FIGURES,
-    subjects: SUBJECT_FIGURES,
-    interactive: INTERACTIVE_FIGURES,
-    golden: GOLDEN_FIGURES,
+    getGroup,
     presets,
   };
 }

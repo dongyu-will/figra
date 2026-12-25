@@ -293,7 +293,7 @@ async function bootstrap(): Promise<void> {
     gridEl.className = 'gallery';
     galleryEl.appendChild(gridEl);
 
-    const list = dataset[currentGroup];
+    const list = dataset.getGroup(currentGroup);
     const cardsFrag = document.createDocumentFragment();
 
     for (const fig of list) {
