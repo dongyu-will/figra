@@ -1,6 +1,29 @@
 use std::slice;
+use std::sync::{Mutex, OnceLock};
 
-use crate::MAX_ABI_REQUEST_BYTES;
+use serde::Serialize;
+
+use crate::{FigraErrorInfo, FigraResp, MAX_ABI_REQUEST_BYTES, MathResp, SessionResp};
+
+/// Reusable linear-memory scratch buffer for WASM JSON responses.
+///
+/// Single-active-result lifetime: each packed `(ptr << 32) | len` returned by
+/// `figra_render_math`, `figra_render_dsl`, `figra_session_create`, or
+/// `figra_session_action` points into this buffer and remains valid until the
+/// next call returning a packed result. Calling `figra_dealloc` on the scratch
+/// pointer is a safe no-op.
+static SCRATCH_BUF: OnceLock<Mutex<Vec<u8>>> = OnceLock::new();
+
+fn scratch_buf() -> &'static Mutex<Vec<u8>> {
+    SCRATCH_BUF.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+fn is_scratch_ptr(ptr: u32) -> bool {
+    let buf = scratch_buf()
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    buf.capacity() > 0 && (buf.as_ptr() as usize as u32) == ptr
+}
 
 #[unsafe(no_mangle)]
 pub extern "C" fn figra_alloc(len: u32) -> u32 {
@@ -13,15 +36,19 @@ pub extern "C" fn figra_alloc(len: u32) -> u32 {
 
 /// # Safety
 /// `ptr` and `len` must match an active allocation returned by `figra_alloc`
-/// or a packed result pointer from `figra_render_math` / `figra_render_dsl`,
-/// and must not be freed more than once.
+/// or a packed result pointer from `figra_render_math` / `figra_render_dsl` /
+/// `figra_session_create` / `figra_session_action`, and must not be freed more
+/// than once.
+///
+/// Packed result pointers reference the reusable scratch buffer (single-active-result
+/// lifetime) and are safely ignored by `figra_dealloc`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn figra_dealloc(ptr: u32, len: u32) {
-    if ptr == 0 || len == 0 {
+    if ptr == 0 || len == 0 || is_scratch_ptr(ptr) {
         return;
     }
     let slice_ptr = std::ptr::slice_from_raw_parts_mut(ptr as usize as *mut u8, len as usize);
-    // SAFETY: Caller guarantees `(ptr, len)` came from `figra_alloc` or `pack_bytes` (`into_boxed_slice`).
+    // SAFETY: Caller guarantees `(ptr, len)` came from `figra_alloc` (`into_boxed_slice`).
     unsafe {
         drop(Box::from_raw(slice_ptr));
     }
@@ -44,13 +71,20 @@ unsafe fn read_input(ptr: u32, len: u32) -> Result<&'static str, String> {
     std::str::from_utf8(bytes).map_err(|e| format!("invalid UTF-8 input: {e}"))
 }
 
-fn pack_bytes(out: String) -> u64 {
-    let boxed = out.into_bytes().into_boxed_slice();
-    let len = boxed.len() as u32;
+fn pack_json<T: Serialize>(value: &T, fallback_err: &[u8]) -> u64 {
+    let mut buf = scratch_buf()
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    buf.clear();
+    if serde_json::to_writer(&mut *buf, value).is_err() {
+        buf.clear();
+        buf.extend_from_slice(fallback_err);
+    }
+    let len = buf.len() as u32;
     let ptr = if len == 0 {
         0
     } else {
-        Box::into_raw(boxed) as *mut u8 as usize as u32
+        buf.as_ptr() as usize as u32
     };
     ((ptr as u64) << 32) | (len as u64)
 }
@@ -60,11 +94,19 @@ fn pack_bytes(out: String) -> u64 {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn figra_render_math(ptr: u32, len: u32) -> u64 {
     // SAFETY: Forwarded from caller's contract on `(ptr, len)`.
-    let out = match unsafe { read_input(ptr, len) } {
-        Ok(input) => crate::render_math_json(input),
-        Err(msg) => crate::serialize_math_error(&msg),
+    let resp = match unsafe { read_input(ptr, len) } {
+        Ok(input) => crate::render_math_resp(input),
+        Err(msg) => MathResp {
+            ok: false,
+            error: Some(msg),
+            font_size: 14.0,
+            width: 0.0,
+            ascent: 0.0,
+            descent: 0.0,
+            items: Vec::new(),
+        },
     };
-    pack_bytes(out)
+    pack_json(&resp, br#"{"ok":false,"error":"serialize failed"}"#)
 }
 
 /// # Safety
@@ -72,11 +114,33 @@ pub unsafe extern "C" fn figra_render_math(ptr: u32, len: u32) -> u64 {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn figra_render_dsl(ptr: u32, len: u32) -> u64 {
     // SAFETY: Forwarded from caller's contract on `(ptr, len)`.
-    let out = match unsafe { read_input(ptr, len) } {
-        Ok(input) => crate::render_dsl_json(input),
-        Err(msg) => crate::serialize_dsl_error("E_RESOURCE_LIMIT", &msg),
+    let resp = match unsafe { read_input(ptr, len) } {
+        Ok(input) => crate::render_dsl_resp(input),
+        Err(msg) => FigraResp {
+            ok: false,
+            errors: vec![FigraErrorInfo {
+                line: 1,
+                code: "E_RESOURCE_LIMIT".to_owned(),
+                message: msg,
+                hint: None,
+            }],
+            width: 0.0,
+            height: 0.0,
+            background: None,
+            plot_clip_rect: None,
+            items: Vec::new(),
+            math_table: Vec::new(),
+            meta: crate::FigraMeta {
+                has_3d: false,
+                param_count: 0,
+                step_count: 0,
+            },
+        },
     };
-    pack_bytes(out)
+    pack_json(
+        &resp,
+        br#"{"ok":false,"errors":[{"line":1,"message":"serialize failed"}]}"#,
+    )
 }
 
 /// # Safety
@@ -84,11 +148,26 @@ pub unsafe extern "C" fn figra_render_dsl(ptr: u32, len: u32) -> u64 {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn figra_session_create(ptr: u32, len: u32) -> u64 {
     // SAFETY: Forwarded from caller's contract on `(ptr, len)`.
-    let out = match unsafe { read_input(ptr, len) } {
-        Ok(input) => crate::session_create_json(input),
-        Err(msg) => crate::serialize_session_error("E_RESOURCE_LIMIT", &msg),
+    let resp = match unsafe { read_input(ptr, len) } {
+        Ok(input) => crate::session_create_resp(input),
+        Err(msg) => SessionResp {
+            ok: false,
+            handle: 0,
+            errors: vec![FigraErrorInfo {
+                line: 1,
+                code: "E_RESOURCE_LIMIT".to_owned(),
+                message: msg,
+                hint: None,
+            }],
+            render: None,
+            state: None,
+            hit: None,
+        },
     };
-    pack_bytes(out)
+    pack_json(
+        &resp,
+        br#"{"ok":false,"errors":[{"line":1,"code":"E_SERIALIZE","message":"serialize failed"}]}"#,
+    )
 }
 
 /// # Safety
@@ -96,11 +175,26 @@ pub unsafe extern "C" fn figra_session_create(ptr: u32, len: u32) -> u64 {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn figra_session_action(ptr: u32, len: u32) -> u64 {
     // SAFETY: Forwarded from caller's contract on `(ptr, len)`.
-    let out = match unsafe { read_input(ptr, len) } {
-        Ok(input) => crate::session_action_json(input),
-        Err(msg) => crate::serialize_session_error("E_RESOURCE_LIMIT", &msg),
+    let resp = match unsafe { read_input(ptr, len) } {
+        Ok(input) => crate::session_action_resp(input),
+        Err(msg) => SessionResp {
+            ok: false,
+            handle: 0,
+            errors: vec![FigraErrorInfo {
+                line: 1,
+                code: "E_RESOURCE_LIMIT".to_owned(),
+                message: msg,
+                hint: None,
+            }],
+            render: None,
+            state: None,
+            hit: None,
+        },
     };
-    pack_bytes(out)
+    pack_json(
+        &resp,
+        br#"{"ok":false,"errors":[{"line":1,"code":"E_SERIALIZE","message":"serialize failed"}]}"#,
+    )
 }
 
 #[unsafe(no_mangle)]

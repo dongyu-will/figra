@@ -25,8 +25,17 @@ interface FigraWasmExports {
   figra_session_set_viewport(handle: number, ptr: number, len: number): bigint;
   figra_session_set_theme(handle: number, themeCode: number): number;
   figra_session_set_param(handle: number, ptr: number, len: number): bigint;
+  figra_session_set_param_raw?(handle: number, idPtr: number, idLen: number, value: number): number;
   figra_session_set_free_point(handle: number, ptr: number, len: number): bigint;
+  figra_session_set_free_point_raw?(
+    handle: number,
+    idPtr: number,
+    idLen: number,
+    x: number,
+    y: number,
+  ): number;
   figra_session_render(handle: number): bigint;
+  figra_session_export_svg?(handle: number, ptr: number, len: number): bigint;
   figra_session_hit_test(handle: number, x: number, y: number, radiusPx: number): bigint;
   figra_session_hit_test_filtered?(
     handle: number,
@@ -37,6 +46,12 @@ interface FigraWasmExports {
   ): bigint;
   figra_session_destroy(handle: number): void;
   figra_session_set_camera3d(handle: number, ptr: number, len: number): bigint;
+  figra_session_set_camera3d_raw?(
+    handle: number,
+    yawDeg: number,
+    pitchDeg: number,
+    zoom: number,
+  ): number;
   figra_session_set_node_visible?(handle: number, ptr: number, len: number): bigint;
   figra_session_reset_visibility?(handle: number): bigint;
   figra_session_set_highlighted_nodes?(handle: number, ptr: number, len: number): bigint;
@@ -49,6 +64,12 @@ interface FigraWasmExports {
   figra_render_storyboard_svg?(ptr: number, len: number): bigint;
   figra_storyboard_create?(ptr: number, len: number): bigint;
   figra_storyboard_push_frame?(handle: number, ptr: number, len: number): bigint;
+  figra_storyboard_push_session_frame?(
+    storyboardHandle: number,
+    sessionHandle: number,
+    ptr: number,
+    len: number,
+  ): bigint;
   figra_storyboard_finish?(handle: number): bigint;
   figra_storyboard_destroy?(handle: number): void;
   figra_latex_to_unicode?(ptr: number, len: number): bigint;
@@ -112,6 +133,14 @@ export class FigraSession {
 
   setParam(id: string, value: number): void {
     const h = this.ensureActive();
+    const rawFn = this.wasm._exports.figra_session_set_param_raw;
+    if (rawFn) {
+      const ok = this.wasm._withUtf8Bytes(id, (p, l) => rawFn(h, p, l, value));
+      if (ok === 0) {
+        throw new Error(`Failed to set param "${id}" on session handle ${h}`);
+      }
+      return;
+    }
     this.wasm._callJsonWithBytes<boolean>(
       (p, l) => this.wasm._exports.figra_session_set_param(h, p, l),
       { id, value },
@@ -120,6 +149,14 @@ export class FigraSession {
 
   setFreePoint(id: string, x: number, y: number): void {
     const h = this.ensureActive();
+    const rawFn = this.wasm._exports.figra_session_set_free_point_raw;
+    if (rawFn) {
+      const ok = this.wasm._withUtf8Bytes(id, (p, l) => rawFn(h, p, l, x, y));
+      if (ok === 0) {
+        throw new Error(`Failed to set free point "${id}" on session handle ${h}`);
+      }
+      return;
+    }
     this.wasm._callJsonWithBytes<boolean>(
       (p, l) => this.wasm._exports.figra_session_set_free_point(h, p, l),
       { id, x, y },
@@ -128,9 +165,57 @@ export class FigraSession {
 
   setCamera3D(yawDeg: number, pitchDeg: number, zoom: number): void {
     const h = this.ensureActive();
+    const rawFn = this.wasm._exports.figra_session_set_camera3d_raw;
+    if (rawFn) {
+      const ok = rawFn(h, yawDeg, pitchDeg, zoom);
+      if (ok === 0) {
+        throw new Error(`Failed to set camera3d on session handle ${h}`);
+      }
+      return;
+    }
     this.wasm._callJsonWithBytes<boolean>(
       (p, l) => this.wasm._exports.figra_session_set_camera3d(h, p, l),
       { yaw_deg: yawDeg, pitch_deg: pitchDeg, zoom },
+    );
+  }
+
+  _getActiveHandle(): number | null {
+    return this.disposed || this.handle === 0 ? null : this.handle;
+  }
+
+  _getWasm(): FigraWasm {
+    return this.wasm;
+  }
+
+  _belongsTo(wasm: FigraWasm): boolean {
+    return this.wasm === wasm;
+  }
+
+  supportsDirectSvgExport(): boolean {
+    return (
+      !this.disposed &&
+      this.handle !== 0 &&
+      typeof this.wasm._exports.figra_session_export_svg === 'function'
+    );
+  }
+
+  exportSvg(payload: {
+    title?: string;
+    background?: boolean;
+    labels?: 'all' | 'axes' | 'none';
+    raw_latex?: boolean;
+    id_prefix?: string;
+    label_overrides?: Record<number, string>;
+  }): string {
+    const fn = this.wasm._exports.figra_session_export_svg;
+    if (!fn) {
+      throw new Error('This WASM build does not support `figra_session_export_svg`');
+    }
+    const h = this.ensureActive();
+    return this.wasm._callJsonWithBytes<string>(
+      (p, l) => fn(h, p, l),
+      payload,
+      MAX_WASM_SVG_INPUT_BYTES,
     );
   }
 
@@ -323,7 +408,7 @@ export class FigraWasm {
     }
   }
 
-  _callRawText<T>(fn: (ptr: number, len: number) => bigint, text: string): T {
+  _withUtf8Bytes<T>(text: string, fn: (ptr: number, len: number) => T): T {
     const bytes = encoder.encode(text);
     if (bytes.length > MAX_WASM_INPUT_BYTES) {
       throw new Error(`input payload ${bytes.length} bytes exceeds limit (${MAX_WASM_INPUT_BYTES})`);
@@ -333,12 +418,16 @@ export class FigraWasm {
       if (bytes.length > 0) {
         new Uint8Array(this._exports.memory.buffer, ptr, bytes.length).set(bytes);
       }
-      return this._decodePacked<T>(fn(ptr, bytes.length));
+      return fn(ptr, bytes.length);
     } finally {
       if (bytes.length > 0 && ptr !== 0) {
         this._exports.dealloc(ptr, bytes.length);
       }
     }
+  }
+
+  _callRawText<T>(fn: (ptr: number, len: number) => bigint, text: string): T {
+    return this._withUtf8Bytes(text, (ptr, len) => this._decodePacked<T>(fn(ptr, len)));
   }
 
   compileDsl(source: string): SceneJson {
@@ -429,6 +518,7 @@ export class FigraWasm {
       title?: string | null;
       display_list: DisplayList;
       label_overrides?: Record<number, string>;
+      session?: FigraSession;
     }>;
     columns?: number;
     gap_px?: number;
@@ -444,6 +534,7 @@ export class FigraWasm {
   }): string {
     const createFn = this._exports.figra_storyboard_create;
     const pushFn = this._exports.figra_storyboard_push_frame;
+    const pushSessionFn = this._exports.figra_storyboard_push_session_frame;
     const finishFn = this._exports.figra_storyboard_finish;
     const destroyFn = this._exports.figra_storyboard_destroy;
     if (createFn && pushFn && finishFn && destroyFn) {
@@ -451,11 +542,35 @@ export class FigraWasm {
       let handle = this._callJsonWithBytes<number>((p, l) => createFn(p, l), initOptions);
       try {
         for (const frame of frames) {
-          this._callJsonWithBytes<boolean>(
-            (p, l) => pushFn(handle, p, l),
-            frame,
-            MAX_WASM_SVG_INPUT_BYTES,
-          );
+          const sessionHandle =
+            pushSessionFn &&
+            frame.session &&
+            typeof frame.session._belongsTo === 'function' &&
+            frame.session._belongsTo(this)
+              ? frame.session._getActiveHandle()
+              : null;
+          if (sessionHandle !== null && pushSessionFn) {
+            this._callJsonWithBytes<boolean>(
+              (p, l) => pushSessionFn(handle, sessionHandle, p, l),
+              {
+                step: frame.step,
+                title: frame.title,
+                label_overrides: frame.label_overrides,
+              },
+              MAX_WASM_SVG_INPUT_BYTES,
+            );
+          } else {
+            this._callJsonWithBytes<boolean>(
+              (p, l) => pushFn(handle, p, l),
+              {
+                step: frame.step,
+                title: frame.title,
+                display_list: frame.display_list,
+                label_overrides: frame.label_overrides,
+              },
+              MAX_WASM_SVG_INPUT_BYTES,
+            );
+          }
         }
         const finishedHandle = handle;
         handle = 0;
@@ -471,7 +586,15 @@ export class FigraWasm {
     if (!fn) {
       throw new Error('This WASM build does not support `figra_render_storyboard_svg`');
     }
-    return this._callJsonWithBytes<string>((p, l) => fn(p, l), payload, MAX_WASM_SVG_INPUT_BYTES);
+    const wirePayload = {
+      ...payload,
+      frames: payload.frames.map(({ session: _session, ...rest }) => rest),
+    };
+    return this._callJsonWithBytes<string>(
+      (p, l) => fn(p, l),
+      wirePayload,
+      MAX_WASM_SVG_INPUT_BYTES,
+    );
   }
 
   latexToUnicode(latex: string): string {

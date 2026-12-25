@@ -87,8 +87,9 @@ pub struct AuditDslReq {
 }
 
 #[derive(Debug, Deserialize)]
-pub struct AuditSceneReq {
-    pub scene: serde_json::Value,
+pub struct AuditSceneReq<'a> {
+    #[serde(borrow)]
+    pub scene: &'a serde_json::value::RawValue,
     #[serde(default)]
     pub theme: Option<ThemeMode>,
     #[serde(default)]
@@ -131,11 +132,36 @@ pub struct RenderDisplayListSvgReq {
 }
 
 #[derive(Debug, Deserialize)]
+pub struct SessionExportSvgReq {
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default = "default_true")]
+    pub background: bool,
+    #[serde(default)]
+    pub labels: Option<LabelVisibilityReq>,
+    #[serde(default)]
+    pub raw_latex: bool,
+    #[serde(default)]
+    pub id_prefix: Option<String>,
+    #[serde(default)]
+    pub label_overrides: Option<HashMap<usize, String>>,
+}
+
+#[derive(Debug, Deserialize)]
 pub struct StoryboardFrameReq {
     pub step: u32,
     #[serde(default)]
     pub title: Option<String>,
     pub display_list: DisplayList,
+    #[serde(default)]
+    pub label_overrides: Option<HashMap<usize, String>>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct StoryboardSessionFrameReq {
+    pub step: u32,
+    #[serde(default)]
+    pub title: Option<String>,
     #[serde(default)]
     pub label_overrides: Option<HashMap<usize, String>>,
 }
@@ -210,6 +236,7 @@ enum Envelope<T> {
 struct SessionEntry {
     session: SceneSession,
     measurer: MapLabelMeasurer,
+    last_display_list: Option<DisplayList>,
 }
 
 #[derive(Default)]
@@ -319,6 +346,86 @@ fn serialize_err(msg: String) -> String {
         .unwrap_or_else(|_| r#"{"error":"serialization failure"}"#.to_owned())
 }
 
+fn serialize_result<T: Serialize>(res: Result<T, String>) -> String {
+    match res {
+        Ok(ok) => serialize_ok(ok),
+        Err(err) => serialize_err(err),
+    }
+}
+
+/// Reusable linear-memory scratch buffer for WASM JSON responses.
+///
+/// Single-active-result lifetime: each packed `(ptr << 32) | len` returned by a
+/// `figra_*` export points directly into this buffer and remains valid until the
+/// next `figra_*` call that writes a packed result. `figra_free_result` is a safe
+/// no-op retained for ABI compatibility.
+#[derive(Default)]
+struct ScratchBuffer(Vec<u8>);
+
+impl ScratchBuffer {
+    fn write_envelope_ok<T: Serialize>(&mut self, ok: &T) -> u64 {
+        self.0.clear();
+        if let Err(e) = serde_json::to_writer(&mut self.0, &Envelope::Ok { ok }) {
+            return self.write_envelope_err(&e.to_string());
+        }
+        self.pack_current()
+    }
+
+    fn write_envelope_err(&mut self, msg: &str) -> u64 {
+        self.0.clear();
+        if serde_json::to_writer(
+            &mut self.0,
+            &Envelope::<()>::Err {
+                error: msg.to_owned(),
+            },
+        )
+        .is_err()
+        {
+            self.0.clear();
+            self.0
+                .extend_from_slice(br#"{"error":"serialization failure"}"#);
+        }
+        self.pack_current()
+    }
+
+    fn pack_current(&self) -> u64 {
+        let len = self.0.len() as u32;
+        let ptr = if len == 0 {
+            0
+        } else {
+            self.0.as_ptr() as usize as u32
+        };
+        ((ptr as u64) << 32) | (len as u64)
+    }
+}
+
+static SCRATCH_BUF: OnceLock<Mutex<ScratchBuffer>> = OnceLock::new();
+
+fn scratch_buf() -> &'static Mutex<ScratchBuffer> {
+    SCRATCH_BUF.get_or_init(|| Mutex::new(ScratchBuffer::default()))
+}
+
+fn pack_ok<T: Serialize>(ok: &T) -> u64 {
+    let mut buf = scratch_buf()
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    buf.write_envelope_ok(ok)
+}
+
+fn pack_err(msg: &str) -> u64 {
+    let mut buf = scratch_buf()
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    buf.write_envelope_err(msg)
+}
+
+fn pack_result<T: Serialize>(res: Result<T, String>) -> u64 {
+    match res {
+        Ok(ok) => pack_ok(&ok),
+        Err(err) => pack_err(&err),
+    }
+}
+
 fn merge_metrics(measurer: &mut MapLabelMeasurer, items: Vec<MeasuredLabelInput>) {
     for m in items {
         measurer.insert(
@@ -333,31 +440,22 @@ fn merge_metrics(measurer: &mut MapLabelMeasurer, items: Vec<MeasuredLabelInput>
     }
 }
 
-pub fn session_create_json(req_json: &str) -> String {
-    if let Err(e) = check_input_bytes(req_json) {
-        return serialize_err(e);
-    }
-    let req: RenderSceneReq = match serde_json::from_str(req_json) {
-        Ok(r) => r,
-        Err(e) => return serialize_err(format!("invalid request JSON: {e}")),
-    };
-    if let Some(vp) = &req.viewport
-        && let Err(e) = figra_scene::validate_viewport(vp)
-    {
-        return serialize_err(e.to_string());
+fn session_create_inner(req_json: &str) -> Result<SessionCreated, String> {
+    check_input_bytes(req_json)?;
+    let req: RenderSceneReq =
+        serde_json::from_str(req_json).map_err(|e| format!("invalid request JSON: {e}"))?;
+    if let Some(vp) = &req.viewport {
+        figra_scene::validate_viewport(vp).map_err(|e| e.to_string())?;
     }
     if let Some(items) = &req.metrics
         && items.len() > MAX_METRICS_ENTRIES
     {
-        return serialize_err(format!(
+        return Err(format!(
             "metrics entry count {} exceeds limit ({MAX_METRICS_ENTRIES})",
             items.len()
         ));
     }
-    let compiled = match CompiledScene::compile(req.scene) {
-        Ok(c) => c,
-        Err(e) => return serialize_err(e.to_string()),
-    };
+    let compiled = CompiledScene::compile(req.scene).map_err(|e| e.to_string())?;
 
     let mut session = SceneSession::new(compiled);
     if let Some(vp) = req.viewport {
@@ -367,10 +465,7 @@ pub fn session_create_json(req_json: &str) -> String {
         session.set_theme(theme);
     }
 
-    let labels = match session.extract_labels() {
-        Ok(l) => l,
-        Err(e) => return serialize_err(e.to_string()),
-    };
+    let labels = session.extract_labels().map_err(|e| e.to_string())?;
 
     let mut measurer = MapLabelMeasurer::new();
     if let Some(items) = req.metrics {
@@ -378,55 +473,57 @@ pub fn session_create_json(req_json: &str) -> String {
     }
 
     let mut store = session_store().lock().unwrap();
-    let handle = match store.insert(SessionEntry { session, measurer }) {
-        Ok(h) => h,
-        Err(e) => return serialize_err(e),
-    };
-    serialize_ok(SessionCreated { handle, labels })
+    let handle = store.insert(SessionEntry {
+        session,
+        measurer,
+        last_display_list: None,
+    })?;
+    Ok(SessionCreated { handle, labels })
 }
 
-pub fn session_set_metrics_json(handle: u32, req_json: &str) -> String {
-    if let Err(e) = check_input_bytes(req_json) {
-        return serialize_err(e);
-    }
-    let items: Vec<MeasuredLabelInput> = match serde_json::from_str(req_json) {
-        Ok(r) => r,
-        Err(e) => return serialize_err(format!("invalid metrics JSON: {e}")),
-    };
+pub fn session_create_json(req_json: &str) -> String {
+    serialize_result(session_create_inner(req_json))
+}
+
+fn session_set_metrics_inner(handle: u32, req_json: &str) -> Result<bool, String> {
+    check_input_bytes(req_json)?;
+    let items: Vec<MeasuredLabelInput> =
+        serde_json::from_str(req_json).map_err(|e| format!("invalid metrics JSON: {e}"))?;
     if items.len() > MAX_METRICS_ENTRIES {
-        return serialize_err(format!(
+        return Err(format!(
             "metrics entry count {} exceeds limit ({MAX_METRICS_ENTRIES})",
             items.len()
         ));
     }
     let mut store = session_store().lock().unwrap();
     let Some(entry) = store.entries.get_mut(&handle) else {
-        return serialize_err(format!("invalid session handle {handle}"));
+        return Err(format!("invalid session handle {handle}"));
     };
     merge_metrics(&mut entry.measurer, items);
-    serialize_ok(true)
+    entry.last_display_list = None;
+    Ok(true)
+}
+
+pub fn session_set_metrics_json(handle: u32, req_json: &str) -> String {
+    serialize_result(session_set_metrics_inner(handle, req_json))
+}
+
+fn session_set_viewport_inner(handle: u32, req_json: &str) -> Result<Vec<LabelRequest>, String> {
+    check_input_bytes(req_json)?;
+    let vp: Viewport =
+        serde_json::from_str(req_json).map_err(|e| format!("invalid viewport JSON: {e}"))?;
+    figra_scene::validate_viewport(&vp).map_err(|e| e.to_string())?;
+    let mut store = session_store().lock().unwrap();
+    let Some(entry) = store.entries.get_mut(&handle) else {
+        return Err(format!("invalid session handle {handle}"));
+    };
+    entry.session.set_viewport(vp);
+    entry.last_display_list = None;
+    entry.session.extract_labels().map_err(|e| e.to_string())
 }
 
 pub fn session_set_viewport_json(handle: u32, req_json: &str) -> String {
-    if let Err(e) = check_input_bytes(req_json) {
-        return serialize_err(e);
-    }
-    let vp: Viewport = match serde_json::from_str(req_json) {
-        Ok(r) => r,
-        Err(e) => return serialize_err(format!("invalid viewport JSON: {e}")),
-    };
-    if let Err(e) = figra_scene::validate_viewport(&vp) {
-        return serialize_err(e.to_string());
-    }
-    let mut store = session_store().lock().unwrap();
-    let Some(entry) = store.entries.get_mut(&handle) else {
-        return serialize_err(format!("invalid session handle {handle}"));
-    };
-    entry.session.set_viewport(vp);
-    match entry.session.extract_labels() {
-        Ok(labels) => serialize_ok(labels),
-        Err(e) => serialize_err(e.to_string()),
-    }
+    serialize_result(session_set_viewport_inner(handle, req_json))
 }
 
 pub fn session_set_theme(handle: u32, theme_code: u32) -> u32 {
@@ -440,97 +537,161 @@ pub fn session_set_theme(handle: u32, theme_code: u32) -> u32 {
         return 0;
     };
     entry.session.set_theme(theme);
+    entry.last_display_list = None;
     1
 }
 
-pub fn session_set_param_json(handle: u32, req_json: &str) -> String {
-    let req: SetParamReq = match serde_json::from_str(req_json) {
-        Ok(r) => r,
-        Err(e) => return serialize_err(format!("invalid param JSON: {e}")),
-    };
+pub fn session_set_param_raw(handle: u32, id: &str, value: f64) -> u32 {
+    if id.is_empty() || !value.is_finite() {
+        return 0;
+    }
     let mut store = session_store().lock().unwrap();
     let Some(entry) = store.entries.get_mut(&handle) else {
-        return serialize_err(format!("invalid session handle {handle}"));
+        return 0;
     };
-    match entry.session.set_param(&NodeId(req.id), req.value) {
-        Ok(()) => serialize_ok(true),
-        Err(e) => serialize_err(e.to_string()),
+    match entry.session.set_param(&NodeId(id.to_owned()), value) {
+        Ok(()) => {
+            entry.last_display_list = None;
+            1
+        }
+        Err(_) => 0,
     }
+}
+
+pub fn session_set_free_point_raw(handle: u32, id: &str, x: f64, y: f64) -> u32 {
+    if id.is_empty() || !x.is_finite() || !y.is_finite() {
+        return 0;
+    }
+    let mut store = session_store().lock().unwrap();
+    let Some(entry) = store.entries.get_mut(&handle) else {
+        return 0;
+    };
+    match entry
+        .session
+        .set_point_drag(&NodeId(id.to_owned()), WorldPoint::new(x, y))
+    {
+        Ok(()) => {
+            entry.last_display_list = None;
+            1
+        }
+        Err(_) => 0,
+    }
+}
+
+pub fn session_set_camera3d_raw(handle: u32, yaw_deg: f64, pitch_deg: f64, zoom: f64) -> u32 {
+    if !yaw_deg.is_finite() || !pitch_deg.is_finite() || !zoom.is_finite() || zoom <= 0.0 {
+        return 0;
+    }
+    let mut store = session_store().lock().unwrap();
+    let Some(entry) = store.entries.get_mut(&handle) else {
+        return 0;
+    };
+    match entry.session.set_camera3d(yaw_deg, pitch_deg, zoom) {
+        Ok(()) => {
+            entry.last_display_list = None;
+            1
+        }
+        Err(_) => 0,
+    }
+}
+
+fn session_set_param_inner(handle: u32, req_json: &str) -> Result<bool, String> {
+    let req: SetParamReq =
+        serde_json::from_str(req_json).map_err(|e| format!("invalid param JSON: {e}"))?;
+    let mut store = session_store().lock().unwrap();
+    let Some(entry) = store.entries.get_mut(&handle) else {
+        return Err(format!("invalid session handle {handle}"));
+    };
+    entry
+        .session
+        .set_param(&NodeId(req.id), req.value)
+        .map_err(|e| e.to_string())?;
+    entry.last_display_list = None;
+    Ok(true)
+}
+
+pub fn session_set_param_json(handle: u32, req_json: &str) -> String {
+    serialize_result(session_set_param_inner(handle, req_json))
+}
+
+fn session_set_free_point_inner(handle: u32, req_json: &str) -> Result<bool, String> {
+    let req: SetFreePointReq =
+        serde_json::from_str(req_json).map_err(|e| format!("invalid point JSON: {e}"))?;
+    let mut store = session_store().lock().unwrap();
+    let Some(entry) = store.entries.get_mut(&handle) else {
+        return Err(format!("invalid session handle {handle}"));
+    };
+    entry
+        .session
+        .set_point_drag(&NodeId(req.id), WorldPoint::new(req.x, req.y))
+        .map_err(|e| e.to_string())?;
+    entry.last_display_list = None;
+    Ok(true)
 }
 
 pub fn session_set_free_point_json(handle: u32, req_json: &str) -> String {
-    let req: SetFreePointReq = match serde_json::from_str(req_json) {
-        Ok(r) => r,
-        Err(e) => return serialize_err(format!("invalid point JSON: {e}")),
-    };
+    serialize_result(session_set_free_point_inner(handle, req_json))
+}
+
+fn session_set_camera3d_inner(handle: u32, req_json: &str) -> Result<bool, String> {
+    let req: SetCamera3dReq =
+        serde_json::from_str(req_json).map_err(|e| format!("invalid camera3d JSON: {e}"))?;
     let mut store = session_store().lock().unwrap();
     let Some(entry) = store.entries.get_mut(&handle) else {
-        return serialize_err(format!("invalid session handle {handle}"));
+        return Err(format!("invalid session handle {handle}"));
     };
-    match entry
+    entry
         .session
-        .set_point_drag(&NodeId(req.id), WorldPoint::new(req.x, req.y))
-    {
-        Ok(()) => serialize_ok(true),
-        Err(e) => serialize_err(e.to_string()),
-    }
+        .set_camera3d(req.yaw_deg, req.pitch_deg, req.zoom)
+        .map_err(|e| e.to_string())?;
+    entry.last_display_list = None;
+    Ok(true)
 }
 
 pub fn session_set_camera3d_json(handle: u32, req_json: &str) -> String {
-    let req: SetCamera3dReq = match serde_json::from_str(req_json) {
-        Ok(r) => r,
-        Err(e) => return serialize_err(format!("invalid camera3d JSON: {e}")),
-    };
+    serialize_result(session_set_camera3d_inner(handle, req_json))
+}
+
+fn session_set_node_visible_inner(handle: u32, req_json: &str) -> Result<bool, String> {
+    check_input_bytes(req_json)?;
+    let req: SetNodeVisibleReq =
+        serde_json::from_str(req_json).map_err(|e| format!("invalid visibility JSON: {e}"))?;
     let mut store = session_store().lock().unwrap();
     let Some(entry) = store.entries.get_mut(&handle) else {
-        return serialize_err(format!("invalid session handle {handle}"));
+        return Err(format!("invalid session handle {handle}"));
     };
-    match entry
+    entry
         .session
-        .set_camera3d(req.yaw_deg, req.pitch_deg, req.zoom)
-    {
-        Ok(()) => serialize_ok(true),
-        Err(e) => serialize_err(e.to_string()),
-    }
+        .set_node_visible(&NodeId(req.id), req.visible)
+        .map_err(|e| e.to_string())?;
+    entry.last_display_list = None;
+    Ok(true)
 }
 
 pub fn session_set_node_visible_json(handle: u32, req_json: &str) -> String {
-    if let Err(e) = check_input_bytes(req_json) {
-        return serialize_err(e);
-    }
-    let req: SetNodeVisibleReq = match serde_json::from_str(req_json) {
-        Ok(r) => r,
-        Err(e) => return serialize_err(format!("invalid visibility JSON: {e}")),
-    };
+    serialize_result(session_set_node_visible_inner(handle, req_json))
+}
+
+fn session_reset_visibility_inner(handle: u32) -> Result<bool, String> {
     let mut store = session_store().lock().unwrap();
     let Some(entry) = store.entries.get_mut(&handle) else {
-        return serialize_err(format!("invalid session handle {handle}"));
+        return Err(format!("invalid session handle {handle}"));
     };
-    match entry.session.set_node_visible(&NodeId(req.id), req.visible) {
-        Ok(()) => serialize_ok(true),
-        Err(e) => serialize_err(e.to_string()),
-    }
+    entry.session.reset_visibility();
+    entry.last_display_list = None;
+    Ok(true)
 }
 
 pub fn session_reset_visibility_json(handle: u32) -> String {
-    let mut store = session_store().lock().unwrap();
-    let Some(entry) = store.entries.get_mut(&handle) else {
-        return serialize_err(format!("invalid session handle {handle}"));
-    };
-    entry.session.reset_visibility();
-    serialize_ok(true)
+    serialize_result(session_reset_visibility_inner(handle))
 }
 
-pub fn session_set_highlighted_nodes_json(handle: u32, req_json: &str) -> String {
-    if let Err(e) = check_input_bytes(req_json) {
-        return serialize_err(e);
-    }
-    let req: SetHighlightedNodesReq = match serde_json::from_str(req_json) {
-        Ok(r) => r,
-        Err(e) => return serialize_err(format!("invalid highlight JSON: {e}")),
-    };
+fn session_set_highlighted_nodes_inner(handle: u32, req_json: &str) -> Result<bool, String> {
+    check_input_bytes(req_json)?;
+    let req: SetHighlightedNodesReq =
+        serde_json::from_str(req_json).map_err(|e| format!("invalid highlight JSON: {e}"))?;
     if req.ids.len() > figra_scene::MAX_NODES {
-        return serialize_err(format!(
+        return Err(format!(
             "highlight node count {} exceeds limit ({})",
             req.ids.len(),
             figra_scene::MAX_NODES
@@ -538,51 +699,127 @@ pub fn session_set_highlighted_nodes_json(handle: u32, req_json: &str) -> String
     }
     let mut store = session_store().lock().unwrap();
     let Some(entry) = store.entries.get_mut(&handle) else {
-        return serialize_err(format!("invalid session handle {handle}"));
+        return Err(format!("invalid session handle {handle}"));
     };
     let ids = req.ids.into_iter().map(NodeId).collect();
-    match entry.session.set_highlighted_nodes(ids) {
-        Ok(()) => serialize_ok(true),
-        Err(e) => serialize_err(e.to_string()),
-    }
+    entry
+        .session
+        .set_highlighted_nodes(ids)
+        .map_err(|e| e.to_string())?;
+    entry.last_display_list = None;
+    Ok(true)
+}
+
+pub fn session_set_highlighted_nodes_json(handle: u32, req_json: &str) -> String {
+    serialize_result(session_set_highlighted_nodes_inner(handle, req_json))
+}
+
+fn session_set_active_step_inner(handle: u32, req_json: &str) -> Result<bool, String> {
+    check_input_bytes(req_json)?;
+    let req: SetActiveStepReq =
+        serde_json::from_str(req_json).map_err(|e| format!("invalid step JSON: {e}"))?;
+    let mut store = session_store().lock().unwrap();
+    let Some(entry) = store.entries.get_mut(&handle) else {
+        return Err(format!("invalid session handle {handle}"));
+    };
+    entry
+        .session
+        .set_active_step(req.step, req.auto_highlight)
+        .map_err(|e| e.to_string())?;
+    entry.last_display_list = None;
+    Ok(true)
 }
 
 pub fn session_set_active_step_json(handle: u32, req_json: &str) -> String {
-    if let Err(e) = check_input_bytes(req_json) {
-        return serialize_err(e);
-    }
-    let req: SetActiveStepReq = match serde_json::from_str(req_json) {
-        Ok(r) => r,
-        Err(e) => return serialize_err(format!("invalid step JSON: {e}")),
+    serialize_result(session_set_active_step_inner(handle, req_json))
+}
+
+fn session_get_teaching_state_inner(handle: u32) -> Result<figra_core::TeachingState, String> {
+    let store = session_store().lock().unwrap();
+    let Some(entry) = store.entries.get(&handle) else {
+        return Err(format!("invalid session handle {handle}"));
     };
-    let mut store = session_store().lock().unwrap();
-    let Some(entry) = store.entries.get_mut(&handle) else {
-        return serialize_err(format!("invalid session handle {handle}"));
-    };
-    match entry.session.set_active_step(req.step, req.auto_highlight) {
-        Ok(()) => serialize_ok(true),
-        Err(e) => serialize_err(e.to_string()),
-    }
+    Ok(entry.session.teaching_state())
 }
 
 pub fn session_get_teaching_state_json(handle: u32) -> String {
-    let store = session_store().lock().unwrap();
-    let Some(entry) = store.entries.get(&handle) else {
-        return serialize_err(format!("invalid session handle {handle}"));
-    };
-    serialize_ok(entry.session.teaching_state())
+    serialize_result(session_get_teaching_state_inner(handle))
 }
 
-pub fn session_render_json(handle: u32) -> String {
+fn with_session_render<R>(
+    handle: u32,
+    on_ok: impl FnOnce(&DisplayList) -> R,
+    on_err: impl FnOnce(String) -> R,
+) -> R {
     let mut store = session_store().lock().unwrap();
     let Some(entry) = store.entries.get_mut(&handle) else {
-        return serialize_err(format!("invalid session handle {handle}"));
+        return on_err(format!("invalid session handle {handle}"));
     };
     let measurer: &dyn LabelMeasurer = &entry.measurer;
     match entry.session.render(measurer) {
-        Ok(dl) => serialize_ok(dl),
-        Err(e) => serialize_err(e.to_string()),
+        Ok(dl) => {
+            entry.last_display_list = Some(dl);
+            on_ok(entry.last_display_list.as_ref().expect("just stored"))
+        }
+        Err(e) => on_err(e.to_string()),
     }
+}
+
+pub fn session_render_json(handle: u32) -> String {
+    with_session_render(handle, |dl| serialize_ok(dl), serialize_err)
+}
+
+fn session_export_svg_inner(handle: u32, req_json: &str) -> Result<String, String> {
+    check_input_bytes_limit(req_json, MAX_WASM_SVG_INPUT_BYTES)?;
+    let req: SessionExportSvgReq = serde_json::from_str(req_json)
+        .map_err(|e| format!("invalid session SVG export request JSON: {e}"))?;
+    let options = SvgOptions {
+        title: req.title,
+        background: req.background,
+        labels: req.labels.map(Into::into).unwrap_or(LabelVisibility::All),
+        label_mode: if req.raw_latex {
+            SvgLabelMode::RawLatex
+        } else {
+            SvgLabelMode::UnicodeText
+        },
+        id_prefix: req.id_prefix,
+        ..Default::default()
+    };
+    let mut store = session_store().lock().unwrap();
+    let Some(entry) = store.entries.get_mut(&handle) else {
+        return Err(format!("invalid session handle {handle}"));
+    };
+    if entry.last_display_list.is_none() {
+        let measurer: &dyn LabelMeasurer = &entry.measurer;
+        let dl = entry.session.render(measurer).map_err(|e| e.to_string())?;
+        entry.last_display_list = Some(dl);
+    }
+    let dl = entry.last_display_list.as_ref().expect("populated above");
+    Ok(render_display_list_svg_with_label_overrides(
+        dl,
+        &options,
+        req.label_overrides.as_ref(),
+    ))
+}
+
+pub fn session_export_svg_json(handle: u32, req_json: &str) -> String {
+    serialize_result(session_export_svg_inner(handle, req_json))
+}
+
+fn session_hit_test_filtered_inner(
+    handle: u32,
+    x: f64,
+    y: f64,
+    radius_px: f64,
+    include_labels: bool,
+) -> Result<Option<figra_core::HitResult>, String> {
+    let store = session_store().lock().unwrap();
+    let Some(entry) = store.entries.get(&handle) else {
+        return Err(format!("invalid session handle {handle}"));
+    };
+    Ok(entry
+        .session
+        .hit_test_filtered(ScreenPoint::new(x, y), radius_px, include_labels))
 }
 
 pub fn session_hit_test_json(handle: u32, x: f64, y: f64, radius_px: f64) -> String {
@@ -596,15 +833,13 @@ pub fn session_hit_test_filtered_json(
     radius_px: f64,
     include_labels: bool,
 ) -> String {
-    let store = session_store().lock().unwrap();
-    let Some(entry) = store.entries.get(&handle) else {
-        return serialize_err(format!("invalid session handle {handle}"));
-    };
-    serialize_ok(
-        entry
-            .session
-            .hit_test_filtered(ScreenPoint::new(x, y), radius_px, include_labels),
-    )
+    serialize_result(session_hit_test_filtered_inner(
+        handle,
+        x,
+        y,
+        radius_px,
+        include_labels,
+    ))
 }
 
 pub fn session_destroy(handle: u32) {
@@ -612,22 +847,21 @@ pub fn session_destroy(handle: u32) {
     store.entries.remove(&handle);
 }
 
-pub fn compile_dsl_json(dsl_source: &str) -> String {
-    if let Err(e) = check_input_bytes(dsl_source) {
-        return serialize_err(e);
-    }
-    match figra_dsl::compile_dsl(dsl_source) {
-        Ok(scene) => serialize_ok(scene),
-        Err(err) => serialize_err(err.formatted()),
-    }
+fn compile_dsl_inner(dsl_source: &str) -> Result<Scene, String> {
+    check_input_bytes(dsl_source)?;
+    figra_dsl::compile_dsl(dsl_source).map_err(|err| err.formatted())
 }
 
-fn run_scene_audit(
+pub fn compile_dsl_json(dsl_source: &str) -> String {
+    serialize_result(compile_dsl_inner(dsl_source))
+}
+
+fn run_scene_audit_returning_scene(
     scene: Scene,
     theme: Option<ThemeMode>,
     metrics: Option<Vec<MeasuredLabelInput>>,
-) -> AuditSceneResult {
-    match CompiledScene::compile(scene) {
+) -> (Scene, AuditSceneResult) {
+    match CompiledScene::compile_or_return(scene) {
         Ok(compiled) => {
             let mut session = SceneSession::new(compiled);
             if let Some(theme) = theme {
@@ -638,7 +872,7 @@ fn run_scene_audit(
                 merge_metrics(&mut map_measurer, items);
             }
             let measurer: &dyn LabelMeasurer = &map_measurer;
-            match session.render_with_quality(measurer) {
+            let result = match session.render_with_quality(measurer) {
                 Ok(res) => AuditSceneResult {
                     display_list: Some(res.display_list),
                     quality: Some(res.quality),
@@ -649,47 +883,59 @@ fn run_scene_audit(
                     quality: None,
                     runtime_error: Some(e.to_string()),
                 },
-            }
+            };
+            (session.into_scene(), result)
         }
-        Err(e) => AuditSceneResult {
-            display_list: None,
-            quality: None,
-            runtime_error: Some(e.to_string()),
-        },
+        Err(boxed) => {
+            let (scene, e) = *boxed;
+            (
+                scene,
+                AuditSceneResult {
+                    display_list: None,
+                    quality: None,
+                    runtime_error: Some(e.to_string()),
+                },
+            )
+        }
     }
 }
 
-pub fn audit_dsl_json(req_json: &str) -> String {
-    if let Err(e) = check_input_bytes(req_json) {
-        return serialize_err(e);
-    }
-    let req: AuditDslReq = match serde_json::from_str(req_json) {
-        Ok(r) => r,
-        Err(e) => return serialize_err(format!("invalid request JSON: {e}")),
-    };
+fn run_scene_audit(
+    scene: Scene,
+    theme: Option<ThemeMode>,
+    metrics: Option<Vec<MeasuredLabelInput>>,
+) -> AuditSceneResult {
+    run_scene_audit_returning_scene(scene, theme, metrics).1
+}
+
+fn audit_dsl_inner(req_json: &str) -> Result<AuditDslResult, String> {
+    check_input_bytes(req_json)?;
+    let req: AuditDslReq =
+        serde_json::from_str(req_json).map_err(|e| format!("invalid request JSON: {e}"))?;
     if let Some(items) = &req.metrics
         && items.len() > MAX_METRICS_ENTRIES
     {
-        return serialize_err(format!(
+        return Err(format!(
             "metrics entry count {} exceeds limit ({MAX_METRICS_ENTRIES})",
             items.len()
         ));
     }
-    let compile = figra_dsl::compile_dsl_with_diagnostics(&req.dsl);
+    let mut compile = figra_dsl::compile_dsl_with_diagnostics(&req.dsl);
     let mut display_list: Option<DisplayList> = None;
     let mut quality = None;
     let mut runtime_error = None;
 
     if !req.skip_render
-        && let Some(scene) = compile.scene.clone()
+        && let Some(scene) = compile.scene.take()
     {
-        let res = run_scene_audit(scene, req.theme, req.metrics);
+        let (scene, res) = run_scene_audit_returning_scene(scene, req.theme, req.metrics);
+        compile.scene = Some(scene);
         display_list = res.display_list;
         quality = res.quality;
         runtime_error = res.runtime_error;
     }
 
-    serialize_ok(AuditDslResult {
+    Ok(AuditDslResult {
         compile,
         display_list,
         quality,
@@ -697,43 +943,43 @@ pub fn audit_dsl_json(req_json: &str) -> String {
     })
 }
 
-pub fn audit_scene_json(req_json: &str) -> String {
-    if let Err(e) = check_input_bytes(req_json) {
-        return serialize_err(e);
-    }
-    let req: AuditSceneReq = match serde_json::from_str(req_json) {
-        Ok(r) => r,
-        Err(e) => return serialize_err(format!("invalid request JSON: {e}")),
-    };
+pub fn audit_dsl_json(req_json: &str) -> String {
+    serialize_result(audit_dsl_inner(req_json))
+}
+
+fn audit_scene_inner(req_json: &str) -> Result<AuditSceneResult, String> {
+    check_input_bytes(req_json)?;
+    let req: AuditSceneReq<'_> =
+        serde_json::from_str(req_json).map_err(|e| format!("invalid request JSON: {e}"))?;
     if let Some(items) = &req.metrics
         && items.len() > MAX_METRICS_ENTRIES
     {
-        return serialize_err(format!(
+        return Err(format!(
             "metrics entry count {} exceeds limit ({MAX_METRICS_ENTRIES})",
             items.len()
         ));
     }
-    let scene: Scene = match serde_json::from_value(req.scene) {
+    let scene: Scene = match serde_json::from_str(req.scene.get()) {
         Ok(s) => s,
         Err(e) => {
-            return serialize_ok(AuditSceneResult {
+            return Ok(AuditSceneResult {
                 display_list: None,
                 quality: None,
                 runtime_error: Some(format!("invalid scene: {e}")),
             });
         }
     };
-    serialize_ok(run_scene_audit(scene, req.theme, req.metrics))
+    Ok(run_scene_audit(scene, req.theme, req.metrics))
 }
 
-pub fn render_display_list_svg_json(req_json: &str) -> String {
-    if let Err(e) = check_input_bytes_limit(req_json, MAX_WASM_SVG_INPUT_BYTES) {
-        return serialize_err(e);
-    }
-    let req: RenderDisplayListSvgReq = match serde_json::from_str(req_json) {
-        Ok(r) => r,
-        Err(e) => return serialize_err(format!("invalid SVG export request JSON: {e}")),
-    };
+pub fn audit_scene_json(req_json: &str) -> String {
+    serialize_result(audit_scene_inner(req_json))
+}
+
+fn render_display_list_svg_inner(req_json: &str) -> Result<String, String> {
+    check_input_bytes_limit(req_json, MAX_WASM_SVG_INPUT_BYTES)?;
+    let req: RenderDisplayListSvgReq = serde_json::from_str(req_json)
+        .map_err(|e| format!("invalid SVG export request JSON: {e}"))?;
     let options = SvgOptions {
         title: req.title,
         background: req.background,
@@ -746,12 +992,15 @@ pub fn render_display_list_svg_json(req_json: &str) -> String {
         id_prefix: req.id_prefix,
         ..Default::default()
     };
-    let svg = render_display_list_svg_with_label_overrides(
+    Ok(render_display_list_svg_with_label_overrides(
         &req.display_list,
         &options,
         req.label_overrides.as_ref(),
-    );
-    serialize_ok(svg)
+    ))
+}
+
+pub fn render_display_list_svg_json(req_json: &str) -> String {
+    serialize_result(render_display_list_svg_inner(req_json))
 }
 
 fn build_storyboard_options(req: RenderStoryboardInitReq) -> StoryboardOptions {
@@ -794,14 +1043,10 @@ fn push_storyboard_frame(entry: &mut StoryboardBuilderEntry, frame: StoryboardFr
     });
 }
 
-pub fn render_storyboard_svg_json(req_json: &str) -> String {
-    if let Err(e) = check_input_bytes_limit(req_json, MAX_WASM_SVG_INPUT_BYTES) {
-        return serialize_err(e);
-    }
-    let req: RenderStoryboardSvgReq = match serde_json::from_str(req_json) {
-        Ok(r) => r,
-        Err(e) => return serialize_err(format!("invalid storyboard SVG request JSON: {e}")),
-    };
+fn render_storyboard_svg_inner(req_json: &str) -> Result<String, String> {
+    check_input_bytes_limit(req_json, MAX_WASM_SVG_INPUT_BYTES)?;
+    let req: RenderStoryboardSvgReq = serde_json::from_str(req_json)
+        .map_err(|e| format!("invalid storyboard SVG request JSON: {e}"))?;
     let mut entry = StoryboardBuilderEntry {
         options: build_storyboard_options(req.init),
         frames: Vec::with_capacity(req.frames.len()),
@@ -811,24 +1056,23 @@ pub fn render_storyboard_svg_json(req_json: &str) -> String {
     for frame in req.frames {
         push_storyboard_frame(&mut entry, frame);
     }
-    let svg = render_storyboard_svg_with_label_overrides(
+    Ok(render_storyboard_svg_with_label_overrides(
         &entry.frames,
         &entry.options,
         entry
             .has_any_overrides
             .then_some(entry.label_overrides.as_slice()),
-    );
-    serialize_ok(svg)
+    ))
 }
 
-pub fn storyboard_create_json(req_json: &str) -> String {
-    if let Err(e) = check_input_bytes(req_json) {
-        return serialize_err(e);
-    }
-    let req: RenderStoryboardInitReq = match serde_json::from_str(req_json) {
-        Ok(r) => r,
-        Err(e) => return serialize_err(format!("invalid storyboard init JSON: {e}")),
-    };
+pub fn render_storyboard_svg_json(req_json: &str) -> String {
+    serialize_result(render_storyboard_svg_inner(req_json))
+}
+
+fn storyboard_create_inner(req_json: &str) -> Result<u32, String> {
+    check_input_bytes(req_json)?;
+    let req: RenderStoryboardInitReq =
+        serde_json::from_str(req_json).map_err(|e| format!("invalid storyboard init JSON: {e}"))?;
     let entry = StoryboardBuilderEntry {
         options: build_storyboard_options(req),
         frames: Vec::new(),
@@ -836,49 +1080,112 @@ pub fn storyboard_create_json(req_json: &str) -> String {
         has_any_overrides: false,
     };
     let mut store = storyboard_store().lock().unwrap();
-    match store.insert(entry) {
-        Ok(handle) => serialize_ok(handle),
-        Err(e) => serialize_err(e),
-    }
+    store.insert(entry)
 }
 
-pub fn storyboard_push_frame_json(handle: u32, req_json: &str) -> String {
-    if let Err(e) = check_input_bytes_limit(req_json, MAX_WASM_SVG_INPUT_BYTES) {
-        return serialize_err(e);
-    }
-    let frame: StoryboardFrameReq = match serde_json::from_str(req_json) {
-        Ok(r) => r,
-        Err(e) => return serialize_err(format!("invalid storyboard frame JSON: {e}")),
-    };
+pub fn storyboard_create_json(req_json: &str) -> String {
+    serialize_result(storyboard_create_inner(req_json))
+}
+
+fn storyboard_push_frame_inner(handle: u32, req_json: &str) -> Result<bool, String> {
+    check_input_bytes_limit(req_json, MAX_WASM_SVG_INPUT_BYTES)?;
+    let frame: StoryboardFrameReq = serde_json::from_str(req_json)
+        .map_err(|e| format!("invalid storyboard frame JSON: {e}"))?;
     let mut store = storyboard_store().lock().unwrap();
     let Some(entry) = store.entries.get_mut(&handle) else {
-        return serialize_err(format!("invalid storyboard handle {handle}"));
+        return Err(format!("invalid storyboard handle {handle}"));
     };
     if entry.frames.len() >= MAX_STORYBOARD_FRAMES {
-        return serialize_err(format!(
+        return Err(format!(
             "storyboard frame count exceeds limit ({MAX_STORYBOARD_FRAMES})"
         ));
     }
     push_storyboard_frame(entry, frame);
-    serialize_ok(true)
+    Ok(true)
 }
 
-pub fn storyboard_finish_json(handle: u32) -> String {
+pub fn storyboard_push_frame_json(handle: u32, req_json: &str) -> String {
+    serialize_result(storyboard_push_frame_inner(handle, req_json))
+}
+
+fn storyboard_push_session_frame_inner(
+    storyboard_handle: u32,
+    session_handle: u32,
+    req_json: &str,
+) -> Result<bool, String> {
+    check_input_bytes_limit(req_json, MAX_WASM_SVG_INPUT_BYTES)?;
+    let req: StoryboardSessionFrameReq = serde_json::from_str(req_json)
+        .map_err(|e| format!("invalid storyboard session frame JSON: {e}"))?;
+    // Clone retained DisplayList from session store before locking storyboard store
+    // to keep lock acquisition strictly single-lock at a time.
+    let display_list = {
+        let mut sessions = session_store().lock().unwrap();
+        let Some(entry) = sessions.entries.get_mut(&session_handle) else {
+            return Err(format!("invalid session handle {session_handle}"));
+        };
+        if entry.last_display_list.is_none() {
+            let measurer: &dyn LabelMeasurer = &entry.measurer;
+            let dl = entry.session.render(measurer).map_err(|e| e.to_string())?;
+            entry.last_display_list = Some(dl);
+        }
+        entry
+            .last_display_list
+            .as_ref()
+            .expect("populated above")
+            .clone()
+    };
+    let mut store = storyboard_store().lock().unwrap();
+    let Some(entry) = store.entries.get_mut(&storyboard_handle) else {
+        return Err(format!("invalid storyboard handle {storyboard_handle}"));
+    };
+    if entry.frames.len() >= MAX_STORYBOARD_FRAMES {
+        return Err(format!(
+            "storyboard frame count exceeds limit ({MAX_STORYBOARD_FRAMES})"
+        ));
+    }
+    push_storyboard_frame(
+        entry,
+        StoryboardFrameReq {
+            step: req.step,
+            title: req.title,
+            display_list,
+            label_overrides: req.label_overrides,
+        },
+    );
+    Ok(true)
+}
+
+pub fn storyboard_push_session_frame_json(
+    storyboard_handle: u32,
+    session_handle: u32,
+    req_json: &str,
+) -> String {
+    serialize_result(storyboard_push_session_frame_inner(
+        storyboard_handle,
+        session_handle,
+        req_json,
+    ))
+}
+
+fn storyboard_finish_inner(handle: u32) -> Result<String, String> {
     let entry = {
         let mut store = storyboard_store().lock().unwrap();
         store.entries.remove(&handle)
     };
     let Some(entry) = entry else {
-        return serialize_err(format!("invalid storyboard handle {handle}"));
+        return Err(format!("invalid storyboard handle {handle}"));
     };
-    let svg = render_storyboard_svg_with_label_overrides(
+    Ok(render_storyboard_svg_with_label_overrides(
         &entry.frames,
         &entry.options,
         entry
             .has_any_overrides
             .then_some(entry.label_overrides.as_slice()),
-    );
-    serialize_ok(svg)
+    ))
+}
+
+pub fn storyboard_finish_json(handle: u32) -> String {
+    serialize_result(storyboard_finish_inner(handle))
 }
 
 pub fn storyboard_destroy(handle: u32) {
@@ -886,18 +1193,13 @@ pub fn storyboard_destroy(handle: u32) {
     store.entries.remove(&handle);
 }
 
-pub fn latex_to_unicode_json(latex: &str) -> String {
-    if let Err(e) = check_input_bytes(latex) {
-        return serialize_err(e);
-    }
-    serialize_ok(latex_to_unicode(latex))
+fn latex_to_unicode_inner(latex: &str) -> Result<String, String> {
+    check_input_bytes(latex)?;
+    Ok(latex_to_unicode(latex))
 }
 
-fn pack_string(s: String) -> u64 {
-    let boxed: Box<[u8]> = s.into_bytes().into_boxed_slice();
-    let len = boxed.len() as u32;
-    let ptr = Box::into_raw(boxed) as *mut u8 as u32;
-    ((ptr as u64) << 32) | (len as u64)
+pub fn latex_to_unicode_json(latex: &str) -> String {
+    serialize_result(latex_to_unicode_inner(latex))
 }
 
 /// # Safety
@@ -948,20 +1250,13 @@ pub unsafe extern "C" fn dealloc(ptr: *mut u8, len: usize) {
 }
 
 /// # Safety
-/// `packed` must be a non-freed `(ptr << 32) | len` handle returned by a `figra_*` call.
+/// `packed` must be a `(ptr << 32) | len` handle returned by a `figra_*` call.
+///
+/// Results live in a reusable linear-memory scratch buffer (single-active-result
+/// lifetime: valid until the next `figra_*` call returning a packed result), so
+/// `figra_free_result` is a safe no-op kept for ABI compatibility.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn figra_free_result(packed: u64) {
-    let ptr = (packed >> 32) as usize as *mut u8;
-    let len = (packed & 0xFFFF_FFFF) as usize;
-    if ptr.is_null() || len == 0 {
-        return;
-    }
-    // SAFETY: `pack_string` converted a `Box<[u8]>` of exact length `len` via `Box::into_raw`.
-    unsafe {
-        let slice_ptr = std::ptr::slice_from_raw_parts_mut(ptr, len);
-        drop(Box::from_raw(slice_ptr));
-    }
-}
+pub unsafe extern "C" fn figra_free_result(_packed: u64) {}
 
 macro_rules! wasm_str_export {
     ($(#[$meta:meta])* $export_name:ident => $handler:ident) => {
@@ -972,8 +1267,8 @@ macro_rules! wasm_str_export {
         pub unsafe extern "C" fn $export_name(ptr: *const u8, len: usize) -> u64 {
             // SAFETY: Forwarded from caller contract.
             match unsafe { read_utf8_arg(ptr, len) } {
-                Ok(arg) => pack_string($handler(arg)),
-                Err(e) => pack_string(serialize_err(e)),
+                Ok(arg) => pack_result($handler(arg)),
+                Err(e) => pack_err(&e),
             }
         }
     };
@@ -987,28 +1282,39 @@ macro_rules! wasm_handle_str_export {
         pub unsafe extern "C" fn $export_name(handle: u32, ptr: *const u8, len: usize) -> u64 {
             // SAFETY: Forwarded from caller contract.
             match unsafe { read_utf8_arg(ptr, len) } {
-                Ok(arg) => pack_string($handler(handle, arg)),
-                Err(e) => pack_string(serialize_err(e)),
+                Ok(arg) => pack_result($handler(handle, arg)),
+                Err(e) => pack_err(&e),
             }
         }
     };
 }
 
-wasm_str_export!(figra_session_create => session_create_json);
-wasm_handle_str_export!(figra_session_set_metrics => session_set_metrics_json);
-wasm_handle_str_export!(figra_session_set_viewport => session_set_viewport_json);
-wasm_handle_str_export!(figra_session_set_param => session_set_param_json);
-wasm_handle_str_export!(figra_session_set_free_point => session_set_free_point_json);
-wasm_handle_str_export!(figra_session_set_camera3d => session_set_camera3d_json);
-wasm_handle_str_export!(figra_session_set_node_visible => session_set_node_visible_json);
-wasm_handle_str_export!(figra_session_set_highlighted_nodes => session_set_highlighted_nodes_json);
-wasm_handle_str_export!(figra_session_set_active_step => session_set_active_step_json);
+wasm_str_export!(figra_session_create => session_create_inner);
+wasm_handle_str_export!(figra_session_set_metrics => session_set_metrics_inner);
+wasm_handle_str_export!(figra_session_set_viewport => session_set_viewport_inner);
+wasm_handle_str_export!(figra_session_set_param => session_set_param_inner);
+wasm_handle_str_export!(figra_session_set_free_point => session_set_free_point_inner);
+wasm_handle_str_export!(figra_session_set_camera3d => session_set_camera3d_inner);
+wasm_handle_str_export!(figra_session_set_node_visible => session_set_node_visible_inner);
+wasm_handle_str_export!(figra_session_set_highlighted_nodes => session_set_highlighted_nodes_inner);
+wasm_handle_str_export!(figra_session_set_active_step => session_set_active_step_inner);
 
-wasm_str_export!(figra_compile_dsl => compile_dsl_json);
-wasm_str_export!(figra_audit_dsl => audit_dsl_json);
-wasm_str_export!(figra_audit_scene => audit_scene_json);
-wasm_str_export!(figra_latex_to_unicode => latex_to_unicode_json);
-wasm_str_export!(figra_storyboard_create => storyboard_create_json);
+wasm_str_export!(figra_compile_dsl => compile_dsl_inner);
+wasm_str_export!(figra_audit_dsl => audit_dsl_inner);
+wasm_str_export!(figra_audit_scene => audit_scene_inner);
+wasm_str_export!(figra_latex_to_unicode => latex_to_unicode_inner);
+wasm_str_export!(figra_storyboard_create => storyboard_create_inner);
+
+/// # Safety
+/// `ptr` must point to `len` valid UTF-8 bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn figra_session_export_svg(handle: u32, ptr: *const u8, len: usize) -> u64 {
+    // SAFETY: Forwarded from caller contract.
+    match unsafe { read_utf8_arg_limit(ptr, len, MAX_WASM_SVG_INPUT_BYTES) } {
+        Ok(arg) => pack_result(session_export_svg_inner(handle, arg)),
+        Err(e) => pack_err(&e),
+    }
+}
 
 /// # Safety
 /// `ptr` must point to `len` valid UTF-8 bytes.
@@ -1020,14 +1326,34 @@ pub unsafe extern "C" fn figra_storyboard_push_frame(
 ) -> u64 {
     // SAFETY: Forwarded from caller contract.
     match unsafe { read_utf8_arg_limit(ptr, len, MAX_WASM_SVG_INPUT_BYTES) } {
-        Ok(arg) => pack_string(storyboard_push_frame_json(handle, arg)),
-        Err(e) => pack_string(serialize_err(e)),
+        Ok(arg) => pack_result(storyboard_push_frame_inner(handle, arg)),
+        Err(e) => pack_err(&e),
+    }
+}
+
+/// # Safety
+/// `ptr` must point to `len` valid UTF-8 bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn figra_storyboard_push_session_frame(
+    storyboard_handle: u32,
+    session_handle: u32,
+    ptr: *const u8,
+    len: usize,
+) -> u64 {
+    // SAFETY: Forwarded from caller contract.
+    match unsafe { read_utf8_arg_limit(ptr, len, MAX_WASM_SVG_INPUT_BYTES) } {
+        Ok(arg) => pack_result(storyboard_push_session_frame_inner(
+            storyboard_handle,
+            session_handle,
+            arg,
+        )),
+        Err(e) => pack_err(&e),
     }
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn figra_storyboard_finish(handle: u32) -> u64 {
-    pack_string(storyboard_finish_json(handle))
+    pack_result(storyboard_finish_inner(handle))
 }
 
 #[unsafe(no_mangle)]
@@ -1041,8 +1367,8 @@ pub extern "C" fn figra_storyboard_destroy(handle: u32) {
 pub unsafe extern "C" fn figra_render_display_list_svg(ptr: *const u8, len: usize) -> u64 {
     // SAFETY: Forwarded from caller contract.
     match unsafe { read_utf8_arg_limit(ptr, len, MAX_WASM_SVG_INPUT_BYTES) } {
-        Ok(arg) => pack_string(render_display_list_svg_json(arg)),
-        Err(e) => pack_string(serialize_err(e)),
+        Ok(arg) => pack_result(render_display_list_svg_inner(arg)),
+        Err(e) => pack_err(&e),
     }
 }
 
@@ -1052,19 +1378,19 @@ pub unsafe extern "C" fn figra_render_display_list_svg(ptr: *const u8, len: usiz
 pub unsafe extern "C" fn figra_render_storyboard_svg(ptr: *const u8, len: usize) -> u64 {
     // SAFETY: Forwarded from caller contract.
     match unsafe { read_utf8_arg_limit(ptr, len, MAX_WASM_SVG_INPUT_BYTES) } {
-        Ok(arg) => pack_string(render_storyboard_svg_json(arg)),
-        Err(e) => pack_string(serialize_err(e)),
+        Ok(arg) => pack_result(render_storyboard_svg_inner(arg)),
+        Err(e) => pack_err(&e),
     }
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn figra_session_reset_visibility(handle: u32) -> u64 {
-    pack_string(session_reset_visibility_json(handle))
+    pack_result(session_reset_visibility_inner(handle))
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn figra_session_get_teaching_state(handle: u32) -> u64 {
-    pack_string(session_get_teaching_state_json(handle))
+    pack_result(session_get_teaching_state_inner(handle))
 }
 
 #[unsafe(no_mangle)]
@@ -1073,13 +1399,58 @@ pub extern "C" fn figra_session_set_theme(handle: u32, theme_code: u32) -> u32 {
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn figra_session_set_camera3d_raw(
+    handle: u32,
+    yaw_deg: f64,
+    pitch_deg: f64,
+    zoom: f64,
+) -> u32 {
+    session_set_camera3d_raw(handle, yaw_deg, pitch_deg, zoom)
+}
+
+/// # Safety
+/// `id_ptr` must point to `id_len` valid UTF-8 bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn figra_session_set_param_raw(
+    handle: u32,
+    id_ptr: *const u8,
+    id_len: usize,
+    value: f64,
+) -> u32 {
+    // SAFETY: Forwarded from caller contract.
+    match unsafe { read_utf8_arg(id_ptr, id_len) } {
+        Ok(id) => session_set_param_raw(handle, id, value),
+        Err(_) => 0,
+    }
+}
+
+/// # Safety
+/// `id_ptr` must point to `id_len` valid UTF-8 bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn figra_session_set_free_point_raw(
+    handle: u32,
+    id_ptr: *const u8,
+    id_len: usize,
+    x: f64,
+    y: f64,
+) -> u32 {
+    // SAFETY: Forwarded from caller contract.
+    match unsafe { read_utf8_arg(id_ptr, id_len) } {
+        Ok(id) => session_set_free_point_raw(handle, id, x, y),
+        Err(_) => 0,
+    }
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn figra_session_render(handle: u32) -> u64 {
-    pack_string(session_render_json(handle))
+    with_session_render(handle, pack_ok, |e| pack_err(&e))
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn figra_session_hit_test(handle: u32, x: f64, y: f64, radius_px: f64) -> u64 {
-    pack_string(session_hit_test_json(handle, x, y, radius_px))
+    pack_result(session_hit_test_filtered_inner(
+        handle, x, y, radius_px, true,
+    ))
 }
 
 #[unsafe(no_mangle)]
@@ -1090,7 +1461,7 @@ pub extern "C" fn figra_session_hit_test_filtered(
     radius_px: f64,
     include_labels: u32,
 ) -> u64 {
-    pack_string(session_hit_test_filtered_json(
+    pack_result(session_hit_test_filtered_inner(
         handle,
         x,
         y,
@@ -1300,12 +1671,14 @@ mod tests {
                 .insert(SessionEntry {
                     session: SceneSession::new(compiled.clone()),
                     measurer: MapLabelMeasurer::new(),
+                    last_display_list: None,
                 })
                 .expect("within MAX_ACTIVE_SESSIONS");
         }
         let overflow = isolated_store.insert(SessionEntry {
             session: SceneSession::new(compiled),
             measurer: MapLabelMeasurer::new(),
+            last_display_list: None,
         });
         assert!(overflow.is_err());
     }
@@ -1541,5 +1914,307 @@ mod tests {
         let uni_raw = latex_to_unicode_json("\\in \\infty \\int \\frac{\\frac{a}{b}}{c}");
         let uni_v: serde_json::Value = serde_json::from_str(&uni_raw).unwrap();
         assert_eq!(uni_v["ok"], "∈ ∞ ∫ ((a)/(b))/(c)");
+    }
+
+    #[test]
+    fn session_export_svg_and_storyboard_push_session_frame_match_legacy_byte_for_byte() {
+        let dsl = r#"
+            size 480 320
+            range x -3..3 y -2..5
+            step 1 "Curve" focus=f
+            step 2 "Point" focus=[f, P]
+            f(x) = 0.5*x^2 on -3..3, step=1, label="y=\frac{1}{2}x^2"
+            point P = (1, 0.5), step=2, label="P(1,0.5)"
+        "#;
+        let compiled_raw = compile_dsl_json(dsl);
+        let compiled: serde_json::Value = serde_json::from_str(&compiled_raw).unwrap();
+        let scene_json = serde_json::to_string(&compiled["ok"]).unwrap();
+
+        let created_raw = session_create_json(&format!(r#"{{"scene":{scene_json}}}"#));
+        let created: serde_json::Value = serde_json::from_str(&created_raw).unwrap();
+        let handle = created["ok"]["handle"].as_u64().unwrap() as u32;
+
+        // Render and verify session_export_svg matches render_display_list_svg byte-for-byte
+        let dl_raw = session_render_json(handle);
+        let dl_v: serde_json::Value = serde_json::from_str(&dl_raw).unwrap();
+        let dl = dl_v["ok"].clone();
+
+        let label_idx = dl["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .position(|it| it["kind"] == "math_label")
+            .expect("expected math_label");
+        let overrides = serde_json::json!({ label_idx.to_string(): "<g data-override=\"1\"/>" });
+
+        let legacy_svg_raw = render_display_list_svg_json(
+            &serde_json::json!({
+                "display_list": dl,
+                "title": "Direct Match",
+                "background": true,
+                "labels": "all",
+                "id_prefix": "figra",
+                "label_overrides": overrides,
+            })
+            .to_string(),
+        );
+        let direct_svg_raw = session_export_svg_json(
+            handle,
+            &serde_json::json!({
+                "title": "Direct Match",
+                "background": true,
+                "labels": "all",
+                "id_prefix": "figra",
+                "label_overrides": overrides,
+            })
+            .to_string(),
+        );
+        assert_eq!(direct_svg_raw, legacy_svg_raw);
+
+        // Mutate theme without calling session_render_json: export lazily re-renders
+        assert_eq!(session_set_theme(handle, 1), 1);
+        let lazy_dark_svg_raw = session_export_svg_json(handle, r#"{"id_prefix":"figra"}"#);
+        let dark_dl_v: serde_json::Value =
+            serde_json::from_str(&session_render_json(handle)).unwrap();
+        let legacy_dark_svg_raw = render_display_list_svg_json(
+            &serde_json::json!({
+                "display_list": dark_dl_v["ok"],
+                "id_prefix": "figra"
+            })
+            .to_string(),
+        );
+        assert_eq!(lazy_dark_svg_raw, legacy_dark_svg_raw);
+
+        // Storyboard session-frame export matches legacy push_frame byte-for-byte
+        let init = serde_json::json!({ "columns": 2, "id_prefix": "figra-sb" }).to_string();
+        let sb_legacy = serde_json::from_str::<serde_json::Value>(&storyboard_create_json(&init))
+            .unwrap()["ok"]
+            .as_u64()
+            .unwrap() as u32;
+        let sb_direct = serde_json::from_str::<serde_json::Value>(&storyboard_create_json(&init))
+            .unwrap()["ok"]
+            .as_u64()
+            .unwrap() as u32;
+
+        for (step, title) in [(1_u32, "Curve"), (2_u32, "Point")] {
+            assert!(
+                session_set_active_step_json(
+                    handle,
+                    &serde_json::json!({ "step": step }).to_string()
+                )
+                .contains(r#""ok":true"#)
+            );
+            let step_dl_v: serde_json::Value =
+                serde_json::from_str(&session_render_json(handle)).unwrap();
+            assert!(
+                storyboard_push_frame_json(
+                    sb_legacy,
+                    &serde_json::json!({
+                        "step": step,
+                        "title": title,
+                        "display_list": step_dl_v["ok"]
+                    })
+                    .to_string()
+                )
+                .contains(r#""ok":true"#)
+            );
+            assert!(
+                storyboard_push_session_frame_json(
+                    sb_direct,
+                    handle,
+                    &serde_json::json!({
+                        "step": step,
+                        "title": title
+                    })
+                    .to_string()
+                )
+                .contains(r#""ok":true"#)
+            );
+        }
+        assert_eq!(
+            storyboard_finish_json(sb_direct),
+            storyboard_finish_json(sb_legacy)
+        );
+
+        // Invalid handles return error
+        assert!(session_export_svg_json(999_999, "{}").contains(r#""error":"#));
+        session_destroy(handle);
+    }
+
+    #[test]
+    fn primitive_scalar_setters_match_json_setters_and_reject_invalid_inputs() {
+        let dsl_2d = r#"
+            size 440 300
+            range x -4..4 y -4..4
+            param a = 1.0 in -5..5
+            f(x) = a * x^2
+            point P = (0.5, 0.5), interactive
+        "#;
+        let scene_2d = serde_json::to_string(
+            &serde_json::from_str::<serde_json::Value>(&compile_dsl_json(dsl_2d)).unwrap()["ok"],
+        )
+        .unwrap();
+        let h_raw = serde_json::from_str::<serde_json::Value>(&session_create_json(&format!(
+            r#"{{"scene":{scene_2d}}}"#
+        )))
+        .unwrap()["ok"]["handle"]
+            .as_u64()
+            .unwrap() as u32;
+        let h_json = serde_json::from_str::<serde_json::Value>(&session_create_json(&format!(
+            r#"{{"scene":{scene_2d}}}"#
+        )))
+        .unwrap()["ok"]["handle"]
+            .as_u64()
+            .unwrap() as u32;
+
+        // Valid updates match byte-for-byte
+        assert_eq!(session_set_param_raw(h_raw, "a", 2.25), 1);
+        assert!(
+            session_set_param_json(h_json, r#"{"id":"a","value":2.25}"#).contains(r#""ok":true"#)
+        );
+        assert_eq!(session_set_free_point_raw(h_raw, "P", 1.5, -1.25), 1);
+        assert!(
+            session_set_free_point_json(h_json, r#"{"id":"P","x":1.5,"y":-1.25}"#)
+                .contains(r#""ok":true"#)
+        );
+        assert_eq!(session_render_json(h_raw), session_render_json(h_json));
+
+        // Reject non-finite floats, invalid handles, unknown/wrong-kind IDs
+        assert_eq!(session_set_param_raw(h_raw, "a", f64::NAN), 0);
+        assert_eq!(session_set_param_raw(h_raw, "a", f64::INFINITY), 0);
+        assert_eq!(session_set_param_raw(h_raw, "a", f64::NEG_INFINITY), 0);
+        assert_eq!(session_set_param_raw(h_raw, "P", 1.0), 0);
+        assert_eq!(session_set_param_raw(h_raw, "", 1.0), 0);
+        assert_eq!(session_set_param_raw(999_999, "a", 1.0), 0);
+
+        assert_eq!(session_set_free_point_raw(h_raw, "P", f64::NAN, 0.0), 0);
+        assert_eq!(
+            session_set_free_point_raw(h_raw, "P", 0.0, f64::INFINITY),
+            0
+        );
+        assert_eq!(session_set_free_point_raw(h_raw, "a", 1.0, 1.0), 0);
+        assert_eq!(session_set_free_point_raw(999_999, "P", 1.0, 1.0), 0);
+
+        session_destroy(h_raw);
+        session_destroy(h_json);
+
+        // 3D camera setter
+        let dsl_3d = r#"
+            size 440 300
+            camera yaw=-45 pitch=20 zoom=1.0
+            solid cube = box((0,0,0), (1,1,1))
+        "#;
+        let scene_3d = serde_json::to_string(
+            &serde_json::from_str::<serde_json::Value>(&compile_dsl_json(dsl_3d)).unwrap()["ok"],
+        )
+        .unwrap();
+        let h3_raw = serde_json::from_str::<serde_json::Value>(&session_create_json(&format!(
+            r#"{{"scene":{scene_3d}}}"#
+        )))
+        .unwrap()["ok"]["handle"]
+            .as_u64()
+            .unwrap() as u32;
+        let h3_json = serde_json::from_str::<serde_json::Value>(&session_create_json(&format!(
+            r#"{{"scene":{scene_3d}}}"#
+        )))
+        .unwrap()["ok"]["handle"]
+            .as_u64()
+            .unwrap() as u32;
+
+        assert_eq!(session_set_camera3d_raw(h3_raw, 35.0, -15.0, 1.4), 1);
+        assert!(
+            session_set_camera3d_json(h3_json, r#"{"yaw_deg":35.0,"pitch_deg":-15.0,"zoom":1.4}"#)
+                .contains(r#""ok":true"#)
+        );
+        assert_eq!(session_render_json(h3_raw), session_render_json(h3_json));
+
+        assert_eq!(session_set_camera3d_raw(h3_raw, f64::NAN, 20.0, 1.0), 0);
+        assert_eq!(
+            session_set_camera3d_raw(h3_raw, 20.0, f64::INFINITY, 1.0),
+            0
+        );
+        assert_eq!(session_set_camera3d_raw(h3_raw, 20.0, 20.0, 0.0), 0);
+        assert_eq!(session_set_camera3d_raw(h3_raw, 20.0, 20.0, -1.0), 0);
+        assert_eq!(session_set_camera3d_raw(999_999, 20.0, 20.0, 1.0), 0);
+
+        session_destroy(h3_raw);
+        session_destroy(h3_json);
+    }
+
+    #[test]
+    fn audit_scene_and_dsl_preserve_outputs_and_errors_without_value_dom_or_clone() {
+        // Valid audit_dsl_json retains compile.scene alongside display_list and quality
+        let dsl_res: serde_json::Value = serde_json::from_str(&audit_dsl_json(
+            &serde_json::json!({
+                "dsl": "size 400 280\nrange auto\nf(x) = x^2 on -2..2\npoint P = (1, 1), label=\"P\""
+            })
+            .to_string(),
+        ))
+        .unwrap();
+        assert_eq!(dsl_res["ok"]["compile"]["ok"], true);
+        assert!(dsl_res["ok"]["compile"]["scene"].is_object());
+        assert!(dsl_res["ok"]["display_list"]["items"].is_array());
+        assert_eq!(dsl_res["ok"]["quality"]["status"], "pass");
+
+        // Valid audit_scene_json directly parses Scene from RawValue
+        let scene_res: serde_json::Value = serde_json::from_str(&audit_scene_json(
+            &serde_json::json!({
+                "scene": dsl_res["ok"]["compile"]["scene"],
+                "theme": "dark"
+            })
+            .to_string(),
+        ))
+        .unwrap();
+        assert_eq!(scene_res["ok"]["display_list"]["theme"], "dark");
+        assert_eq!(scene_res["ok"]["quality"]["status"], "pass");
+        assert!(scene_res["ok"].get("runtime_error").is_none());
+
+        // Invalid scene schema returns ok.runtime_error ("invalid scene: ...")
+        let bad_schema: serde_json::Value = serde_json::from_str(&audit_scene_json(
+            r#"{"scene":{"viewport":"not_a_viewport","nodes":[]}}"#,
+        ))
+        .unwrap();
+        assert!(
+            bad_schema["ok"]["runtime_error"]
+                .as_str()
+                .is_some_and(|s| s.starts_with("invalid scene:"))
+        );
+
+        // Malformed outer JSON returns top-level error
+        let malformed: serde_json::Value =
+            serde_json::from_str(&audit_scene_json("{not valid json")).unwrap();
+        assert!(
+            malformed["error"]
+                .as_str()
+                .is_some_and(|s| s.contains("invalid request JSON"))
+        );
+    }
+
+    #[test]
+    fn scratch_buffer_reuses_allocation_without_shrink_copies() {
+        let mut scratch = ScratchBuffer::default();
+        let big_payload = "x".repeat(16 * 1024);
+        let packed1 = scratch.write_envelope_ok(&big_payload);
+        let ptr1 = (packed1 >> 32) as u32;
+        let len1 = (packed1 & 0xFFFF_FFFF) as usize;
+        let cap1 = scratch.0.capacity();
+        assert!(len1 > 16 * 1024);
+        assert!(cap1 >= len1);
+
+        // Subsequent smaller write must reuse the exact same allocation with zero shrink-to-fit copy
+        let packed2 = scratch.write_envelope_ok(&true);
+        let ptr2 = (packed2 >> 32) as u32;
+        let len2 = (packed2 & 0xFFFF_FFFF) as usize;
+        assert_eq!(ptr2, ptr1);
+        assert_eq!(scratch.0.capacity(), cap1);
+        assert_eq!(&scratch.0[..len2], br#"{"ok":true}"#);
+
+        // Subsequent error write also reuses capacity
+        let packed3 = scratch.write_envelope_err("boom");
+        let ptr3 = (packed3 >> 32) as u32;
+        let len3 = (packed3 & 0xFFFF_FFFF) as usize;
+        assert_eq!(ptr3, ptr1);
+        assert_eq!(scratch.0.capacity(), cap1);
+        assert_eq!(&scratch.0[..len3], br#"{"error":"boom"}"#);
     }
 }

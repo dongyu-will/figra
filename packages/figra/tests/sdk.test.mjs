@@ -854,3 +854,134 @@ test('SDK plugin & macro layer transforms custom domain syntax and scenes', asyn
     assert.equal(getRegisteredFigraPlugins().length, 0);
   }
 });
+
+test('Session-direct SVG/storyboard exports avoid DisplayList round-trips and primitive scalar setters work', async () => {
+  const wasm = await FigraWasm.load(fs.readFileSync(path.resolve('wasm/figra.wasm')));
+  assert.equal(typeof wasm._exports.figra_session_export_svg, 'function');
+  assert.equal(typeof wasm._exports.figra_storyboard_push_session_frame, 'function');
+  assert.equal(typeof wasm._exports.figra_session_set_param_raw, 'function');
+  assert.equal(typeof wasm._exports.figra_session_set_free_point_raw, 'function');
+  assert.equal(typeof wasm._exports.figra_session_set_camera3d_raw, 'function');
+
+  const dsl = [
+    'size 460 300',
+    'range x -3..3 y -2..5',
+    'param a = 1.0 in -4..4',
+    'step 1 "Curve" focus=f',
+    'step 2 "Point" focus=[f, P]',
+    'f(x) = a * x^2 on -3..3, step=1, label="y=ax^2"',
+    'point P = (1, 1), interactive, step=2, label="P"',
+  ].join('\n');
+  const scene = wasm.compileDsl(dsl);
+  const { session } = wasm.createSession(scene);
+  try {
+    // Primitive scalar setters update state and reject non-finite inputs
+    session.setParam('a', 0.5);
+    session.setFreePoint('P', 1.25, 0.75);
+    assert.throws(() => session.setParam('a', Number.NaN));
+    assert.throws(() => session.setParam('a', Number.POSITIVE_INFINITY));
+    assert.throws(() => session.setFreePoint('P', Number.NaN, 0));
+
+    const dl = session.render();
+
+    // Direct session SVG export matches legacy DisplayList JSON export byte-for-byte
+    const legacyText = displayListToSvg(dl, { labelMode: 'text', title: 'Parity', wasm });
+    const legacyFo = displayListToSvg(dl, { labelMode: 'foreignObject', title: 'Parity', wasm });
+
+    // Verify session-direct export calls figra_session_export_svg and does not call figra_render_display_list_svg
+    const origExports = wasm._exports;
+    let legacyExportCalls = 0;
+    let directExportCalls = 0;
+    wasm._exports = {
+      ...origExports,
+      figra_render_display_list_svg: (...args) => {
+        legacyExportCalls += 1;
+        return origExports.figra_render_display_list_svg(...args);
+      },
+      figra_session_export_svg: (...args) => {
+        directExportCalls += 1;
+        return origExports.figra_session_export_svg(...args);
+      },
+    };
+    try {
+      const directText = displayListToSvg(dl, { labelMode: 'text', title: 'Parity', session });
+      const directFo = displayListToSvg(dl, {
+        labelMode: 'foreignObject',
+        title: 'Parity',
+        session,
+      });
+      assert.equal(legacyExportCalls, 0);
+      assert.equal(directExportCalls, 2);
+      assert.equal(directText, legacyText);
+      assert.equal(directFo, legacyFo);
+    } finally {
+      wasm._exports = origExports;
+    }
+
+    // Session-direct storyboard frame push matches legacy storyboard output byte-for-byte
+    const { session: s1 } = wasm.createSession(scene);
+    const { session: s2 } = wasm.createSession(scene);
+    try {
+      s1.setActiveStep(1, true);
+      const dl1 = s1.render();
+      s2.setActiveStep(2, true);
+      const dl2 = s2.render();
+
+      const legacySb = storyboardFramesToSvg(
+        [
+          { step: 1, title: 'Curve', displayList: dl1 },
+          { step: 2, title: 'Point', displayList: dl2 },
+        ],
+        { labelMode: 'text', columns: 2, wasm },
+      );
+
+      let legacyPushCalls = 0;
+      let directPushCalls = 0;
+      wasm._exports = {
+        ...origExports,
+        figra_storyboard_push_frame: (...args) => {
+          legacyPushCalls += 1;
+          return origExports.figra_storyboard_push_frame(...args);
+        },
+        figra_storyboard_push_session_frame: (...args) => {
+          directPushCalls += 1;
+          return origExports.figra_storyboard_push_session_frame(...args);
+        },
+      };
+      try {
+        const directSb = storyboardFramesToSvg(
+          [
+            { step: 1, title: 'Curve', displayList: dl1, session: s1 },
+            { step: 2, title: 'Point', displayList: dl2, session: s2 },
+          ],
+          { labelMode: 'text', columns: 2, wasm },
+        );
+        assert.equal(legacyPushCalls, 0);
+        assert.equal(directPushCalls, 2);
+        assert.equal(directSb, legacySb);
+      } finally {
+        wasm._exports = origExports;
+      }
+    } finally {
+      s1.dispose();
+      s2.dispose();
+    }
+  } finally {
+    session.dispose();
+  }
+
+  // 3D camera primitive setter
+  const scene3d = wasm.compileDsl(
+    'size 420 300\ncamera yaw=-45 pitch=20 zoom=1.0\nsolid cube = box((0,0,0), (1,1,1))',
+  );
+  const { session: s3d } = wasm.createSession(scene3d);
+  try {
+    s3d.setCamera3D(30, -10, 1.5);
+    const dl3d = s3d.render();
+    assert.ok(dl3d.items.length > 0);
+    assert.throws(() => s3d.setCamera3D(Number.NaN, 20, 1.0));
+    assert.throws(() => s3d.setCamera3D(20, 20, 0));
+  } finally {
+    s3d.dispose();
+  }
+});

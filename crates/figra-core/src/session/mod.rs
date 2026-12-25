@@ -386,6 +386,10 @@ impl SceneSession {
         &self.compiled.scene
     }
 
+    pub fn into_scene(self) -> figra_scene::Scene {
+        self.compiled.scene
+    }
+
     pub fn viewport(&self) -> &Viewport {
         &self.viewport
     }
