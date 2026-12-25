@@ -579,7 +579,7 @@ impl SegmentScreenBox {
             max_x: sa.x.max(sb.x),
             min_y: sa.y.min(sb.y),
             max_y: sa.y.max(sb.y),
-            inv_dir: (dsx.abs() >= 1e-9 && dsy.abs() >= 1e-9).then(|| (1.0 / dsx, 1.0 / dsy)),
+            inv_dir: (dsx.abs() >= 1e-9 && dsy.abs() >= 1e-9).then_some((1.0 / dsx, 1.0 / dsy)),
         })
     }
 }
