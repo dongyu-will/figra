@@ -7,9 +7,11 @@ use crate::latex::latex_to_svg_markup;
 use crate::palette::{PaletteOverrides, resolve_color};
 use figra_core::{
     CompiledScene, CoreError, DisplayItem, DisplayList, HeuristicLabelMeasurer, PathCommand,
-    SceneSession,
+    SceneSession, StrokePaint,
 };
-use figra_scene::{ColorRole, ColorSpec, DashPattern, FillPattern, PointMarker, Scene, ThemeMode};
+use figra_scene::{
+    ColorRole, ColorSpec, DashPattern, FillPattern, PointMarker, Scene, ScreenPoint, ThemeMode,
+};
 use std::collections::HashMap;
 use std::fmt::Write as _;
 
@@ -367,6 +369,120 @@ pub fn render_display_list_svg_with_label_overrides(
     out
 }
 
+#[derive(Debug, Clone, Copy)]
+struct MaskCircle {
+    cx: f64,
+    cy: f64,
+    r: f64,
+}
+
+struct ActiveHoleMask {
+    id: String,
+    cutouts: Vec<MaskCircle>,
+}
+
+fn circles_overlap(a: MaskCircle, b: MaskCircle) -> bool {
+    if !a.cx.is_finite()
+        || !a.cy.is_finite()
+        || !a.r.is_finite()
+        || !b.cx.is_finite()
+        || !b.cy.is_finite()
+        || !b.r.is_finite()
+    {
+        return true;
+    }
+    let dx = a.cx - b.cx;
+    let dy = a.cy - b.cy;
+    let r_sum = a.r.max(0.0) + b.r.max(0.0);
+    let dist_sq = dx * dx + dy * dy;
+    let r_sum_sq = r_sum * r_sum;
+    !dist_sq.is_finite() || !r_sum_sq.is_finite() || dist_sq <= r_sum_sq
+}
+
+fn marker_bounding_circle(
+    center: ScreenPoint,
+    radius_px: f64,
+    shape: PointMarker,
+    stroke: Option<&StrokePaint>,
+) -> MaskCircle {
+    if !center.x.is_finite()
+        || !center.y.is_finite()
+        || !radius_px.is_finite()
+        || stroke.is_some_and(|s| !s.width.is_finite())
+    {
+        return MaskCircle {
+            cx: f64::NAN,
+            cy: f64::NAN,
+            r: f64::NAN,
+        };
+    }
+    let r = radius_px.max(0.0);
+    let stroke_half = stroke.map_or(0.0, |s| s.width.max(0.0) * 0.5);
+    let bound_r = match shape {
+        PointMarker::Solid => r + stroke_half,
+        PointMarker::Hollow => {
+            let sw_half = stroke.map_or(0.9, |s| s.width.max(0.0) * 0.5);
+            r + sw_half
+        }
+        PointMarker::Square => (r * 0.88 + stroke_half) * std::f64::consts::SQRT_2,
+        PointMarker::Cross => {
+            let d = r * 0.85;
+            let sw = (r * 0.42).clamp(1.6, 2.6);
+            d * std::f64::consts::SQRT_2 + sw * 0.5
+        }
+        PointMarker::Plus => {
+            let d = r;
+            let sw = (r * 0.42).clamp(1.6, 2.6);
+            d + sw * 0.5
+        }
+        PointMarker::CircleCross => {
+            let outer = r + 0.8;
+            let inner = r * 0.68 * std::f64::consts::SQRT_2 + 0.75;
+            outer.max(inner)
+        }
+        PointMarker::CircleDot => {
+            let outer = r + 0.8;
+            let inner = (r * 0.34).max(1.4);
+            outer.max(inner)
+        }
+        PointMarker::None => 0.0,
+    };
+    MaskCircle {
+        cx: center.x,
+        cy: center.y,
+        r: bound_r,
+    }
+}
+
+fn flush_active_mask(
+    defs: &mut String,
+    active_mask: &mut Option<ActiveHoleMask>,
+    trailing_markers: &mut Vec<MaskCircle>,
+    width: f64,
+    height: f64,
+) {
+    if let Some(mask) = active_mask.take() {
+        let w = fmt_num(width);
+        let h = fmt_num(height);
+        let _ = write!(
+            defs,
+            "<mask id=\"{}\" maskUnits=\"userSpaceOnUse\" x=\"0\" y=\"0\" width=\"{w}\" height=\"{h}\"><rect x=\"0\" y=\"0\" width=\"{w}\" height=\"{h}\" fill=\"white\" />",
+            mask.id
+        );
+        for cutout in mask.cutouts {
+            let _ = write!(
+                defs,
+                "<circle cx=\"{}\" cy=\"{}\" r=\"{}\" fill=\"black\" />",
+                fmt_num(cutout.cx),
+                fmt_num(cutout.cy),
+                fmt_num(cutout.r)
+            );
+        }
+        defs.push_str("</mask>");
+    }
+    trailing_markers.clear();
+}
+
 fn render_display_list_svg_parts(
     dl: &DisplayList,
     options: &SvgOptions,
@@ -390,6 +506,9 @@ fn render_display_list_svg_parts(
     let mut pattern_ids: HashMap<String, String> = HashMap::new();
     let mut pat_seq = 0usize;
     let mut hole_seq = 0usize;
+    let mut opened_masks: Vec<String> = Vec::new();
+    let mut active_mask: Option<ActiveHoleMask> = None;
+    let mut trailing_markers: Vec<MaskCircle> = Vec::new();
     let mut body = String::new();
 
     if options.background {
@@ -421,6 +540,13 @@ fn render_display_list_svg_parts(
                 if d.is_empty() {
                     continue;
                 }
+                flush_active_mask(
+                    &mut defs,
+                    &mut active_mask,
+                    &mut trailing_markers,
+                    dl.width,
+                    dl.height,
+                );
                 let fill_color = resolve_color(&fill.color, dl.theme, overrides);
                 let esc_color = escape_xml(fill_color);
                 if matches!(fill.pattern, FillPattern::Solid) {
@@ -472,6 +598,13 @@ fn render_display_list_svg_parts(
                 if d.is_empty() {
                     continue;
                 }
+                flush_active_mask(
+                    &mut defs,
+                    &mut active_mask,
+                    &mut trailing_markers,
+                    dl.width,
+                    dl.height,
+                );
                 let stroke_color = escape_xml(resolve_color(&stroke.color, dl.theme, overrides));
                 let dash = dash_array_attr(&stroke.dash);
                 let _ = write!(
@@ -498,21 +631,36 @@ fn render_display_list_svg_parts(
                     PointMarker::Hollow | PointMarker::CircleCross | PointMarker::CircleDot
                 );
                 if is_hollow_ring && !options.background && !body.is_empty() {
-                    hole_seq += 1;
-                    let mask_id = format!("{prefix}-hole-{hole_seq}");
-                    let _ = write!(
-                        defs,
-                        "<mask id=\"{mask_id}\" maskUnits=\"userSpaceOnUse\" x=\"0\" y=\"0\" width=\"{}\" height=\"{}\"><rect x=\"0\" y=\"0\" width=\"{}\" height=\"{}\" fill=\"white\" /><circle cx=\"{}\" cy=\"{}\" r=\"{}\" fill=\"black\" /></mask>",
-                        fmt_num(dl.width),
-                        fmt_num(dl.height),
-                        fmt_num(dl.width),
-                        fmt_num(dl.height),
-                        fmt_num(center.x),
-                        fmt_num(center.y),
-                        fmt_num(*radius_px)
-                    );
-                    let prior = std::mem::take(&mut body);
-                    let _ = write!(body, "<g mask=\"url(#{mask_id})\">{prior}</g>");
+                    let cutout = MaskCircle {
+                        cx: center.x,
+                        cy: center.y,
+                        r: *radius_px,
+                    };
+                    let can_coalesce = active_mask.is_some()
+                        && !trailing_markers
+                            .iter()
+                            .any(|&marker| circles_overlap(cutout, marker));
+                    if can_coalesce {
+                        if let Some(mask) = active_mask.as_mut() {
+                            mask.cutouts.push(cutout);
+                        }
+                    } else {
+                        flush_active_mask(
+                            &mut defs,
+                            &mut active_mask,
+                            &mut trailing_markers,
+                            dl.width,
+                            dl.height,
+                        );
+                        hole_seq += 1;
+                        let mask_id = format!("{prefix}-hole-{hole_seq}");
+                        opened_masks.push(mask_id.clone());
+                        body.push_str("</g>");
+                        active_mask = Some(ActiveHoleMask {
+                            id: mask_id,
+                            cutouts: vec![cutout],
+                        });
+                    }
                 }
                 let sym_color = stroke
                     .as_ref()
@@ -671,6 +819,14 @@ fn render_display_list_svg_parts(
                     }
                     PointMarker::None => unreachable!(),
                 }
+                if active_mask.is_some() {
+                    trailing_markers.push(marker_bounding_circle(
+                        *center,
+                        *radius_px,
+                        *shape,
+                        stroke.as_ref(),
+                    ));
+                }
             }
             DisplayItem::ArrowHead {
                 source,
@@ -684,6 +840,13 @@ fn render_display_list_svg_parts(
                 if *label_bound && !options.labels.allows_node_label(source.is_some()) {
                     continue;
                 }
+                flush_active_mask(
+                    &mut defs,
+                    &mut active_mask,
+                    &mut trailing_markers,
+                    dl.width,
+                    dl.height,
+                );
                 let [ux, uy] = *dir;
                 let px = -uy;
                 let py = ux;
@@ -729,9 +892,25 @@ fn render_display_list_svg_parts(
                     continue;
                 }
                 if let Some(custom) = label_overrides.and_then(|map| map.get(&item_idx)) {
-                    body.push_str(custom);
+                    if !custom.is_empty() {
+                        flush_active_mask(
+                            &mut defs,
+                            &mut active_mask,
+                            &mut trailing_markers,
+                            dl.width,
+                            dl.height,
+                        );
+                        body.push_str(custom);
+                    }
                     continue;
                 }
+                flush_active_mask(
+                    &mut defs,
+                    &mut active_mask,
+                    &mut trailing_markers,
+                    dl.width,
+                    dl.height,
+                );
                 let inner_markup = match options.label_mode {
                     SvgLabelMode::UnicodeText => latex_to_svg_markup(latex, *font_size, escape_xml),
                     SvgLabelMode::RawLatex => escape_xml(latex),
@@ -755,6 +934,27 @@ fn render_display_list_svg_parts(
                 );
             }
         }
+    }
+
+    flush_active_mask(
+        &mut defs,
+        &mut active_mask,
+        &mut trailing_markers,
+        dl.width,
+        dl.height,
+    );
+
+    if !opened_masks.is_empty() {
+        let prefix_cap: usize = opened_masks
+            .iter()
+            .map(|id| "<g mask=\"url(#)\">".len() + id.len())
+            .sum();
+        let mut wrapped = String::with_capacity(prefix_cap + body.len());
+        for mask_id in opened_masks.iter().rev() {
+            let _ = write!(wrapped, "<g mask=\"url(#{mask_id})\">");
+        }
+        wrapped.push_str(&body);
+        body = wrapped;
     }
 
     (defs, body)
@@ -1612,5 +1812,400 @@ mod tests {
             },
         );
         assert!(!svg_trans.contains("fill=\"#18181b\" />"));
+    }
+
+    fn max_g_mask_nesting_depth(svg: &str) -> usize {
+        let mut depth = 0usize;
+        let mut max_depth = 0usize;
+        let mut rest = svg;
+        while !rest.is_empty() {
+            let next_open = rest.find("<g mask=\"url(#");
+            let next_close = rest.find("</g>");
+            match (next_open, next_close) {
+                (Some(o), Some(c)) if o < c => {
+                    depth += 1;
+                    max_depth = max_depth.max(depth);
+                    rest = &rest[o + "<g mask=\"url(#".len()..];
+                }
+                (_, Some(c)) => {
+                    depth = depth.saturating_sub(1);
+                    rest = &rest[c + "</g>".len()..];
+                }
+                (Some(o), None) => {
+                    depth += 1;
+                    max_depth = max_depth.max(depth);
+                    rest = &rest[o + "<g mask=\"url(#".len()..];
+                }
+                (None, None) => break,
+            }
+        }
+        max_depth
+    }
+
+    fn base_curve_display_list() -> DisplayList {
+        let mut dl = sample_display_list();
+        dl.items.clear();
+        dl.items.push(DisplayItem::Path {
+            source: Some("curve".into()),
+            commands: vec![
+                PathCommand::MoveTo { x: 20.0, y: 150.0 },
+                PathCommand::LineTo { x: 380.0, y: 150.0 },
+            ],
+            stroke: StrokePaint {
+                color: ColorSpec::Role(ColorRole::PrimaryCurve),
+                width: 2.0,
+                dash: DashPattern::Solid,
+                opacity: 1.0,
+            },
+            clipped: true,
+            label_bound: false,
+        });
+        dl
+    }
+
+    #[test]
+    fn coalesces_disjoint_hollow_markers_into_single_mask() {
+        let mut dl = base_curve_display_list();
+        let markers = [
+            (60.0, 150.0, PointMarker::Hollow),
+            (140.0, 150.0, PointMarker::CircleCross),
+            (220.0, 150.0, PointMarker::CircleDot),
+            (300.0, 150.0, PointMarker::Hollow),
+        ];
+        for (i, (x, y, shape)) in markers.into_iter().enumerate() {
+            dl.items.push(DisplayItem::PointMarker {
+                source: Some(figra_scene::NodeId::new(format!("h{i}"))),
+                center: ScreenPoint::new(x, y),
+                radius_px: 5.0,
+                shape,
+                fill: ColorSpec::Role(ColorRole::Accent),
+                stroke: None,
+                opacity: 1.0,
+            });
+        }
+        let svg = render_display_list_svg(
+            &dl,
+            &SvgOptions {
+                background: false,
+                ..Default::default()
+            },
+        );
+        let prefix = default_id_prefix(&dl);
+        assert_eq!(svg.matches("<mask ").count(), 1);
+        assert_eq!(svg.matches("fill=\"black\" />").count(), markers.len());
+        assert_eq!(svg.matches("<g mask=\"url(#").count(), 1);
+        assert_eq!(max_g_mask_nesting_depth(&svg), 1);
+        assert!(svg.contains(&format!("<mask id=\"{prefix}-hole-1\"")));
+        assert!(!svg.contains(&format!("{prefix}-hole-2")));
+    }
+
+    #[test]
+    fn coalesces_alternating_hollow_and_solid_markers() {
+        let mut dl = base_curve_display_list();
+        for i in 0..5 {
+            let x = 50.0 + i as f64 * 60.0;
+            dl.items.push(DisplayItem::PointMarker {
+                source: Some(figra_scene::NodeId::new(format!("jump_h_{i}"))),
+                center: ScreenPoint::new(x, 120.0),
+                radius_px: 4.5,
+                shape: PointMarker::Hollow,
+                fill: ColorSpec::Role(ColorRole::PrimaryCurve),
+                stroke: None,
+                opacity: 1.0,
+            });
+            dl.items.push(DisplayItem::PointMarker {
+                source: Some(figra_scene::NodeId::new(format!("jump_s_{i}"))),
+                center: ScreenPoint::new(x, 180.0),
+                radius_px: 4.5,
+                shape: PointMarker::Solid,
+                fill: ColorSpec::Role(ColorRole::PrimaryCurve),
+                stroke: None,
+                opacity: 1.0,
+            });
+        }
+        let svg = render_display_list_svg(
+            &dl,
+            &SvgOptions {
+                background: false,
+                ..Default::default()
+            },
+        );
+        assert_eq!(svg.matches("<mask ").count(), 1);
+        assert_eq!(svg.matches("fill=\"black\" />").count(), 5);
+        assert_eq!(max_g_mask_nesting_depth(&svg), 1);
+    }
+
+    #[test]
+    fn splits_mask_layers_for_overlapping_hollow_markers() {
+        let mut dl = base_curve_display_list();
+        dl.items.push(DisplayItem::PointMarker {
+            source: Some("h1".into()),
+            center: ScreenPoint::new(150.0, 150.0),
+            radius_px: 5.0,
+            shape: PointMarker::Hollow,
+            fill: ColorSpec::Role(ColorRole::Accent),
+            stroke: None,
+            opacity: 1.0,
+        });
+        // Overlaps h1's painted stroke (distance 6.0 <= 5.9 + 5.0 = 10.9).
+        dl.items.push(DisplayItem::PointMarker {
+            source: Some("h2".into()),
+            center: ScreenPoint::new(156.0, 150.0),
+            radius_px: 5.0,
+            shape: PointMarker::Hollow,
+            fill: ColorSpec::Role(ColorRole::PrimaryCurve),
+            stroke: None,
+            opacity: 1.0,
+        });
+        let svg = render_display_list_svg(
+            &dl,
+            &SvgOptions {
+                background: false,
+                ..Default::default()
+            },
+        );
+        let prefix = default_id_prefix(&dl);
+        assert_eq!(svg.matches("<mask ").count(), 2);
+        assert_eq!(svg.matches("fill=\"black\" />").count(), 2);
+        assert_eq!(max_g_mask_nesting_depth(&svg), 2);
+        assert!(svg.contains(&format!(
+            "<g mask=\"url(#{prefix}-hole-2)\"><g mask=\"url(#{prefix}-hole-1)\">"
+        )));
+    }
+
+    #[test]
+    fn translucent_halo_behind_hollow_marker_stays_masked() {
+        let mut dl = base_curve_display_list();
+        // Earlier disjoint hollow marker activates hole-1.
+        dl.items.push(DisplayItem::PointMarker {
+            source: Some("h0".into()),
+            center: ScreenPoint::new(60.0, 150.0),
+            radius_px: 5.0,
+            shape: PointMarker::Hollow,
+            fill: ColorSpec::Role(ColorRole::PrimaryCurve),
+            stroke: None,
+            opacity: 1.0,
+        });
+        // Highlighted hollow marker emits a translucent solid halo directly before the hollow ring.
+        dl.items.push(DisplayItem::PointMarker {
+            source: Some("h1".into()),
+            center: ScreenPoint::new(200.0, 150.0),
+            radius_px: 9.5,
+            shape: PointMarker::Solid,
+            fill: ColorSpec::Role(ColorRole::Accent),
+            stroke: None,
+            opacity: 0.24,
+        });
+        dl.items.push(DisplayItem::PointMarker {
+            source: Some("h1".into()),
+            center: ScreenPoint::new(200.0, 150.0),
+            radius_px: 5.0,
+            shape: PointMarker::Hollow,
+            fill: ColorSpec::Role(ColorRole::Accent),
+            stroke: None,
+            opacity: 1.0,
+        });
+        let svg = render_display_list_svg(
+            &dl,
+            &SvgOptions {
+                background: false,
+                ..Default::default()
+            },
+        );
+        let prefix = default_id_prefix(&dl);
+        assert_eq!(svg.matches("<mask ").count(), 2);
+        assert_eq!(max_g_mask_nesting_depth(&svg), 2);
+        let halo_pos = svg
+            .find("cx=\"200\" cy=\"150\" r=\"9.5\"")
+            .expect("halo circle present");
+        let hollow_pos = svg
+            .find("cx=\"200\" cy=\"150\" r=\"5\" fill=\"none\"")
+            .expect("hollow circle present");
+        let between = &svg[halo_pos..hollow_pos];
+        assert!(
+            between.contains("</g>"),
+            "halo must be closed inside {prefix}-hole-2 before the hollow ring is drawn"
+        );
+    }
+
+    #[test]
+    fn flushes_active_mask_on_intervening_path_or_label() {
+        let mut dl = base_curve_display_list();
+        dl.items.push(DisplayItem::PointMarker {
+            source: Some("h1".into()),
+            center: ScreenPoint::new(60.0, 150.0),
+            radius_px: 5.0,
+            shape: PointMarker::Hollow,
+            fill: ColorSpec::Role(ColorRole::Accent),
+            stroke: None,
+            opacity: 1.0,
+        });
+        dl.items.push(DisplayItem::Path {
+            source: Some("mid_path".into()),
+            commands: vec![
+                PathCommand::MoveTo { x: 100.0, y: 120.0 },
+                PathCommand::LineTo { x: 260.0, y: 180.0 },
+            ],
+            stroke: StrokePaint {
+                color: ColorSpec::Role(ColorRole::SecondaryCurve),
+                width: 2.0,
+                dash: DashPattern::Solid,
+                opacity: 1.0,
+            },
+            clipped: false,
+            label_bound: false,
+        });
+        dl.items.push(DisplayItem::PointMarker {
+            source: Some("h2".into()),
+            center: ScreenPoint::new(180.0, 150.0),
+            radius_px: 5.0,
+            shape: PointMarker::Hollow,
+            fill: ColorSpec::Role(ColorRole::Accent),
+            stroke: None,
+            opacity: 1.0,
+        });
+        dl.items.push(DisplayItem::MathLabel {
+            source: Some("mid_lbl".into()),
+            box_rect: ScreenRect::new(280.0, 140.0, 20.0, 14.0),
+            baseline_y: 152.0,
+            anchor: ScreenPoint::new(280.0, 140.0),
+            latex: "P".to_owned(),
+            font_size: 13.0,
+            color: ColorSpec::Role(ColorRole::LabelText),
+            opacity: 1.0,
+        });
+        dl.items.push(DisplayItem::PointMarker {
+            source: Some("h3".into()),
+            center: ScreenPoint::new(320.0, 150.0),
+            radius_px: 5.0,
+            shape: PointMarker::Hollow,
+            fill: ColorSpec::Role(ColorRole::Accent),
+            stroke: None,
+            opacity: 1.0,
+        });
+        let svg = render_display_list_svg(
+            &dl,
+            &SvgOptions {
+                background: false,
+                ..Default::default()
+            },
+        );
+        assert_eq!(svg.matches("<mask ").count(), 3);
+        assert_eq!(svg.matches("fill=\"black\" />").count(), 3);
+        assert_eq!(max_g_mask_nesting_depth(&svg), 3);
+    }
+
+    #[test]
+    fn non_finite_marker_coordinates_fall_back_to_separate_masks() {
+        let mut dl = base_curve_display_list();
+        dl.items.push(DisplayItem::PointMarker {
+            source: Some("h1".into()),
+            center: ScreenPoint::new(60.0, 150.0),
+            radius_px: 5.0,
+            shape: PointMarker::Hollow,
+            fill: ColorSpec::Role(ColorRole::Accent),
+            stroke: None,
+            opacity: 1.0,
+        });
+        dl.items.push(DisplayItem::PointMarker {
+            source: Some("h_nan".into()),
+            center: ScreenPoint::new(f64::NAN, 150.0),
+            radius_px: 5.0,
+            shape: PointMarker::Hollow,
+            fill: ColorSpec::Role(ColorRole::Accent),
+            stroke: None,
+            opacity: 1.0,
+        });
+        let svg = render_display_list_svg(
+            &dl,
+            &SvgOptions {
+                background: false,
+                ..Default::default()
+            },
+        );
+        assert_eq!(svg.matches("<mask ").count(), 2);
+        assert!(!svg.contains("NaN"));
+    }
+
+    #[test]
+    fn coalesces_200_disjoint_hollow_markers_into_one_mask() {
+        let dl = hollow_markers_benchmark_display_list(200);
+        let svg = render_display_list_svg(
+            &dl,
+            &SvgOptions {
+                background: false,
+                ..Default::default()
+            },
+        );
+        assert_eq!(svg.matches("<mask ").count(), 1);
+        assert_eq!(svg.matches("fill=\"black\" />").count(), 200);
+        assert_eq!(svg.matches("<g mask=\"url(#").count(), 1);
+        assert_eq!(max_g_mask_nesting_depth(&svg), 1);
+    }
+
+    fn hollow_markers_benchmark_display_list(count: usize) -> DisplayList {
+        let mut dl = sample_display_list();
+        dl.items.clear();
+        let mut commands = Vec::with_capacity(101);
+        commands.push(PathCommand::MoveTo { x: 20.0, y: 150.0 });
+        for i in 1..=100 {
+            let x = 20.0 + (i as f64) * 3.6;
+            let y = 150.0 + ((i as f64) * 0.2).sin() * 60.0;
+            commands.push(PathCommand::LineTo { x, y });
+        }
+        dl.items.push(DisplayItem::Path {
+            source: Some("bench_curve".into()),
+            commands,
+            stroke: figra_core::StrokePaint {
+                color: ColorSpec::Role(ColorRole::PrimaryCurve),
+                width: 2.0,
+                dash: DashPattern::Solid,
+                opacity: 1.0,
+            },
+            clipped: true,
+            label_bound: false,
+        });
+        for i in 0..count {
+            let col = i % 20;
+            let row = i / 20;
+            dl.items.push(DisplayItem::PointMarker {
+                source: Some(figra_scene::NodeId::new(format!("h{i}"))),
+                center: ScreenPoint::new(25.0 + col as f64 * 18.0, 25.0 + row as f64 * 25.0),
+                radius_px: 4.5,
+                shape: PointMarker::Hollow,
+                fill: ColorSpec::Role(ColorRole::Accent),
+                stroke: None,
+                opacity: 1.0,
+            });
+        }
+        dl
+    }
+
+    #[test]
+    #[ignore]
+    fn bench_transparent_200_hollow_markers() {
+        let dl = hollow_markers_benchmark_display_list(200);
+        let opts = SvgOptions {
+            background: false,
+            ..Default::default()
+        };
+        // Warmup
+        let svg = render_display_list_svg(&dl, &opts);
+        let mask_count = svg.matches("<mask ").count();
+        let cutout_count = svg.matches("fill=\"black\" />").count();
+        let g_mask_count = svg.matches("<g mask=\"url(#").count();
+        let iterations = 50usize;
+        let start = std::time::Instant::now();
+        let mut total_bytes = 0usize;
+        for _ in 0..iterations {
+            let out = render_display_list_svg(&dl, &opts);
+            total_bytes += out.len();
+        }
+        let elapsed = start.elapsed();
+        let avg_us = elapsed.as_secs_f64() * 1e6 / iterations as f64;
+        eprintln!(
+            "K=200 transparent hollow markers: avg={avg_us:.1} us/render ({iterations} iters, total={elapsed:?}), masks={mask_count}, cutouts={cutout_count}, g_masks={g_mask_count}, svg_bytes={}",
+            total_bytes / iterations
+        );
     }
 }
