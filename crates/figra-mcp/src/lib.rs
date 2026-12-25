@@ -15,7 +15,9 @@ use rmcp::{
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::sync::Arc;
 use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::sync::Semaphore;
 
 const LLMS_SPEC: &str = include_str!("../llms.txt");
 
@@ -192,62 +194,115 @@ fn extract_section(section: SpecSection) -> &'static str {
     rest.trim_end()
 }
 
-#[derive(Clone, Default)]
-pub struct FigraMcpServer;
+fn default_cpu_concurrency() -> usize {
+    std::thread::available_parallelism()
+        .map(std::num::NonZeroUsize::get)
+        .unwrap_or(1)
+        .max(1)
+}
+
+#[derive(Clone)]
+pub struct FigraMcpServer {
+    cpu_semaphore: Arc<Semaphore>,
+}
+
+impl Default for FigraMcpServer {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl FigraMcpServer {
+    #[cfg(test)]
+    fn with_max_concurrency(max_concurrency: usize) -> Self {
+        Self {
+            cpu_semaphore: Arc::new(Semaphore::new(max_concurrency.max(1))),
+        }
+    }
+
+    async fn run_blocking<F, T>(&self, work: F) -> Result<T, McpError>
+    where
+        F: FnOnce() -> T + Send + 'static,
+        T: Send + 'static,
+    {
+        let permit = Arc::clone(&self.cpu_semaphore)
+            .acquire_owned()
+            .await
+            .map_err(|e| {
+                McpError::internal_error(format!("CPU worker semaphore closed: {e}"), None)
+            })?;
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            work()
+        })
+        .await
+        .map_err(|e| McpError::internal_error(format!("blocking task failed: {e}"), None))
+    }
+}
 
 #[tool_router]
 impl FigraMcpServer {
     pub fn new() -> Self {
-        Self
+        Self {
+            cpu_semaphore: Arc::new(Semaphore::new(default_cpu_concurrency())),
+        }
     }
 
     #[tool(
         name = "figra_compile",
         description = "Compile Figra DSL source to Scene JSON and collect structured diagnostics and edit-distance suggestions."
     )]
-    fn figra_compile(
+    async fn figra_compile(
         &self,
         Parameters(params): Parameters<CompileParams>,
     ) -> Result<CallToolResult, McpError> {
-        let report = compile_dsl_with_diagnostics(&params.dsl);
-        let structured = serde_json::to_value(&report)
-            .map_err(|e| McpError::internal_error(format!("serialization error: {e}"), None))?;
-        let summary = if report.ok {
-            let n = report.scene.as_ref().map_or(0, |s| s.nodes.len());
-            format!("Compiled successfully ({n} nodes).")
-        } else {
-            serde_json::to_string_pretty(&report.errors).unwrap_or_default()
-        };
-        Ok(tool_result(summary, structured, !report.ok))
+        let dsl = params.dsl;
+        self.run_blocking(move || {
+            let report = compile_dsl_with_diagnostics(&dsl);
+            let structured = serde_json::to_value(&report)
+                .map_err(|e| McpError::internal_error(format!("serialization error: {e}"), None))?;
+            let summary = if report.ok {
+                let n = report.scene.as_ref().map_or(0, |s| s.nodes.len());
+                format!("Compiled successfully ({n} nodes).")
+            } else {
+                serde_json::to_string_pretty(&report.errors).unwrap_or_default()
+            };
+            Ok(tool_result(summary, structured, !report.ok))
+        })
+        .await?
     }
 
     #[tool(
         name = "figra_audit",
         description = "Compile, evaluate, and run the 8-check deterministic Figra quality audit (auditing every step frame when steps are defined); returns QualityReport and self_correction_prompt on failure."
     )]
-    fn figra_audit(
+    async fn figra_audit(
         &self,
         Parameters(params): Parameters<AuditParams>,
     ) -> Result<CallToolResult, McpError> {
-        let report = evaluate_dsl_item("mcp_diagram", None, &params.dsl);
-        let is_err = !report.compile_ok
-            || !report.runtime_ok
-            || report.quality_status == Some(QualityStatus::Fail);
-        let structured = serde_json::to_value(&report)
-            .map_err(|e| McpError::internal_error(format!("serialization error: {e}"), None))?;
-        let text = if let Some(prompt) = &report.self_correction_prompt {
-            prompt.clone()
-        } else {
-            serde_json::to_string_pretty(&structured).unwrap_or_default()
-        };
-        Ok(tool_result(text, structured, is_err))
+        let dsl = params.dsl;
+        self.run_blocking(move || {
+            let report = evaluate_dsl_item("mcp_diagram", None, &dsl);
+            let is_err = !report.compile_ok
+                || !report.runtime_ok
+                || report.quality_status == Some(QualityStatus::Fail);
+            let structured = serde_json::to_value(&report)
+                .map_err(|e| McpError::internal_error(format!("serialization error: {e}"), None))?;
+            let text = if let Some(prompt) = &report.self_correction_prompt {
+                prompt.clone()
+            } else {
+                serde_json::to_string_pretty(&structured).unwrap_or_default()
+            };
+            Ok(tool_result(text, structured, is_err))
+        })
+        .await?
     }
 
     #[tool(
         name = "figra_render_svg",
         description = "Render Figra DSL or Scene JSON directly into standalone SVG (or a multi-panel storyboard SVG grid when storyboard=true) with deterministic quality checks."
     )]
-    fn figra_render_svg(
+    async fn figra_render_svg(
         &self,
         Parameters(params): Parameters<RenderSvgParams>,
     ) -> Result<CallToolResult, McpError> {
@@ -344,40 +399,36 @@ impl FigraMcpServer {
             ..Default::default()
         };
 
-        match render_source_to_svg_with_target(
-            &params.source,
-            is_json,
-            theme,
-            &svg_options,
-            &target,
-        ) {
-            Ok(rendered) => {
-                let failed_strict = strict && rendered.quality.status == QualityStatus::Fail;
-                let mut structured_obj = json!({
-                    "svg": rendered.svg,
-                    "quality": rendered.quality,
-                    "self_correction_prompt": rendered.self_correction_prompt,
-                });
-                if storyboard {
-                    structured_obj["frame_count"] = json!(rendered.frame_count);
-                    structured_obj["step_qualities"] = json!(rendered.step_qualities);
+        let source = params.source;
+        self.run_blocking(move || {
+            match render_source_to_svg_with_target(&source, is_json, theme, &svg_options, &target) {
+                Ok(rendered) => {
+                    let failed_strict = strict && rendered.quality.status == QualityStatus::Fail;
+                    let mut structured_obj = json!({
+                        "svg": rendered.svg,
+                        "quality": rendered.quality,
+                        "self_correction_prompt": rendered.self_correction_prompt,
+                    });
+                    if storyboard {
+                        structured_obj["frame_count"] = json!(rendered.frame_count);
+                        structured_obj["step_qualities"] = json!(rendered.step_qualities);
+                    }
+                    if failed_strict {
+                        let msg = rendered
+                            .self_correction_prompt
+                            .clone()
+                            .unwrap_or_else(|| "Diagram failed strict quality audit".to_owned());
+                        tool_result(msg, structured_obj, true)
+                    } else {
+                        tool_result(rendered.svg, structured_obj, false)
+                    }
                 }
-                if failed_strict {
-                    let msg = rendered
-                        .self_correction_prompt
-                        .clone()
-                        .unwrap_or_else(|| "Diagram failed strict quality audit".to_owned());
-                    Ok(tool_result(msg, structured_obj, true))
-                } else {
-                    Ok(tool_result(rendered.svg, structured_obj, false))
+                Err(err_prompt) => {
+                    tool_result(err_prompt.clone(), json!({ "error": err_prompt }), true)
                 }
             }
-            Err(err_prompt) => Ok(tool_result(
-                err_prompt.clone(),
-                json!({ "error": err_prompt }),
-                true,
-            )),
-        }
+        })
+        .await
     }
 
     #[tool(
@@ -509,13 +560,21 @@ mod tests {
             self.writer.flush().await.unwrap();
         }
 
-        async fn send_request(&mut self, msg: &Value) -> Value {
+        async fn send_json(&mut self, msg: &Value) {
             let raw = serde_json::to_string(msg).unwrap();
             self.send_raw(&raw).await;
+        }
+
+        async fn read_response(&mut self) -> Value {
             let mut resp = String::new();
             let n = self.reader.read_line(&mut resp).await.unwrap();
             assert!(n > 0, "server closed stream unexpectedly");
             serde_json::from_str(resp.trim()).unwrap()
+        }
+
+        async fn send_request(&mut self, msg: &Value) -> Value {
+            self.send_json(msg).await;
+            self.read_response().await
         }
 
         async fn initialize(&mut self) -> Value {
@@ -933,6 +992,134 @@ mod tests {
             finished.is_ok(),
             "server did not close within 5s on unterminated oversized MCP input"
         );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn lightweight_requests_complete_before_concurrent_heavy_render() {
+        let mut client = TestClient::spawn().await;
+        client.initialize().await;
+
+        let heavy_dsl = "\
+size 800 600
+camera auto
+param a = 1 in 0.2..2.0
+step 1 \"a=0.4\" set a=0.4
+step 2 \"a=0.7\" set a=0.7
+step 3 \"a=1.0\" set a=1.0
+step 4 \"a=1.3\" set a=1.3
+step 5 \"a=1.6\" set a=1.6
+step 6 \"a=1.9\" set a=1.9
+surface3d s1: z = a * sin(x * 1.5) * cos(y * 1.5) on -2.5..2.5, grid=24x24, \"s1\"
+surface3d s2: z = -0.35 * (x^2 + y^2) + a on -2.5..2.5, grid=20x20, \"s2\"
+";
+
+        client
+            .send_json(&json!({
+                "jsonrpc": "2.0",
+                "id": 201,
+                "method": "tools/call",
+                "params": {
+                    "name": "figra_render_svg",
+                    "arguments": {
+                        "source": heavy_dsl,
+                        "storyboard": true,
+                        "columns": 3
+                    }
+                }
+            }))
+            .await;
+
+        // Yield once so the server starts reading and dispatching the heavy render first.
+        tokio::task::yield_now().await;
+
+        client
+            .send_json(&json!({ "jsonrpc": "2.0", "id": 202, "method": "ping" }))
+            .await;
+        client
+            .send_json(&json!({
+                "jsonrpc": "2.0",
+                "id": 203,
+                "method": "tools/call",
+                "params": { "name": "figra_dsl_spec", "arguments": { "section": "rules" } }
+            }))
+            .await;
+
+        let mut arrival_ids = Vec::with_capacity(3);
+        let mut responses = std::collections::HashMap::new();
+        for _ in 0..3 {
+            let resp = client.read_response().await;
+            let id = resp["id"].as_i64().expect("numeric response id");
+            arrival_ids.push(id);
+            responses.insert(id, resp);
+        }
+
+        assert_eq!(
+            arrival_ids[2], 201,
+            "expected ping (202) and figra_dsl_spec (203) to arrive before heavy render (201), got order: {arrival_ids:?}"
+        );
+        assert!(arrival_ids[..2].contains(&202));
+        assert!(arrival_ids[..2].contains(&203));
+
+        assert_eq!(responses[&202]["result"], json!({}));
+        assert_eq!(
+            responses[&203]["result"]["structuredContent"]["section"],
+            "rules"
+        );
+        assert_ne!(responses[&201]["result"]["isError"], true);
+        assert_eq!(
+            responses[&201]["result"]["structuredContent"]["frame_count"],
+            6
+        );
+        assert!(
+            responses[&201]["result"]["structuredContent"]["svg"]
+                .as_str()
+                .unwrap()
+                .starts_with("<svg ")
+        );
+
+        client.shutdown().await;
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn invalid_render_params_fail_before_acquiring_cpu_permit_and_closed_semaphore_maps_to_internal_error()
+     {
+        let server = FigraMcpServer::with_max_concurrency(1);
+        let held_permit = Arc::clone(&server.cpu_semaphore)
+            .acquire_owned()
+            .await
+            .expect("acquire sole permit");
+
+        let invalid = tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            server.figra_render_svg(Parameters(RenderSvgParams {
+                source: "size 480 320\nrange auto\nf(x) = x^2".to_owned(),
+                format: None,
+                theme: None,
+                transparent: None,
+                title: None,
+                raw_latex: None,
+                labels: None,
+                strict: None,
+                step: Some(0),
+                storyboard: None,
+                columns: None,
+                steps: None,
+            })),
+        )
+        .await
+        .expect("invalid params must not wait on semaphore");
+        let err = invalid.expect_err("step=0 must fail with invalid_params");
+        assert_eq!(err.code, rmcp::model::ErrorCode::INVALID_PARAMS);
+
+        drop(held_permit);
+        server.cpu_semaphore.close();
+        let closed_err = server
+            .figra_compile(Parameters(CompileParams {
+                dsl: "size 480 320\nrange auto\nf(x) = x^2".to_owned(),
+            }))
+            .await
+            .expect_err("closed semaphore must return internal_error");
+        assert_eq!(closed_err.code, rmcp::model::ErrorCode::INTERNAL_ERROR);
     }
 
     #[test]
