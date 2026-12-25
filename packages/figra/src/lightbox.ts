@@ -119,6 +119,17 @@ export function openFigraLightbox(options: OpenFigraLightboxOptions): FigraLight
   const sliders = document.createElement('div');
   sliders.className = 'figra-lightbox-sliders';
   const paramDefs = view.getParamDefs();
+  let sliderRaf = 0;
+  const pendingParams = new Map<string, number>();
+  const flushPendingParams = (): void => {
+    sliderRaf = 0;
+    if (pendingParams.size === 0) return;
+    const entries = Array.from(pendingParams.entries());
+    pendingParams.clear();
+    for (const [id, value] of entries) {
+      view.setParam(id, value);
+    }
+  };
   if (paramDefs.length > 0) {
     for (const p of paramDefs) {
       const item = document.createElement('label');
@@ -137,7 +148,10 @@ export function openFigraLightbox(options: OpenFigraLightboxOptions): FigraLight
       input.addEventListener('input', () => {
         const next = Number(input.value);
         val.textContent = next.toFixed(2);
-        view.setParam(p.id, next);
+        pendingParams.set(p.id, next);
+        if (sliderRaf === 0) {
+          sliderRaf = window.requestAnimationFrame(flushPendingParams);
+        }
       });
       item.append(name, input, val);
       sliders.appendChild(item);
@@ -191,6 +205,11 @@ export function openFigraLightbox(options: OpenFigraLightboxOptions): FigraLight
   const cleanup = (): void => {
     if (cleaned) return;
     cleaned = true;
+    if (sliderRaf !== 0) {
+      window.cancelAnimationFrame(sliderRaf);
+      sliderRaf = 0;
+    }
+    pendingParams.clear();
     view.dispose();
     dialog.remove();
     options.onClose?.();

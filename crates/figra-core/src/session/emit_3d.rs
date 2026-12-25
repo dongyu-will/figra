@@ -310,11 +310,13 @@ impl SceneSession {
             items.extend(batch);
         }
 
+        let occluder_index = OccluderIndex::new(&occluders);
+
         if cam.show_axes {
-            emit_3d_axes(
+            emit_3d_axes_with_index(
                 &cam,
                 &cam_tf,
-                &occluders,
+                &occluder_index,
                 measurer,
                 items,
                 obstacles,
@@ -338,7 +340,7 @@ impl SceneSession {
                                obstacles: &mut ObstacleField| {
             let (sa, _) = cam_tf.project(a);
             let (sb, _) = cam_tf.project(b);
-            let segments = split_edge_visibility(a, b, &occluders, &cam_tf);
+            let segments = occluder_index.split_edge_visibility(a, b, &cam_tf);
             for (t0, t1, visible) in segments {
                 let p0 = ScreenPoint::new(sa.x + (sb.x - sa.x) * t0, sa.y + (sb.y - sa.y) * t0);
                 let p1 = ScreenPoint::new(sa.x + (sb.x - sa.x) * t1, sa.y + (sb.y - sa.y) * t1);

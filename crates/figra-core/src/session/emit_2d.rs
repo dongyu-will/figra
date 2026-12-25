@@ -1,21 +1,26 @@
 use super::*;
 
-fn consume_sample_output(
-    out: SampleOutput,
-    remaining_curve_evals: &mut usize,
-) -> Result<Vec<Vec<SamplePoint>>, CoreError> {
-    if out.evals > *remaining_curve_evals {
+fn debit_curve_evals(evals: usize, remaining_curve_evals: &mut usize) -> Result<(), CoreError> {
+    if evals > *remaining_curve_evals {
         return Err(CoreError::ResourceLimitExceeded(format!(
             "scene curve evaluation count exceeds limit ({MAX_SCENE_CURVE_EVALS})"
         )));
     }
-    *remaining_curve_evals -= out.evals;
+    *remaining_curve_evals -= evals;
+    Ok(())
+}
+
+fn consume_sample_output(
+    out: SampleOutput,
+    remaining_curve_evals: &mut usize,
+) -> Result<(Vec<Vec<SamplePoint>>, usize), CoreError> {
+    debit_curve_evals(out.evals, remaining_curve_evals)?;
     if out.truncated {
         return Err(CoreError::ResourceLimitExceeded(
             "curve sampling budget exhausted before reaching accuracy limit".to_owned(),
         ));
     }
-    Ok(out.polylines)
+    Ok((out.polylines, out.evals))
 }
 
 fn sample_cartesian_branch(
@@ -383,8 +388,10 @@ impl SceneSession {
         pending_labels: &mut Vec<PendingLabel>,
         hit_index: &mut HitIndex,
         remaining_curve_evals: &mut usize,
+        curve_cache: &mut HashMap<NodeId, CachedCurveEntry>,
+        #[cfg(test)] curve_misses: &mut usize,
     ) -> Result<(), CoreError> {
-        let Some(eval) = self.geo_cache.get(&node.id).cloned() else {
+        let Some(eval) = self.geo_cache.get(&node.id) else {
             return Ok(());
         };
         let sampler_cfg = SamplerConfig {
@@ -394,35 +401,67 @@ impl SceneSession {
             scale_y: tf.scale_y,
             ..Default::default()
         };
+        let sample_key = CurveSampleKey::from_transform(tf);
 
         match (&node.kind, eval) {
             (
                 NodeKind::FunctionPlot { style, .. },
                 EvaluatedNode::Function { expr, var, domain },
             ) => {
-                let [x0, x1] = domain.unwrap_or(tf.world_x_range);
-                let bound = expr.bind_1(params, &var);
-                let out = sample_cartesian_branch(
-                    &|x| bound.eval(x),
-                    [x0.max(tf.world_x_range[0]), x1.min(tf.world_x_range[1])],
-                    tf,
-                    &sampler_cfg,
-                    remaining_curve_evals.saturating_add(1),
+                let bound = expr.bind_1(params, var);
+                let cache_hit = matches!(
+                    curve_cache.get(&node.id),
+                    Some(entry)
+                        if entry.key == sample_key
+                            && matches!(entry.samples, CachedCurveSamples::Polylines { .. })
                 );
-                let branches = consume_sample_output(out, remaining_curve_evals)?;
-                self.emit_sampled_branches(
-                    node,
-                    &branches,
-                    style,
-                    true,
-                    tf,
-                    Some(&|p| WorldPoint::new(p, bound.eval(p))),
-                    measurer,
-                    items,
-                    obstacles,
-                    pending_labels,
-                    hit_index,
-                )?;
+                if !cache_hit {
+                    let [x0, x1] = domain.unwrap_or(tf.world_x_range);
+                    let out = sample_cartesian_branch(
+                        &|x| bound.eval(x),
+                        [x0.max(tf.world_x_range[0]), x1.min(tf.world_x_range[1])],
+                        tf,
+                        &sampler_cfg,
+                        remaining_curve_evals.saturating_add(1),
+                    );
+                    let (polylines, evals) = consume_sample_output(out, remaining_curve_evals)?;
+                    #[cfg(test)]
+                    {
+                        *curve_misses += 1;
+                    }
+                    curve_cache.insert(
+                        node.id.clone(),
+                        CachedCurveEntry {
+                            key: sample_key,
+                            samples: CachedCurveSamples::Polylines { polylines, evals },
+                        },
+                    );
+                } else if let Some(CachedCurveEntry {
+                    samples: CachedCurveSamples::Polylines { evals, .. },
+                    ..
+                }) = curve_cache.get(&node.id)
+                {
+                    debit_curve_evals(*evals, remaining_curve_evals)?;
+                }
+                if let Some(CachedCurveEntry {
+                    samples: CachedCurveSamples::Polylines { polylines, .. },
+                    ..
+                }) = curve_cache.get(&node.id)
+                {
+                    self.emit_sampled_branches(
+                        node,
+                        polylines,
+                        style,
+                        true,
+                        tf,
+                        Some(&|p| WorldPoint::new(p, bound.eval(p))),
+                        measurer,
+                        items,
+                        obstacles,
+                        pending_labels,
+                        hit_index,
+                    )?;
+                }
             }
             (
                 NodeKind::ParametricPlot { style, .. },
@@ -433,28 +472,59 @@ impl SceneSession {
                     domain,
                 },
             ) => {
-                let bx = x_expr.bind_1(params, &var);
-                let by = y_expr.bind_1(params, &var);
-                let out = sample_parametric_counted(
-                    &|t| (bx.eval(t), by.eval(t)),
-                    domain,
-                    &sampler_cfg,
-                    remaining_curve_evals.saturating_add(1),
+                let bx = x_expr.bind_1(params, var);
+                let by = y_expr.bind_1(params, var);
+                let cache_hit = matches!(
+                    curve_cache.get(&node.id),
+                    Some(entry)
+                        if entry.key == sample_key
+                            && matches!(entry.samples, CachedCurveSamples::Polylines { .. })
                 );
-                let branches = consume_sample_output(out, remaining_curve_evals)?;
-                self.emit_sampled_branches(
-                    node,
-                    &branches,
-                    style,
-                    true,
-                    tf,
-                    Some(&|t| WorldPoint::new(bx.eval(t), by.eval(t))),
-                    measurer,
-                    items,
-                    obstacles,
-                    pending_labels,
-                    hit_index,
-                )?;
+                if !cache_hit {
+                    let out = sample_parametric_counted(
+                        &|t| (bx.eval(t), by.eval(t)),
+                        *domain,
+                        &sampler_cfg,
+                        remaining_curve_evals.saturating_add(1),
+                    );
+                    let (polylines, evals) = consume_sample_output(out, remaining_curve_evals)?;
+                    #[cfg(test)]
+                    {
+                        *curve_misses += 1;
+                    }
+                    curve_cache.insert(
+                        node.id.clone(),
+                        CachedCurveEntry {
+                            key: sample_key,
+                            samples: CachedCurveSamples::Polylines { polylines, evals },
+                        },
+                    );
+                } else if let Some(CachedCurveEntry {
+                    samples: CachedCurveSamples::Polylines { evals, .. },
+                    ..
+                }) = curve_cache.get(&node.id)
+                {
+                    debit_curve_evals(*evals, remaining_curve_evals)?;
+                }
+                if let Some(CachedCurveEntry {
+                    samples: CachedCurveSamples::Polylines { polylines, .. },
+                    ..
+                }) = curve_cache.get(&node.id)
+                {
+                    self.emit_sampled_branches(
+                        node,
+                        polylines,
+                        style,
+                        true,
+                        tf,
+                        Some(&|t| WorldPoint::new(bx.eval(t), by.eval(t))),
+                        measurer,
+                        items,
+                        obstacles,
+                        pending_labels,
+                        hit_index,
+                    )?;
+                }
             }
             (
                 NodeKind::PolarPlot { style, .. },
@@ -464,54 +534,113 @@ impl SceneSession {
                     domain,
                 },
             ) => {
-                let br = r_expr.bind_1(params, &var);
-                let out = sample_polar_counted(
-                    &|th| br.eval(th),
-                    domain,
-                    &sampler_cfg,
-                    remaining_curve_evals.saturating_add(1),
+                let br = r_expr.bind_1(params, var);
+                let cache_hit = matches!(
+                    curve_cache.get(&node.id),
+                    Some(entry)
+                        if entry.key == sample_key
+                            && matches!(entry.samples, CachedCurveSamples::Polylines { .. })
                 );
-                let branches = consume_sample_output(out, remaining_curve_evals)?;
-                self.emit_sampled_branches(
-                    node,
-                    &branches,
-                    style,
-                    true,
-                    tf,
-                    Some(&|th| {
-                        let r = br.eval(th);
-                        WorldPoint::new(r * th.cos(), r * th.sin())
-                    }),
-                    measurer,
-                    items,
-                    obstacles,
-                    pending_labels,
-                    hit_index,
-                )?;
+                if !cache_hit {
+                    let out = sample_polar_counted(
+                        &|th| br.eval(th),
+                        *domain,
+                        &sampler_cfg,
+                        remaining_curve_evals.saturating_add(1),
+                    );
+                    let (polylines, evals) = consume_sample_output(out, remaining_curve_evals)?;
+                    #[cfg(test)]
+                    {
+                        *curve_misses += 1;
+                    }
+                    curve_cache.insert(
+                        node.id.clone(),
+                        CachedCurveEntry {
+                            key: sample_key,
+                            samples: CachedCurveSamples::Polylines { polylines, evals },
+                        },
+                    );
+                } else if let Some(CachedCurveEntry {
+                    samples: CachedCurveSamples::Polylines { evals, .. },
+                    ..
+                }) = curve_cache.get(&node.id)
+                {
+                    debit_curve_evals(*evals, remaining_curve_evals)?;
+                }
+                if let Some(CachedCurveEntry {
+                    samples: CachedCurveSamples::Polylines { polylines, .. },
+                    ..
+                }) = curve_cache.get(&node.id)
+                {
+                    self.emit_sampled_branches(
+                        node,
+                        polylines,
+                        style,
+                        true,
+                        tf,
+                        Some(&|th| {
+                            let r = br.eval(th);
+                            WorldPoint::new(r * th.cos(), r * th.sin())
+                        }),
+                        measurer,
+                        items,
+                        obstacles,
+                        pending_labels,
+                        hit_index,
+                    )?;
+                }
             }
             (NodeKind::ImplicitPlot { style, .. }, EvaluatedNode::Implicit(expr)) => {
-                let bound = expr.bind_2(params, "x", "y");
-                let branches = sample_implicit_with_grad(
-                    &|x, y| bound.eval(x, y),
-                    &|x, y| bound.eval_grad(x, y),
-                    tf.world_x_range,
-                    tf.world_y_range,
-                    96,
-                    72,
+                let cache_hit = matches!(
+                    curve_cache.get(&node.id),
+                    Some(entry)
+                        if entry.key == sample_key
+                            && matches!(entry.samples, CachedCurveSamples::Polylines { .. })
                 );
-                self.emit_sampled_branches(
-                    node,
-                    &branches,
-                    style,
-                    true,
-                    tf,
-                    None,
-                    measurer,
-                    items,
-                    obstacles,
-                    pending_labels,
-                    hit_index,
-                )?;
+                if !cache_hit {
+                    let bound = expr.bind_2(params, "x", "y");
+                    let polylines = sample_implicit_with_grad(
+                        &|x, y| bound.eval(x, y),
+                        &|x, y| bound.eval_grad(x, y),
+                        tf.world_x_range,
+                        tf.world_y_range,
+                        96,
+                        72,
+                    );
+                    #[cfg(test)]
+                    {
+                        *curve_misses += 1;
+                    }
+                    curve_cache.insert(
+                        node.id.clone(),
+                        CachedCurveEntry {
+                            key: sample_key,
+                            samples: CachedCurveSamples::Polylines {
+                                polylines,
+                                evals: 0,
+                            },
+                        },
+                    );
+                }
+                if let Some(CachedCurveEntry {
+                    samples: CachedCurveSamples::Polylines { polylines, .. },
+                    ..
+                }) = curve_cache.get(&node.id)
+                {
+                    self.emit_sampled_branches(
+                        node,
+                        polylines,
+                        style,
+                        true,
+                        tf,
+                        None,
+                        measurer,
+                        items,
+                        obstacles,
+                        pending_labels,
+                        hit_index,
+                    )?;
+                }
             }
             (
                 NodeKind::ContourPlot {
@@ -522,33 +651,61 @@ impl SceneSession {
                 },
                 EvaluatedNode::Contour { expr, levels },
             ) => {
-                let bound = expr.bind_2(params, "x", "y");
-                let contoured = sample_contours_with_grad(
-                    &|x, y| bound.eval(x, y),
-                    &|x, y| bound.eval_grad(x, y),
-                    &levels,
-                    tf.world_x_range,
-                    tf.world_y_range,
-                    *grid_x,
-                    *grid_y,
+                let cache_hit = matches!(
+                    curve_cache.get(&node.id),
+                    Some(entry)
+                        if entry.key == sample_key
+                            && matches!(entry.samples, CachedCurveSamples::Polylines { .. })
                 );
-                let mut all_branches: Vec<Vec<SamplePoint>> = Vec::new();
-                for (_level, branches) in contoured {
-                    all_branches.extend(branches);
+                if !cache_hit {
+                    let bound = expr.bind_2(params, "x", "y");
+                    let contoured = sample_contours_with_grad(
+                        &|x, y| bound.eval(x, y),
+                        &|x, y| bound.eval_grad(x, y),
+                        levels,
+                        tf.world_x_range,
+                        tf.world_y_range,
+                        *grid_x,
+                        *grid_y,
+                    );
+                    let mut polylines: Vec<Vec<SamplePoint>> = Vec::new();
+                    for (_level, branches) in contoured {
+                        polylines.extend(branches);
+                    }
+                    #[cfg(test)]
+                    {
+                        *curve_misses += 1;
+                    }
+                    curve_cache.insert(
+                        node.id.clone(),
+                        CachedCurveEntry {
+                            key: sample_key,
+                            samples: CachedCurveSamples::Polylines {
+                                polylines,
+                                evals: 0,
+                            },
+                        },
+                    );
                 }
-                self.emit_sampled_branches(
-                    node,
-                    &all_branches,
-                    style,
-                    true,
-                    tf,
-                    None,
-                    measurer,
-                    items,
-                    obstacles,
-                    pending_labels,
-                    hit_index,
-                )?;
+                if let Some(CachedCurveEntry {
+                    samples: CachedCurveSamples::Polylines { polylines, .. },
+                    ..
+                }) = curve_cache.get(&node.id)
+                {
+                    self.emit_sampled_branches(
+                        node,
+                        polylines,
+                        style,
+                        true,
+                        tf,
+                        None,
+                        measurer,
+                        items,
+                        obstacles,
+                        pending_labels,
+                        hit_index,
+                    )?;
+                }
             }
             (
                 NodeKind::OdeCurve {
@@ -619,8 +776,8 @@ impl SceneSession {
                 },
                 EvaluatedNode::Band { horizontal, lo, hi },
             ) => {
-                for bound in [lo, hi] {
-                    let (pa, pb) = if horizontal {
+                for bound in [*lo, *hi] {
+                    let (pa, pb) = if *horizontal {
                         (
                             WorldPoint::new(tf.world_x_range[0], bound),
                             WorldPoint::new(tf.world_x_range[1], bound),
@@ -659,9 +816,9 @@ impl SceneSession {
                         | NodeKind::Line { .. }
                 );
                 let seg = match eval_line {
-                    EvaluatedNode::Segment(a, b) => Some([a, b]),
+                    EvaluatedNode::Segment(a, b) => Some([*a, *b]),
                     EvaluatedNode::Asymptote(line) => clip_line_to_rect(
-                        line,
+                        *line,
                         tf.world_x_range[0],
                         tf.world_x_range[1],
                         tf.world_y_range[0],
@@ -669,7 +826,7 @@ impl SceneSession {
                     ),
                     EvaluatedNode::Line { line, ray_origin } => match ray_origin {
                         Some(orig) => clip_ray_to_rect(
-                            orig,
+                            *orig,
                             line.dir,
                             tf.world_x_range[0],
                             tf.world_x_range[1],
@@ -677,7 +834,7 @@ impl SceneSession {
                             tf.world_y_range[1],
                         ),
                         None => clip_line_to_rect(
-                            line,
+                            *line,
                             tf.world_x_range[0],
                             tf.world_x_range[1],
                             tf.world_y_range[0],
@@ -962,7 +1119,7 @@ impl SceneSession {
                 }
             }
             (NodeKind::Circle { style, .. }, EvaluatedNode::Circle(c)) => {
-                let pts = sample_circle_screen(&c, tf);
+                let pts = sample_circle_screen(c, tf);
                 obstacles.add_polyline(&pts);
                 items.push(DisplayItem::Path {
                     source: Some(node.id.clone()),
@@ -1092,7 +1249,7 @@ impl SceneSession {
                         vec![pt_at(0.35), pt_at(0.65)]
                     };
                     let mut resolved_lbl = lbl.clone();
-                    let s_center = tf.world_to_screen(center);
+                    let s_center = tf.world_to_screen(*center);
                     let rdx = anchor.x - s_center.x;
                     let rdy = anchor.y - s_center.y;
                     if rdx.hypot(rdy) > 1e-4
@@ -1122,7 +1279,7 @@ impl SceneSession {
                     rotation,
                 },
             ) => {
-                let pts = sample_ellipse_screen(center, rx, ry, rotation, tf);
+                let pts = sample_ellipse_screen(*center, *rx, *ry, *rotation, tf);
                 obstacles.add_polyline(&pts);
                 items.push(DisplayItem::Path {
                     source: Some(node.id.clone()),
@@ -1156,7 +1313,7 @@ impl SceneSession {
                         )
                     };
                     let mut resolved_lbl = lbl.clone();
-                    let s_center = tf.world_to_screen(center);
+                    let s_center = tf.world_to_screen(*center);
                     let rdx = anchor.x - s_center.x;
                     let rdy = anchor.y - s_center.y;
                     if rdx.hypot(rdy) > 1e-4
@@ -1269,8 +1426,8 @@ impl SceneSession {
                 },
                 EvaluatedNode::Brace { a, b },
             ) => {
-                let sa = tf.world_to_screen(a);
-                let sb = tf.world_to_screen(b);
+                let sa = tf.world_to_screen(*a);
+                let sb = tf.world_to_screen(*b);
                 let dx = sb.x - sa.x;
                 let dy = sb.y - sa.y;
                 let len = dx.hypot(dy);
@@ -1375,20 +1532,71 @@ impl SceneSession {
                 },
                 EvaluatedNode::Piecewise { var, branches },
             ) => {
+                let cache_hit = matches!(
+                    curve_cache.get(&node.id),
+                    Some(entry)
+                        if entry.key == sample_key
+                            && matches!(entry.samples, CachedCurveSamples::Piecewise { .. })
+                );
+                if !cache_hit {
+                    let mut branch_polylines = Vec::with_capacity(branches.len());
+                    let mut total_evals = 0usize;
+                    for br in branches {
+                        let x0 = br.domain[0].max(tf.world_x_range[0]);
+                        let x1 = br.domain[1].min(tf.world_x_range[1]);
+                        if x1 > x0 + 1e-12 {
+                            let bound = br.expr.bind_1(params, var);
+                            let out = sample_cartesian_branch(
+                                &|x| bound.eval(x),
+                                [x0, x1],
+                                tf,
+                                &sampler_cfg,
+                                remaining_curve_evals.saturating_add(1),
+                            );
+                            let (sampled, evals) =
+                                consume_sample_output(out, remaining_curve_evals)?;
+                            total_evals = total_evals.saturating_add(evals);
+                            branch_polylines.push(sampled);
+                        } else {
+                            branch_polylines.push(Vec::new());
+                        }
+                    }
+                    #[cfg(test)]
+                    {
+                        *curve_misses += 1;
+                    }
+                    curve_cache.insert(
+                        node.id.clone(),
+                        CachedCurveEntry {
+                            key: sample_key,
+                            samples: CachedCurveSamples::Piecewise {
+                                branch_polylines,
+                                evals: total_evals,
+                            },
+                        },
+                    );
+                } else if let Some(CachedCurveEntry {
+                    samples: CachedCurveSamples::Piecewise { evals, .. },
+                    ..
+                }) = curve_cache.get(&node.id)
+                {
+                    debit_curve_evals(*evals, remaining_curve_evals)?;
+                }
+
+                let cached_branches = match curve_cache.get(&node.id) {
+                    Some(CachedCurveEntry {
+                        samples:
+                            CachedCurveSamples::Piecewise {
+                                branch_polylines, ..
+                            },
+                        ..
+                    }) => branch_polylines.as_slice(),
+                    _ => &[],
+                };
+
                 let mut longest_screen: Option<Vec<ScreenPoint>> = None;
                 for (idx, br) in branches.iter().enumerate() {
-                    let x0 = br.domain[0].max(tf.world_x_range[0]);
-                    let x1 = br.domain[1].min(tf.world_x_range[1]);
-                    if x1 > x0 + 1e-12 {
-                        let bound = br.expr.bind_1(params, &var);
-                        let out = sample_cartesian_branch(
-                            &|x| bound.eval(x),
-                            [x0, x1],
-                            tf,
-                            &sampler_cfg,
-                            remaining_curve_evals.saturating_add(1),
-                        );
-                        let sampled = consume_sample_output(out, remaining_curve_evals)?;
+                    if let Some(sampled) = cached_branches.get(idx) {
                         for sub in sampled {
                             if sub.len() < 2 {
                                 continue;
@@ -1425,8 +1633,8 @@ impl SceneSession {
                     if *show_endpoints {
                         let d0 = br.domain[0];
                         let d1 = br.domain[1];
-                        let y0 = br.expr.eval_with_var(params, &var, d0);
-                        let y1 = br.expr.eval_with_var(params, &var, d1);
+                        let y0 = br.expr.eval_with_var(params, var, d0);
+                        let y1 = br.expr.eval_with_var(params, var, d1);
 
                         if d0 >= tf.world_x_range[0] - 1e-9
                             && d0 <= tf.world_x_range[1] + 1e-9
@@ -1436,7 +1644,7 @@ impl SceneSession {
                         {
                             let suppress_left = idx > 0 && {
                                 let prev = &branches[idx - 1];
-                                let prev_y1 = prev.expr.eval_with_var(params, &var, prev.domain[1]);
+                                let prev_y1 = prev.expr.eval_with_var(params, var, prev.domain[1]);
                                 (prev.domain[1] - d0).abs() < 1e-6
                                     && prev_y1.is_finite()
                                     && (prev_y1 - y0).abs() < 1e-4
@@ -1461,7 +1669,7 @@ impl SceneSession {
                         {
                             let (skip_right, force_hollow) = if idx + 1 < branches.len() {
                                 let next = &branches[idx + 1];
-                                let next_y0 = next.expr.eval_with_var(params, &var, next.domain[0]);
+                                let next_y0 = next.expr.eval_with_var(params, var, next.domain[0]);
                                 if (d1 - next.domain[0]).abs() < 1e-6
                                     && next_y0.is_finite()
                                     && (y1 - next_y0).abs() < 1e-4
@@ -1591,10 +1799,10 @@ impl SceneSession {
                 });
 
                 if lo.is_some() {
-                    emit_piecewise_dot(&node.id, p_bl, left_closed, style, items, obstacles);
+                    emit_piecewise_dot(&node.id, p_bl, *left_closed, style, items, obstacles);
                 }
                 if hi.is_some() {
-                    emit_piecewise_dot(&node.id, p_br, right_closed, style, items, obstacles);
+                    emit_piecewise_dot(&node.id, p_br, *right_closed, style, items, obstacles);
                 }
 
                 if let Some(lbl) = &node.label {
@@ -1615,7 +1823,7 @@ impl SceneSession {
                 EvaluatedNode::InequalityRegion { polygons, centroid },
             ) => {
                 if let Some(b_style) = border {
-                    for poly in &polygons {
+                    for poly in polygons {
                         if poly.len() >= 3 {
                             let pts: Vec<ScreenPoint> =
                                 poly.iter().map(|p| tf.world_to_screen(*p)).collect();
@@ -1633,7 +1841,7 @@ impl SceneSession {
                 if let Some(lbl) = &node.label
                     && !polygons.is_empty()
                 {
-                    let sp = tf.world_to_screen(centroid);
+                    let sp = tf.world_to_screen(*centroid);
                     self.queue_node_label(
                         &node.id,
                         lbl,
@@ -1656,15 +1864,15 @@ impl SceneSession {
             ) => {
                 let [x0, x1] = tf.world_x_range;
                 let [y0, y1] = tf.world_y_range;
-                let cell_w_w = (x1 - x0) / grid_x as f64;
-                let cell_h_w = (y1 - y0) / grid_y as f64;
+                let cell_w_w = (x1 - x0) / *grid_x as f64;
+                let cell_h_w = (y1 - y0) / *grid_y as f64;
                 let cell_px = (cell_w_w * tf.scale_x).min(cell_h_w * tf.scale_y);
                 let half = 0.5 * cell_px * length_factor;
                 let bound = dy_dx_expr.bind_2(params, "x", "y");
                 let mut cmds = Vec::new();
-                for j in 0..grid_y {
+                for j in 0..*grid_y {
                     let y = y0 + (j as f64 + 0.5) * cell_h_w;
-                    for i in 0..grid_x {
+                    for i in 0..*grid_x {
                         let x = x0 + (i as f64 + 0.5) * cell_w_w;
                         let m = bound.eval(x, y);
                         if !m.is_finite() {
@@ -1725,7 +1933,7 @@ impl SceneSession {
                     self.queue_node_label(
                         &node.id,
                         lbl,
-                        tf.world_to_screen(centroid),
+                        tf.world_to_screen(*centroid),
                         LabelPriority::CurveOrRegion,
                         true,
                         measurer,
@@ -1750,17 +1958,17 @@ impl SceneSession {
             ) => {
                 let [x0, x1] = tf.world_x_range;
                 let [y0, y1] = tf.world_y_range;
-                let cell_w = (x1 - x0) / grid_x as f64;
-                let cell_h = (y1 - y0) / grid_y as f64;
+                let cell_w = (x1 - x0) / *grid_x as f64;
+                let cell_h = (y1 - y0) / *grid_y as f64;
                 let cell_px = (cell_w * tf.scale_x).min(cell_h * tf.scale_y);
                 let max_px = cell_px * scale;
                 let bfx = fx_expr.bind_2(params, "x", "y");
                 let bfy = fy_expr.bind_2(params, "x", "y");
                 let mut samples = Vec::with_capacity(grid_x * grid_y);
                 let mut mags = Vec::with_capacity(grid_x * grid_y);
-                for j in 0..grid_y {
+                for j in 0..*grid_y {
                     let y = y0 + (j as f64 + 0.5) * cell_h;
-                    for i in 0..grid_x {
+                    for i in 0..*grid_x {
                         let x = x0 + (i as f64 + 0.5) * cell_w;
                         let vx = bfx.eval(x, y);
                         let vy = bfy.eval(x, y);
@@ -1777,7 +1985,7 @@ impl SceneSession {
                     }
                 }
                 if !samples.is_empty() {
-                    let ref_mag = if normalize {
+                    let ref_mag = if *normalize {
                         1.0
                     } else {
                         mags.sort_by(|a, b| a.total_cmp(b));
@@ -1788,7 +1996,7 @@ impl SceneSession {
                     for (c, sx, sy, mag) in samples {
                         let ux = sx / mag;
                         let uy = sy / mag;
-                        let len_px = if normalize {
+                        let len_px = if *normalize {
                             max_px
                         } else {
                             let frac = (mag / ref_mag).clamp(0.0, 1.0);
@@ -1838,7 +2046,7 @@ impl SceneSession {
                 },
                 EvaluatedNode::ScanArrow { segments },
             ) => {
-                for (wa, wb) in &segments {
+                for (wa, wb) in segments {
                     let sa = tf.world_to_screen(*wa);
                     let sb = tf.world_to_screen(*wb);
                     let (_, sb_draw) = trim_segment_screen(sa, sb, 0.0, *arrow_size_px * 0.62);
@@ -1924,7 +2132,7 @@ impl SceneSession {
                     });
                 }
                 if let Some(lbl) = &node.label {
-                    let sp = tf.world_to_screen(centroid);
+                    let sp = tf.world_to_screen(*centroid);
                     self.queue_node_label(
                         &node.id,
                         lbl,
@@ -1947,7 +2155,7 @@ impl SceneSession {
                 let mut cmds = Vec::new();
                 let mut max_y_pt: Option<ScreenPoint> = None;
                 let mut max_y_val = f64::NEG_INFINITY;
-                for wp in &points {
+                for wp in points {
                     let s0 = tf.world_to_screen(WorldPoint::new(wp.x, 0.0));
                     let s1 = tf.world_to_screen(*wp);
                     obstacles.add_polyline(&[s0, s1]);
@@ -2003,7 +2211,7 @@ impl SceneSession {
                 let mut prev_x = domain[0];
                 let mut in_domain_anchor: Option<WorldPoint> = None;
 
-                for wp in &points {
+                for wp in points {
                     if wp.x < domain[0] - 1e-9 {
                         prev_y = wp.y;
                         continue;
@@ -2116,7 +2324,7 @@ impl SceneSession {
                 let mut valid_pts: Vec<(WorldPoint, ScreenPoint, Option<f64>)> = Vec::new();
                 let mut err_cmds: Vec<PathCommand> = Vec::new();
 
-                for &(wp, y_err) in &points {
+                for &(wp, y_err) in points {
                     let sp = tf.world_to_screen(wp);
                     if !sp.x.is_finite() || !sp.y.is_finite() {
                         continue;
@@ -2162,7 +2370,7 @@ impl SceneSession {
                 }
 
                 if *connect {
-                    for run in build_data_series_runs(&points, *interpolation, *closed, tf) {
+                    for run in build_data_series_runs(points, *interpolation, *closed, tf) {
                         let pts_s: Vec<ScreenPoint> = run.iter().map(|(s, _)| *s).collect();
                         obstacles.add_polyline(&pts_s);
                         hit_index
@@ -2333,12 +2541,12 @@ impl SceneSession {
         pending_labels: &mut Vec<PendingLabel>,
         hit_index: &mut HitIndex,
     ) -> Result<(), CoreError> {
-        let Some(eval) = self.geo_cache.get(&node.id).cloned() else {
+        let Some(eval) = self.geo_cache.get(&node.id) else {
             return Ok(());
         };
         match (&node.kind, eval) {
             (NodeKind::Point { marker, style, .. }, EvaluatedNode::Point(wp)) => {
-                let sp = tf.world_to_screen(wp);
+                let sp = tf.world_to_screen(*wp);
                 if !sp.x.is_finite() || !sp.y.is_finite() {
                     return Ok(());
                 }
@@ -2347,7 +2555,7 @@ impl SceneSession {
                     hit_index.points.push((
                         node.id.clone(),
                         sp,
-                        wp,
+                        *wp,
                         style.radius_px,
                         node.interactive,
                     ));
@@ -2389,7 +2597,7 @@ impl SceneSession {
                     node: node.id.0.clone(),
                     reason: e.to_string(),
                 })?;
-                let sp = tf.world_to_screen(pos);
+                let sp = tf.world_to_screen(*pos);
                 let centered = callout.is_none()
                     && matches!(
                         anchor_spec,

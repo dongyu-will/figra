@@ -1,4 +1,3 @@
-import katex from 'katex';
 import { paintDisplayListGeometry } from './canvas-renderer.js';
 import {
   resolveStoryboardColumns,
@@ -1401,11 +1400,7 @@ export class FigraDiagramElement extends BaseHTMLElement {
           lbl.style.color = resolveColor(item.color, dl.theme);
           lbl.style.opacity = String(item.opacity ?? 1);
           lbl.dataset.latex = item.latex;
-          lbl.innerHTML = katex.renderToString(item.latex, {
-            throwOnError: false,
-            displayMode: false,
-            output: 'html',
-          });
+          lbl.innerHTML = runtime.measurer.renderHtml(item.latex);
           overlay.appendChild(lbl);
         }
 

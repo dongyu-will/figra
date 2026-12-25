@@ -174,6 +174,20 @@ async function bootstrap(): Promise<void> {
     if (params.length > 0) {
       const sliderList = document.createElement('div');
       sliderList.className = 'slider-list';
+      let sliderRaf = 0;
+      const pendingParams = new Map<string, number>();
+      const flushPendingParams = (): void => {
+        sliderRaf = 0;
+        if (!diagramEl.isConnected || pendingParams.size === 0) {
+          pendingParams.clear();
+          return;
+        }
+        const entries = Array.from(pendingParams.entries());
+        pendingParams.clear();
+        for (const [id, value] of entries) {
+          diagramEl.setParam(id, value);
+        }
+      };
       for (const p of params) {
         const item = document.createElement('div');
         item.className = 'slider-item';
@@ -192,7 +206,10 @@ async function bootstrap(): Promise<void> {
         input.addEventListener('input', () => {
           const v = Number(input.value);
           valSpan.textContent = v.toFixed(2);
-          diagramEl.setParam(p.id, v);
+          pendingParams.set(p.id, v);
+          if (sliderRaf === 0) {
+            sliderRaf = window.requestAnimationFrame(flushPendingParams);
+          }
         });
         item.append(lbl, input, valSpan);
         sliderList.appendChild(item);
@@ -277,6 +294,7 @@ async function bootstrap(): Promise<void> {
     galleryEl.appendChild(gridEl);
 
     const list = dataset[currentGroup];
+    const cardsFrag = document.createDocumentFragment();
 
     for (const fig of list) {
       const card = document.createElement('article');
@@ -415,8 +433,9 @@ async function bootstrap(): Promise<void> {
       });
 
       card.append(stage, editorWrap);
-      gridEl.appendChild(card);
+      cardsFrag.appendChild(card);
     }
+    gridEl.appendChild(cardsFrag);
   }
 
   tabGroup.addEventListener('click', (ev) => {

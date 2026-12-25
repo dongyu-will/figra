@@ -24,11 +24,12 @@ use crate::label::{LabelMeasurer, LabelRequest};
 use crate::placement::{LabelPriority, ObstacleField, PendingLabel};
 use crate::quality::{QualityReport, RenderWithQuality, audit_render};
 use crate::scene3d::{
-    Camera3DTransform, OccluderTri3d, SolidMesh3d, SurfaceQuadMesh3d, Vec3, build_box_mesh,
-    build_cone_mesh, build_cylinder_mesh, build_grid_surface_mesh, build_polyhedron_mesh,
-    build_prism_mesh, build_pyramid_mesh, build_sphere_mesh, emit_3d_axes, face_normal_newell,
-    foot_on_line_3d, foot_on_plane_3d, project_faces_footprint, project_point_to_plane,
-    push_occluder_face, solid_silhouette_segments, split_edge_visibility, trim_edge_end_3d,
+    Camera3DTransform, OccluderIndex, OccluderTri3d, SolidMesh3d, SurfaceQuadMesh3d, Vec3,
+    build_box_mesh, build_cone_mesh, build_cylinder_mesh, build_grid_surface_mesh,
+    build_polyhedron_mesh, build_prism_mesh, build_pyramid_mesh, build_sphere_mesh,
+    emit_3d_axes_with_index, face_normal_newell, foot_on_line_3d, foot_on_plane_3d,
+    project_faces_footprint, project_point_to_plane, push_occluder_face, solid_silhouette_segments,
+    trim_edge_end_3d,
 };
 use crate::viewport::{ViewportTransform, map_axis, unmap_axis};
 use figra_expr::{
@@ -54,28 +55,106 @@ pub const MAX_PATH_COMMANDS: usize = 120_000;
 pub const MAX_PENDING_LABELS: usize = 256;
 pub const MAX_SCENE_CURVE_EVALS: usize = 200_000;
 
-fn check_render_budget(items: &[DisplayItem]) -> Result<(), CoreError> {
-    if items.len() > MAX_DISPLAY_ITEMS {
-        return Err(CoreError::ResourceLimitExceeded(format!(
-            "display item count {} exceeds limit ({MAX_DISPLAY_ITEMS})",
-            items.len()
-        )));
-    }
-    let path_cmds: usize = items
-        .iter()
-        .map(|it| match it {
-            DisplayItem::Path { commands, .. } | DisplayItem::Fill { commands, .. } => {
-                commands.len()
+#[derive(Default)]
+struct RenderBudgetTracker {
+    checked_items: usize,
+    path_cmds: usize,
+}
+
+impl RenderBudgetTracker {
+    fn check(&mut self, items: &[DisplayItem]) -> Result<(), CoreError> {
+        if items.len() > MAX_DISPLAY_ITEMS {
+            return Err(CoreError::ResourceLimitExceeded(format!(
+                "display item count {} exceeds limit ({MAX_DISPLAY_ITEMS})",
+                items.len()
+            )));
+        }
+        for it in &items[self.checked_items..] {
+            match it {
+                DisplayItem::Path { commands, .. } | DisplayItem::Fill { commands, .. } => {
+                    self.path_cmds = self.path_cmds.saturating_add(commands.len());
+                }
+                _ => {}
             }
-            _ => 0,
-        })
-        .fold(0usize, usize::saturating_add);
-    if path_cmds > MAX_PATH_COMMANDS {
-        return Err(CoreError::ResourceLimitExceeded(format!(
-            "path command count {path_cmds} exceeds limit ({MAX_PATH_COMMANDS})"
-        )));
+        }
+        self.checked_items = items.len();
+        if self.path_cmds > MAX_PATH_COMMANDS {
+            return Err(CoreError::ResourceLimitExceeded(format!(
+                "path command count {} exceeds limit ({MAX_PATH_COMMANDS})",
+                self.path_cmds
+            )));
+        }
+        Ok(())
     }
-    Ok(())
+}
+
+fn check_render_budget(items: &[DisplayItem]) -> Result<(), CoreError> {
+    let mut tracker = RenderBudgetTracker::default();
+    tracker.check(items)
+}
+
+#[inline]
+fn f64_key(v: f64) -> u64 {
+    if v == 0.0 {
+        0.0_f64.to_bits()
+    } else {
+        v.to_bits()
+    }
+}
+
+#[inline]
+fn axis_scale_key(scale: AxisScale) -> u8 {
+    match scale {
+        AxisScale::Linear => 0,
+        AxisScale::Log10 => 1,
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) struct CurveSampleKey {
+    world_x_range: [u64; 2],
+    world_y_range: [u64; 2],
+    mapped_y_range: [u64; 2],
+    scale_x: u64,
+    scale_y: u64,
+    x_scale: u8,
+    y_scale: u8,
+}
+
+impl CurveSampleKey {
+    pub(super) fn from_transform(tf: &ViewportTransform) -> Self {
+        Self {
+            world_x_range: [f64_key(tf.world_x_range[0]), f64_key(tf.world_x_range[1])],
+            world_y_range: [f64_key(tf.world_y_range[0]), f64_key(tf.world_y_range[1])],
+            mapped_y_range: [f64_key(tf.mapped_y_range[0]), f64_key(tf.mapped_y_range[1])],
+            scale_x: f64_key(tf.scale_x),
+            scale_y: f64_key(tf.scale_y),
+            x_scale: axis_scale_key(tf.x_scale),
+            y_scale: axis_scale_key(tf.y_scale),
+        }
+    }
+}
+
+pub(super) enum CachedCurveSamples {
+    Polylines {
+        polylines: Vec<Vec<SamplePoint>>,
+        evals: usize,
+    },
+    Piecewise {
+        branch_polylines: Vec<Vec<Vec<SamplePoint>>>,
+        evals: usize,
+    },
+}
+
+pub(super) struct CachedCurveEntry {
+    pub(super) key: CurveSampleKey,
+    pub(super) samples: CachedCurveSamples,
+}
+
+struct RenderCoreOutput {
+    display_list: DisplayList,
+    tf: ViewportTransform,
+    obstacles: ObstacleField,
 }
 
 #[derive(Debug, Clone)]
@@ -252,6 +331,9 @@ pub struct SceneSession {
     pub(super) active_step: Option<u32>,
     pub(crate) geo_cache: HashMap<NodeId, EvaluatedNode>,
     pub(super) dirty_nodes: HashSet<NodeId>,
+    pub(super) curve_sample_cache: HashMap<NodeId, CachedCurveEntry>,
+    #[cfg(test)]
+    pub(super) curve_sample_misses: usize,
     pub(crate) hit_index: HitIndex,
 }
 
@@ -285,6 +367,9 @@ impl SceneSession {
             active_step: None,
             geo_cache: HashMap::new(),
             dirty_nodes,
+            curve_sample_cache: HashMap::new(),
+            #[cfg(test)]
+            curve_sample_misses: 0,
             hit_index: HitIndex::default(),
         };
         session.resolve_auto_framing();
@@ -1412,19 +1497,39 @@ impl SceneSession {
         let mut queue = VecDeque::new();
         queue.push_back(root.clone());
         while let Some(id) = queue.pop_front() {
-            if self.dirty_nodes.insert(id.clone())
-                && let Some(children) = self.compiled.dependents.get(&id)
-            {
-                for c in children {
-                    queue.push_back(c.clone());
+            if self.dirty_nodes.insert(id.clone()) {
+                self.curve_sample_cache.remove(&id);
+                if let Some(children) = self.compiled.dependents.get(&id) {
+                    for c in children {
+                        queue.push_back(c.clone());
+                    }
                 }
             }
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn curve_sample_misses(&self) -> usize {
+        self.curve_sample_misses
+    }
+
+    #[cfg(test)]
+    pub(crate) fn reset_curve_sample_misses(&mut self) {
+        self.curve_sample_misses = 0;
+    }
+
     pub fn render(&mut self, measurer: &dyn LabelMeasurer) -> Result<DisplayList, CoreError> {
-        self.render_with_quality(measurer)
-            .map(|res| res.display_list)
+        self.render_for_labels(measurer, true, true)
+    }
+
+    pub fn render_for_labels(
+        &mut self,
+        measurer: &dyn LabelMeasurer,
+        include_axis_labels: bool,
+        include_node_labels: bool,
+    ) -> Result<DisplayList, CoreError> {
+        self.render_core(measurer, include_axis_labels, include_node_labels)
+            .map(|out| out.display_list)
     }
 
     pub fn render_with_quality(
@@ -1440,6 +1545,20 @@ impl SceneSession {
         include_axis_labels: bool,
         include_node_labels: bool,
     ) -> Result<RenderWithQuality, CoreError> {
+        let out = self.render_core(measurer, include_axis_labels, include_node_labels)?;
+        let quality = audit_render(self, &out.tf, &out.display_list, &out.obstacles);
+        Ok(RenderWithQuality {
+            display_list: out.display_list,
+            quality,
+        })
+    }
+
+    fn render_core(
+        &mut self,
+        measurer: &dyn LabelMeasurer,
+        include_axis_labels: bool,
+        include_node_labels: bool,
+    ) -> Result<RenderCoreOutput, CoreError> {
         figra_scene::validate_viewport(&self.viewport)?;
         if let Some(axes) = &self.compiled.scene.axes {
             if axes.x_scale == AxisScale::Log10 && self.viewport.x_range[0] <= 0.0 {
@@ -1465,6 +1584,7 @@ impl SceneSession {
         let mut pending_labels: Vec<PendingLabel> = Vec::new();
         let mut hit_index = HitIndex::default();
         let mut remaining_curve_evals = MAX_SCENE_CURVE_EVALS;
+        let mut budget = RenderBudgetTracker::default();
 
         if let Some(axes) = self.compiled.scene.axes.clone() {
             self.emit_axes(
@@ -1476,7 +1596,7 @@ impl SceneSession {
                 &mut obstacles,
                 &mut pending_labels,
             )?;
-            check_render_budget(&items)?;
+            budget.check(&items)?;
         }
 
         let mut ordered_nodes: Vec<(usize, &SceneNode)> =
@@ -1489,26 +1609,41 @@ impl SceneSession {
                 continue;
             }
             self.emit_node_fills(node, &tf, &mut items);
-            check_render_budget(&items)?;
+            budget.check(&items)?;
         }
 
-        for (_, node) in &ordered_nodes {
-            if !self.is_node_visible(node) {
-                continue;
+        let mut curve_cache = std::mem::take(&mut self.curve_sample_cache);
+        #[cfg(test)]
+        let mut curve_misses = 0usize;
+        let stroke_res: Result<(), CoreError> = (|| {
+            for (_, node) in &ordered_nodes {
+                if !self.is_node_visible(node) {
+                    continue;
+                }
+                self.emit_node_strokes(
+                    node,
+                    &tf,
+                    &param_map,
+                    measurer,
+                    &mut items,
+                    &mut obstacles,
+                    &mut pending_labels,
+                    &mut hit_index,
+                    &mut remaining_curve_evals,
+                    &mut curve_cache,
+                    #[cfg(test)]
+                    &mut curve_misses,
+                )?;
+                budget.check(&items)?;
             }
-            self.emit_node_strokes(
-                node,
-                &tf,
-                &param_map,
-                measurer,
-                &mut items,
-                &mut obstacles,
-                &mut pending_labels,
-                &mut hit_index,
-                &mut remaining_curve_evals,
-            )?;
-            check_render_budget(&items)?;
+            Ok(())
+        })();
+        self.curve_sample_cache = curve_cache;
+        #[cfg(test)]
+        {
+            self.curve_sample_misses += curve_misses;
         }
+        stroke_res?;
 
         for (_, node) in &ordered_nodes {
             if !self.is_node_visible(node) {
@@ -1523,7 +1658,7 @@ impl SceneSession {
                 &mut pending_labels,
                 &mut hit_index,
             )?;
-            check_render_budget(&items)?;
+            budget.check(&items)?;
         }
 
         self.emit_3d_scene(
@@ -1534,7 +1669,7 @@ impl SceneSession {
             &mut obstacles,
             &mut pending_labels,
         )?;
-        check_render_budget(&items)?;
+        budget.check(&items)?;
 
         pending_labels.retain(|lbl| {
             if lbl.source.is_some() {
@@ -1652,11 +1787,11 @@ impl SceneSession {
             resolved_camera3d: self.camera3d.clone(),
             items,
         };
-        let quality = audit_render(self, &tf, &display_list, &obstacles);
 
-        Ok(RenderWithQuality {
+        Ok(RenderCoreOutput {
             display_list,
-            quality,
+            tf,
+            obstacles,
         })
     }
 
@@ -1907,5 +2042,173 @@ fn node_kind_name(kind: &NodeKind) -> &'static str {
         NodeKind::DataSeries { .. } => "data_series",
         NodeKind::OdeCurve { .. } => "ode_curve",
         NodeKind::ContourPlot { .. } => "contour_plot",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::label::HeuristicLabelMeasurer;
+    use crate::quality::{audit_render_count, reset_audit_render_count};
+    use figra_scene::Scene;
+
+    #[test]
+    fn render_and_render_for_labels_skip_audit_with_exact_parity() {
+        let scenes = [
+            r#"{
+                "viewport": { "width": 460, "height": 320, "x_range": [-3, 3], "y_range": [-2, 4] },
+                "nodes": [
+                    { "id": "f", "kind": "function_plot", "expr": "0.5*x^2 - 1", "label": { "latex": "f(x)" } },
+                    { "id": "P", "kind": "point", "def": { "type": "free", "x": 1.0, "y": 1.0 }, "interactive": true, "label": { "latex": "P" } },
+                    { "id": "Q", "kind": "label", "anchor": { "world": { "x": -1.5, "y": 2.0 } }, "latex": "Q" }
+                ]
+            }"#,
+            r#"{
+                "viewport": { "width": 460, "height": 320, "x_range": [-2, 2], "y_range": [-2, 2], "aspect_lock": true },
+                "camera3d": { "yaw_deg": -45, "pitch_deg": 28, "show_axes": true, "auto_fit": true },
+                "nodes": [
+                    { "id": "cube", "kind": "solid3d", "solid": { "type": "box", "min": [-1, -1, -1], "max": [1, 1, 1] }, "label": { "latex": "B" } },
+                    { "id": "A", "kind": "point3d", "def": { "type": "free", "x": 1, "y": 1, "z": 1 }, "label": { "latex": "A" } }
+                ]
+            }"#,
+        ];
+
+        for json in scenes {
+            let scene = Scene::from_json_str(json).unwrap();
+            let mut s_fast = SceneSession::new(CompiledScene::compile(scene.clone()).unwrap());
+            let mut s_qual = SceneSession::new(CompiledScene::compile(scene).unwrap());
+
+            reset_audit_render_count();
+            let dl_fast = s_fast.render(&HeuristicLabelMeasurer).unwrap();
+            assert_eq!(audit_render_count(), 0, "render() must skip audit_render");
+
+            let dl_no_node = s_fast
+                .render_for_labels(&HeuristicLabelMeasurer, true, false)
+                .unwrap();
+            assert_eq!(
+                audit_render_count(),
+                0,
+                "render_for_labels() must skip audit_render"
+            );
+
+            let res_qual = s_qual.render_with_quality(&HeuristicLabelMeasurer).unwrap();
+            assert_eq!(
+                audit_render_count(),
+                1,
+                "render_with_quality() must run audit_render once"
+            );
+            assert_eq!(dl_fast, res_qual.display_list);
+
+            let res_no_node = s_qual
+                .render_with_quality_for_labels(&HeuristicLabelMeasurer, true, false)
+                .unwrap();
+            assert_eq!(dl_no_node, res_no_node.display_list);
+
+            for (x, y) in [(230.0, 160.0), (260.0, 140.0), (180.0, 200.0)] {
+                assert_eq!(
+                    s_fast.hit_test_filtered(ScreenPoint::new(x, y), 24.0, true),
+                    s_qual.hit_test_filtered(ScreenPoint::new(x, y), 24.0, true)
+                );
+            }
+        }
+    }
+
+    fn all_six_plots_scene_json() -> &'static str {
+        r#"{
+            "viewport": { "width": 520, "height": 360, "x_range": [-4, 4], "y_range": [-3, 3] },
+            "steps": [
+                { "step": 1, "params": [{ "param": "a", "value": 1.0 }] },
+                { "step": 2, "params": [{ "param": "a", "value": 1.8 }], "range": { "x_range": [-3, 3], "y_range": [-2, 2] } }
+            ],
+            "nodes": [
+                { "id": "a", "kind": "param", "value": 1.0, "min": -2.0, "max": 3.0 },
+                { "id": "P", "kind": "point", "def": { "type": "free", "x": 0.5, "y": 0.5 }, "interactive": true },
+                { "id": "f", "kind": "function_plot", "expr": "a*sin(x)", "domain": [-4, 4] },
+                { "id": "pm", "kind": "parametric_plot", "x_expr": "2*cos(t)", "y_expr": "a*sin(t)", "domain": [0, 6.28318] },
+                { "id": "pl", "kind": "polar_plot", "r_expr": "1 + 0.4*a*cos(theta)", "domain": [0, 6.28318] },
+                { "id": "im", "kind": "implicit_plot", "expr": "x^2 + y^2 - a*2.5" },
+                { "id": "ct", "kind": "contour_plot", "expr": "x^2 - y^2", "levels": [-1, 0, 1], "grid_x": 36, "grid_y": 28 },
+                { "id": "pw", "kind": "piecewise_plot", "branches": [
+                    { "expr": "-a", "domain": [-4, 0], "left_closed": true, "right_closed": false },
+                    { "expr": "0.5*x", "domain": [0, 4], "left_closed": true, "right_closed": true }
+                ] }
+            ]
+        }"#
+    }
+
+    #[test]
+    fn curve_sample_cache_reuses_and_invalidates_across_all_six_plot_types() {
+        let scene = Scene::from_json_str(all_six_plots_scene_json()).unwrap();
+        let mut session = SceneSession::new(CompiledScene::compile(scene.clone()).unwrap());
+
+        session.reset_curve_sample_misses();
+        let _dl0 = session.render(&HeuristicLabelMeasurer).unwrap();
+        assert_eq!(
+            session.curve_sample_misses(),
+            6,
+            "initial render should sample all 6 plot types once"
+        );
+
+        // Unrelated point drag, highlight change, and theme change must hit cache for all 6 plots.
+        session.reset_curve_sample_misses();
+        session
+            .set_free_point(&NodeId::from("P"), WorldPoint::new(1.5, -1.0))
+            .unwrap();
+        session
+            .set_highlighted_nodes(vec![NodeId::from("P")])
+            .unwrap();
+        session.set_theme(ThemeMode::Dark);
+        let dl_cached = session.render(&HeuristicLabelMeasurer).unwrap();
+        assert_eq!(
+            session.curve_sample_misses(),
+            0,
+            "unrelated drag/highlight/theme must not resample any plot"
+        );
+
+        let mut fresh = SceneSession::new(CompiledScene::compile(scene.clone()).unwrap());
+        fresh
+            .set_free_point(&NodeId::from("P"), WorldPoint::new(1.5, -1.0))
+            .unwrap();
+        fresh
+            .set_highlighted_nodes(vec![NodeId::from("P")])
+            .unwrap();
+        fresh.set_theme(ThemeMode::Dark);
+        let dl_fresh = fresh.render(&HeuristicLabelMeasurer).unwrap();
+        assert_eq!(dl_cached, dl_fresh);
+
+        // Parameter change invalidates dependent plots (f, pm, pl, im, pw) while keeping ct cached.
+        session.reset_curve_sample_misses();
+        session.set_param(&NodeId::from("a"), 2.0).unwrap();
+        let dl_param = session.render(&HeuristicLabelMeasurer).unwrap();
+        assert_eq!(session.curve_sample_misses(), 5);
+        fresh.set_param(&NodeId::from("a"), 2.0).unwrap();
+        assert_eq!(dl_param, fresh.render(&HeuristicLabelMeasurer).unwrap());
+
+        // Viewport range change invalidates all 6 plots.
+        session.reset_curve_sample_misses();
+        let mut vp = session.viewport().clone();
+        vp.x_range = [-3.0, 3.0];
+        session.set_viewport(vp.clone());
+        let dl_vp = session.render(&HeuristicLabelMeasurer).unwrap();
+        assert_eq!(session.curve_sample_misses(), 6);
+        fresh.set_viewport(vp.clone());
+        assert_eq!(dl_vp, fresh.render(&HeuristicLabelMeasurer).unwrap());
+
+        // Canvas size change changes scale_x/scale_y and invalidates all 6 plots.
+        session.reset_curve_sample_misses();
+        vp.width = 640.0;
+        session.set_viewport(vp.clone());
+        let dl_size = session.render(&HeuristicLabelMeasurer).unwrap();
+        assert_eq!(session.curve_sample_misses(), 6);
+        fresh.set_viewport(vp);
+        assert_eq!(dl_size, fresh.render(&HeuristicLabelMeasurer).unwrap());
+
+        // Active step with param & range overrides invalidates and matches a fresh session.
+        session.reset_curve_sample_misses();
+        session.set_active_step(Some(2), true).unwrap();
+        let dl_step = session.render(&HeuristicLabelMeasurer).unwrap();
+        assert_eq!(session.curve_sample_misses(), 6);
+        fresh.set_active_step(Some(2), true).unwrap();
+        assert_eq!(dl_step, fresh.render(&HeuristicLabelMeasurer).unwrap());
     }
 }

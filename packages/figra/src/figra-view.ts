@@ -1,4 +1,3 @@
-import katex from 'katex';
 import { paintDisplayListGeometry } from './canvas-renderer.js';
 import { displayListToSvg, exportViewToPngBlob } from './export.js';
 import { screenToWorld } from './interaction.js';
@@ -142,7 +141,13 @@ export class FigraView {
       }
     | null = null;
   private rafPending = 0;
-  private queuedMove: { sx: number; sy: number } | null = null;
+  private queuedMove: { clientX: number; clientY: number } | null = null;
+  private hoverRafPending = 0;
+  private queuedHover: { clientX: number; clientY: number } | null = null;
+  private wheelRafPending = 0;
+  private pendingWheel3dZoom: number | null = null;
+  private pendingWheel2dRanges: { x_range: [number, number]; y_range: [number, number] } | null =
+    null;
 
   constructor(container: HTMLElement, options: FigraViewOptions) {
     ensureFigraBaseStyles();
@@ -224,6 +229,8 @@ export class FigraView {
     if (this._interactive === interactive) return;
     this._interactive = interactive;
     if (!interactive) {
+      this.cancelPendingWheel();
+      this.cancelPendingHover();
       this.hoveredNodeId = null;
       this.dragState = null;
       this.canvas.style.cursor = 'default';
@@ -251,6 +258,9 @@ export class FigraView {
 
   setPanZoomEnabled(enabled: boolean): void {
     this._panZoomEnabled = enabled;
+    if (!enabled) {
+      this.cancelPendingWheel();
+    }
   }
 
   setScrollGuard(enabled: boolean): void {
@@ -303,6 +313,7 @@ export class FigraView {
 
   setCamera3DPreview(yawDeg: number, pitchDeg: number, zoom: number): DisplayList | null {
     if (!this.session || !this.camera3dState) return null;
+    this.cancelPendingWheel();
     this.camera3dState.yaw_deg = yawDeg;
     this.camera3dState.pitch_deg = Math.max(-89, Math.min(89, pitchDeg));
     this.camera3dState.zoom = Math.max(0.25, Math.min(5.0, zoom));
@@ -340,6 +351,63 @@ export class FigraView {
     return params;
   }
 
+  private cancelPendingWheel(): void {
+    if (this.wheelRafPending !== 0) {
+      window.cancelAnimationFrame(this.wheelRafPending);
+      this.wheelRafPending = 0;
+    }
+    this.pendingWheel3dZoom = null;
+    this.pendingWheel2dRanges = null;
+  }
+
+  private cancelPendingHover(): void {
+    if (this.hoverRafPending !== 0) {
+      window.cancelAnimationFrame(this.hoverRafPending);
+      this.hoverRafPending = 0;
+    }
+    this.queuedHover = null;
+  }
+
+  private flushPendingWheel(): void {
+    if (this.wheelRafPending !== 0) {
+      window.cancelAnimationFrame(this.wheelRafPending);
+      this.wheelRafPending = 0;
+    }
+    const nextZoom = this.pendingWheel3dZoom;
+    const nextRanges = this.pendingWheel2dRanges;
+    this.pendingWheel3dZoom = null;
+    this.pendingWheel2dRanges = null;
+    if (!this.session || !this.scene) return;
+    if (nextZoom !== null && this.camera3dState) {
+      this.camera3dState.zoom = nextZoom;
+      this.session.setCamera3D(
+        this.camera3dState.yaw_deg,
+        this.camera3dState.pitch_deg,
+        nextZoom,
+      );
+      const dl = this.session.render();
+      this.paintDisplayList(dl);
+      this.root.dispatchEvent(
+        new CustomEvent('figra-interaction', {
+          bubbles: true,
+          detail: {
+            type: 'camera3d',
+            yaw_deg: this.camera3dState.yaw_deg,
+            pitch_deg: this.camera3dState.pitch_deg,
+            zoom: nextZoom,
+            target: this.camera3dState.target,
+            committed: true,
+            dl,
+          },
+        }),
+      );
+      return;
+    }
+    if (nextRanges) {
+      this.applyViewportRanges(nextRanges.x_range, nextRanges.y_range, true);
+    }
+  }
+
   private bindPointerEvents(): void {
     const localCoords = (e: { clientX: number; clientY: number }): { sx: number; sy: number } => {
       const rect = this.canvas.getBoundingClientRect();
@@ -351,6 +419,8 @@ export class FigraView {
         return;
       }
       if (e.button !== 0) return;
+      this.flushPendingWheel();
+      this.cancelPendingHover();
       this.root.focus({ preventScroll: true });
       this.dragMoved = false;
       if (!this._interactive) return;
@@ -386,30 +456,52 @@ export class FigraView {
 
     this.canvas.addEventListener('pointermove', (e) => {
       if (!this._interactive || !this.session) return;
-      const { sx, sy } = localCoords(e);
       if (this.dragState) {
-        this.queuedMove = { sx, sy };
+        this.queuedMove = { clientX: e.clientX, clientY: e.clientY };
         if (this.rafPending === 0) {
           this.rafPending = window.requestAnimationFrame(() => {
             this.rafPending = 0;
             if (this.queuedMove) {
               const mv = this.queuedMove;
               this.queuedMove = null;
-              this.applyDragMove(mv.sx, mv.sy);
+              const { sx, sy } = localCoords(mv);
+              this.applyDragMove(sx, sy);
             }
           });
         }
         return;
       }
 
-      const hit = this.session.hitTest(sx, sy, 14, this._labels === 'all');
-      const nextHover = hit?.interactive ? hit.node_id : null;
-      this.canvas.style.cursor = nextHover ? 'grab' : 'default';
-      if (nextHover !== this.hoveredNodeId) {
-        this.hoveredNodeId = nextHover;
-        if (this.lastDisplayList) {
-          this.paintDisplayList(this.lastDisplayList);
+      if (this.interactiveNodeIds.size === 0) {
+        this.cancelPendingHover();
+        this.canvas.style.cursor = 'default';
+        if (this.hoveredNodeId !== null) {
+          this.hoveredNodeId = null;
+          if (this.lastDisplayList) {
+            this.paintDisplayList(this.lastDisplayList);
+          }
         }
+        return;
+      }
+
+      this.queuedHover = { clientX: e.clientX, clientY: e.clientY };
+      if (this.hoverRafPending === 0) {
+        this.hoverRafPending = window.requestAnimationFrame(() => {
+          this.hoverRafPending = 0;
+          const hv = this.queuedHover;
+          this.queuedHover = null;
+          if (!hv || !this._interactive || !this.session || this.dragState) return;
+          const { sx, sy } = localCoords(hv);
+          const hit = this.session.hitTest(sx, sy, 14, this._labels === 'all');
+          const nextHover = hit?.interactive ? hit.node_id : null;
+          this.canvas.style.cursor = nextHover ? 'grab' : 'default';
+          if (nextHover !== this.hoveredNodeId) {
+            this.hoveredNodeId = nextHover;
+            if (this.lastDisplayList) {
+              this.paintDisplayList(this.lastDisplayList);
+            }
+          }
+        });
       }
     });
 
@@ -422,7 +514,8 @@ export class FigraView {
         this.rafPending = 0;
       }
       if (!isCancel && queued) {
-        this.applyDragMove(queued.sx, queued.sy);
+        const { sx, sy } = localCoords(queued);
+        this.applyDragMove(sx, sy);
       }
       const committedMode = !isCancel && this.dragMoved ? this.dragState.mode : null;
       const committedPointId =
@@ -616,38 +709,28 @@ export class FigraView {
         e.preventDefault();
         if (this.camera3dState) {
           const factor = e.deltaY > 0 ? 1 / 1.08 : 1.08;
-          const nextZoom = Math.max(0.25, Math.min(5.0, this.camera3dState.zoom * factor));
-          this.camera3dState.zoom = nextZoom;
-          this.session.setCamera3D(
-            this.camera3dState.yaw_deg,
-            this.camera3dState.pitch_deg,
-            nextZoom,
-          );
-          const dl = this.session.render();
-          this.paintDisplayList(dl);
-          this.root.dispatchEvent(
-            new CustomEvent('figra-interaction', {
-              bubbles: true,
-              detail: {
-                type: 'camera3d',
-                yaw_deg: this.camera3dState.yaw_deg,
-                pitch_deg: this.camera3dState.pitch_deg,
-                zoom: nextZoom,
-                target: this.camera3dState.target,
-                committed: true,
-                dl,
-              },
-            }),
-          );
+          const baseZoom = this.pendingWheel3dZoom ?? this.camera3dState.zoom;
+          const nextZoom = Math.max(0.25, Math.min(5.0, baseZoom * factor));
+          this.pendingWheel3dZoom = nextZoom;
+          if (this.wheelRafPending === 0) {
+            this.wheelRafPending = window.requestAnimationFrame(() => this.flushPendingWheel());
+          }
           return;
         }
         const { sx, sy } = localCoords(e);
         const dl = this.lastDisplayList;
+        const baseX = this.pendingWheel2dRanges?.x_range ?? dl.world_x_range;
+        const baseY = this.pendingWheel2dRanges?.y_range ?? dl.world_y_range;
         const axesScale = readAxesScale(this.scene?.axes);
-        const focus = screenToWorld(sx, sy, dl, axesScale);
+        const focus = screenToWorld(
+          sx,
+          sy,
+          { ...dl, world_x_range: baseX, world_y_range: baseY },
+          axesScale,
+        );
         const factor = e.deltaY > 0 ? 1.12 : 1 / 1.12;
-        const [x0, x1] = dl.world_x_range;
-        const [y0, y1] = dl.world_y_range;
+        const [x0, x1] = baseX;
+        const [y0, y1] = baseY;
         const nextX: [number, number] =
           axesScale?.x_scale === 'log10' && x0 > 0 && x1 > 0 && focus.x > 0
             ? [
@@ -674,7 +757,10 @@ export class FigraView {
         } else if (nextY[1] - nextY[0] < 1e-4 || nextY[1] - nextY[0] > 1e5) {
           return;
         }
-        this.applyViewportRanges(nextX, nextY, true);
+        this.pendingWheel2dRanges = { x_range: nextX, y_range: nextY };
+        if (this.wheelRafPending === 0) {
+          this.wheelRafPending = window.requestAnimationFrame(() => this.flushPendingWheel());
+        }
       },
       { passive: false },
     );
@@ -915,6 +1001,7 @@ export class FigraView {
 
   resetViewport(): DisplayList | null {
     if (!this.session || !this.scene) return null;
+    this.cancelPendingWheel();
     this.panZoomRanges = null;
     if (this.camera3dInitial) {
       this.camera3dState = { ...this.camera3dInitial };
@@ -1024,6 +1111,8 @@ export class FigraView {
     if (options?.height !== undefined) {
       this.targetHeight = options.height;
     }
+    this.cancelPendingWheel();
+    this.cancelPendingHover();
     this.session?.dispose();
     this.session = null;
     this.sentMetricKeys.clear();
@@ -1292,6 +1381,8 @@ export class FigraView {
       window.cancelAnimationFrame(this.rafPending);
       this.rafPending = 0;
     }
+    this.cancelPendingWheel();
+    this.cancelPendingHover();
     this.session?.dispose();
     this.session = null;
     this.lastDisplayList = null;
@@ -1373,11 +1464,7 @@ export class FigraView {
         el.style.lineHeight = '1';
         el.style.whiteSpace = 'nowrap';
         el.dataset.latex = item.latex;
-        el.innerHTML = katex.renderToString(item.latex, {
-          throwOnError: false,
-          displayMode: false,
-          output: 'html',
-        });
+        el.innerHTML = this.measurer.renderHtml(item.latex);
         newFragment.appendChild(el);
       }
 

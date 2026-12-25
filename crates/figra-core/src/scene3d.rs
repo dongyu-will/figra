@@ -594,6 +594,26 @@ impl ScreenAabb {
         }
     }
 
+    #[inline]
+    fn union(self, other: Self) -> Self {
+        Self {
+            min_x: self.min_x.min(other.min_x),
+            min_y: self.min_y.min(other.min_y),
+            max_x: self.max_x.max(other.max_x),
+            max_y: self.max_y.max(other.max_y),
+        }
+    }
+
+    #[inline]
+    fn center_x(self) -> f64 {
+        0.5 * (self.min_x + self.max_x)
+    }
+
+    #[inline]
+    fn center_y(self) -> f64 {
+        0.5 * (self.min_y + self.max_y)
+    }
+
     fn intersects_segment(&self, seg: &SegmentScreenBox, eps: f64) -> bool {
         if seg.max_x < self.min_x - eps
             || seg.min_x > self.max_x + eps
@@ -705,118 +725,265 @@ fn tri_depth_at_screen(tri: &OccluderTri3d, p: ScreenPoint, perspective: bool) -
     }
 }
 
-/// Splits a 3D segment `[a, b]` into `(t0, t1, visible)` intervals against `occluders`.
-pub fn split_edge_visibility(
-    a: Vec3,
-    b: Vec3,
-    occluders: &[OccluderTri3d],
-    cam: &Camera3DTransform,
-) -> Vec<(f64, f64, bool)> {
-    split_edge_visibility_impl::<true>(a, b, occluders, cam)
+const BVH_LEAF_SIZE: usize = 8;
+
+struct BvhNode {
+    bounds: ScreenAabb,
+    first: usize,
+    count: usize,
+    right: usize,
 }
 
-fn split_edge_visibility_impl<const PRUNE_AABB: bool>(
-    a: Vec3,
-    b: Vec3,
-    occluders: &[OccluderTri3d],
-    cam: &Camera3DTransform,
-) -> Vec<(f64, f64, bool)> {
-    let (sa, da) = cam.project(a);
-    let (sb, db) = cam.project(b);
-    let Some(seg_box) = SegmentScreenBox::new(sa, sb) else {
-        return vec![(0.0, 1.0, true)];
-    };
-    let dsx = sb.x - sa.x;
-    let dsy = sb.y - sa.y;
+/// Flat 2D screen-space BVH indexing projected occluding triangles for fast edge visibility queries.
+pub struct OccluderIndex<'a> {
+    occluders: &'a [OccluderTri3d],
+    indices: Vec<usize>,
+    nodes: Vec<BvhNode>,
+}
 
-    let perspective = cam.is_perspective();
-    let mut occluded: Vec<(f64, f64)> = Vec::new();
-
-    for tri in occluders {
-        if PRUNE_AABB && !tri.screen_aabb.intersects_segment(&seg_box, AABB_PRUNE_EPS) {
-            continue;
+impl<'a> OccluderIndex<'a> {
+    pub fn new(occluders: &'a [OccluderTri3d]) -> Self {
+        if occluders.is_empty() {
+            return Self {
+                occluders,
+                indices: Vec::new(),
+                nodes: Vec::new(),
+            };
         }
-        // Never self-occlude coplanar edges (edges lying in this triangle's plane)
-        let plane_dist_a = a.sub(tri.p3[0]).dot(tri.normal).abs();
-        let plane_dist_b = b.sub(tri.p3[0]).dot(tri.normal).abs();
-        if plane_dist_a < 2e-4 && plane_dist_b < 2e-4 {
-            continue;
-        }
-        // Skip if edge shares an endpoint with triangle and lies mostly on/front of it
-        let shares_endpoint = tri
-            .p3
-            .iter()
-            .any(|&v| point_near_3d(v, a) || point_near_3d(v, b));
-
-        let mut t0 = 0.0_f64;
-        let mut t1 = 1.0_f64;
-        let mut inside = true;
-        for i in 0..3 {
-            let p0 = tri.s2[i];
-            let p1 = tri.s2[(i + 1) % 3];
-            let ex = p1.x - p0.x;
-            let ey = p1.y - p0.y;
-            let nx = -ey;
-            let ny = ex;
-            let num = nx * (sa.x - p0.x) + ny * (sa.y - p0.y);
-            let den = nx * dsx + ny * dsy;
-
-            if den.abs() < 1e-9 {
-                if num < -1e-6 {
-                    inside = false;
-                    break;
-                }
-            } else {
-                let t = -num / den;
-                if den > 0.0 {
-                    t0 = t0.max(t);
-                } else {
-                    t1 = t1.min(t);
-                }
-                if t0 >= t1 - 1e-5 {
-                    inside = false;
-                    break;
-                }
-            }
-        }
-        if !inside || t1 - t0 < 1e-4 {
-            continue;
-        }
-
-        // Check depth across [t0, t1], splitting once if the edge pierces the triangle plane.
-        let p_start = ScreenPoint::new(sa.x + dsx * t0, sa.y + dsy * t0);
-        let p_end = ScreenPoint::new(sa.x + dsx * t1, sa.y + dsy * t1);
-        let Some(td0) = tri_depth_at_screen(tri, p_start, perspective) else {
-            continue;
-        };
-        let Some(td1) = tri_depth_at_screen(tri, p_end, perspective) else {
-            continue;
-        };
-        let ed0 = interp_depth(da, db, t0, perspective);
-        let ed1 = interp_depth(da, db, t1, perspective);
-        let diff0 = ed0 - td0;
-        let diff1 = ed1 - td1;
-
-        let tol = if shares_endpoint { 2e-3 } else { 5e-4 };
-        if (diff0 > tol && diff1 < -tol) || (diff0 < -tol && diff1 > tol) {
-            let tc = t0 + (t1 - t0) * (diff0 / (diff0 - diff1));
-            if diff0 > tol && tc - t0 > 1e-4 {
-                occluded.push((t0, tc));
-            } else if diff1 > tol && t1 - tc > 1e-4 {
-                occluded.push((tc, t1));
-            }
-        } else {
-            let tm = 0.5 * (t0 + t1);
-            let pm = ScreenPoint::new(sa.x + dsx * tm, sa.y + dsy * tm);
-            if let Some(tdm) = tri_depth_at_screen(tri, pm, perspective) {
-                let edm = interp_depth(da, db, tm, perspective);
-                if edm - tdm > tol {
-                    occluded.push((t0, t1));
-                }
-            }
+        let mut indices: Vec<usize> = (0..occluders.len()).collect();
+        let cap = (occluders.len() / (BVH_LEAF_SIZE / 2)).max(1) * 2;
+        let mut nodes = Vec::with_capacity(cap);
+        build_bvh_node(occluders, &mut indices, 0, &mut nodes);
+        Self {
+            occluders,
+            indices,
+            nodes,
         }
     }
 
+    pub fn split_edge_visibility(
+        &self,
+        a: Vec3,
+        b: Vec3,
+        cam: &Camera3DTransform,
+    ) -> Vec<(f64, f64, bool)> {
+        self.split_edge_visibility_inner(a, b, cam).0
+    }
+
+    #[cfg(test)]
+    fn split_edge_visibility_counted(
+        &self,
+        a: Vec3,
+        b: Vec3,
+        cam: &Camera3DTransform,
+    ) -> (Vec<(f64, f64, bool)>, usize) {
+        self.split_edge_visibility_inner(a, b, cam)
+    }
+
+    fn split_edge_visibility_inner(
+        &self,
+        a: Vec3,
+        b: Vec3,
+        cam: &Camera3DTransform,
+    ) -> (Vec<(f64, f64, bool)>, usize) {
+        if self.nodes.is_empty() {
+            return (vec![(0.0, 1.0, true)], 0);
+        }
+        let (sa, da) = cam.project(a);
+        let (sb, db) = cam.project(b);
+        let Some(seg_box) = SegmentScreenBox::new(sa, sb) else {
+            return (vec![(0.0, 1.0, true)], 0);
+        };
+        let dsx = sb.x - sa.x;
+        let dsy = sb.y - sa.y;
+        let perspective = cam.is_perspective();
+        let mut occluded: Vec<(f64, f64)> = Vec::new();
+        let mut tested = 0usize;
+
+        let mut stack = [0usize; 64];
+        let mut sp = 1usize;
+        while sp > 0 {
+            sp -= 1;
+            let node = &self.nodes[stack[sp]];
+            if !node.bounds.intersects_segment(&seg_box, AABB_PRUNE_EPS) {
+                continue;
+            }
+            if node.count > 0 {
+                let end = node.first + node.count;
+                for &idx in &self.indices[node.first..end] {
+                    let tri = &self.occluders[idx];
+                    if !tri.screen_aabb.intersects_segment(&seg_box, AABB_PRUNE_EPS) {
+                        continue;
+                    }
+                    tested += 1;
+                    test_occluder_tri(tri, a, b, sa, da, db, dsx, dsy, perspective, &mut occluded);
+                }
+            } else {
+                stack[sp] = node.right;
+                stack[sp + 1] = node.first;
+                sp += 2;
+            }
+        }
+
+        (merge_occluded_intervals(occluded), tested)
+    }
+}
+
+fn build_bvh_node(
+    occluders: &[OccluderTri3d],
+    indices: &mut [usize],
+    base: usize,
+    nodes: &mut Vec<BvhNode>,
+) -> usize {
+    let first_aabb = occluders[indices[0]].screen_aabb;
+    let mut bounds = first_aabb;
+    let mut min_cx = first_aabb.center_x();
+    let mut max_cx = min_cx;
+    let mut min_cy = first_aabb.center_y();
+    let mut max_cy = min_cy;
+    for &idx in &indices[1..] {
+        let aabb = occluders[idx].screen_aabb;
+        bounds = bounds.union(aabb);
+        let cx = aabb.center_x();
+        let cy = aabb.center_y();
+        min_cx = min_cx.min(cx);
+        max_cx = max_cx.max(cx);
+        min_cy = min_cy.min(cy);
+        max_cy = max_cy.max(cy);
+    }
+
+    let node_idx = nodes.len();
+    if indices.len() <= BVH_LEAF_SIZE {
+        nodes.push(BvhNode {
+            bounds,
+            first: base,
+            count: indices.len(),
+            right: 0,
+        });
+        return node_idx;
+    }
+
+    let use_x = (max_cx - min_cx) >= (max_cy - min_cy);
+    let mid = indices.len() / 2;
+    indices.select_nth_unstable_by(mid, |&lhs, &rhs| {
+        let la = occluders[lhs].screen_aabb;
+        let ra = occluders[rhs].screen_aabb;
+        if use_x {
+            la.center_x().total_cmp(&ra.center_x())
+        } else {
+            la.center_y().total_cmp(&ra.center_y())
+        }
+    });
+
+    nodes.push(BvhNode {
+        bounds,
+        first: 0,
+        count: 0,
+        right: 0,
+    });
+    let (left_slice, right_slice) = indices.split_at_mut(mid);
+    let left = build_bvh_node(occluders, left_slice, base, nodes);
+    let right = build_bvh_node(occluders, right_slice, base + mid, nodes);
+    nodes[node_idx].first = left;
+    nodes[node_idx].right = right;
+    node_idx
+}
+
+#[allow(clippy::too_many_arguments)]
+fn test_occluder_tri(
+    tri: &OccluderTri3d,
+    a: Vec3,
+    b: Vec3,
+    sa: ScreenPoint,
+    da: f64,
+    db: f64,
+    dsx: f64,
+    dsy: f64,
+    perspective: bool,
+    occluded: &mut Vec<(f64, f64)>,
+) {
+    // Never self-occlude coplanar edges (edges lying in this triangle's plane)
+    let plane_dist_a = a.sub(tri.p3[0]).dot(tri.normal).abs();
+    let plane_dist_b = b.sub(tri.p3[0]).dot(tri.normal).abs();
+    if plane_dist_a < 2e-4 && plane_dist_b < 2e-4 {
+        return;
+    }
+    // Skip if edge shares an endpoint with triangle and lies mostly on/front of it
+    let shares_endpoint = tri
+        .p3
+        .iter()
+        .any(|&v| point_near_3d(v, a) || point_near_3d(v, b));
+
+    let mut t0 = 0.0_f64;
+    let mut t1 = 1.0_f64;
+    let mut inside = true;
+    for i in 0..3 {
+        let p0 = tri.s2[i];
+        let p1 = tri.s2[(i + 1) % 3];
+        let ex = p1.x - p0.x;
+        let ey = p1.y - p0.y;
+        let nx = -ey;
+        let ny = ex;
+        let num = nx * (sa.x - p0.x) + ny * (sa.y - p0.y);
+        let den = nx * dsx + ny * dsy;
+
+        if den.abs() < 1e-9 {
+            if num < -1e-6 {
+                inside = false;
+                break;
+            }
+        } else {
+            let t = -num / den;
+            if den > 0.0 {
+                t0 = t0.max(t);
+            } else {
+                t1 = t1.min(t);
+            }
+            if t0 >= t1 - 1e-5 {
+                inside = false;
+                break;
+            }
+        }
+    }
+    if !inside || t1 - t0 < 1e-4 {
+        return;
+    }
+
+    // Check depth across [t0, t1], splitting once if the edge pierces the triangle plane.
+    let p_start = ScreenPoint::new(sa.x + dsx * t0, sa.y + dsy * t0);
+    let p_end = ScreenPoint::new(sa.x + dsx * t1, sa.y + dsy * t1);
+    let Some(td0) = tri_depth_at_screen(tri, p_start, perspective) else {
+        return;
+    };
+    let Some(td1) = tri_depth_at_screen(tri, p_end, perspective) else {
+        return;
+    };
+    let ed0 = interp_depth(da, db, t0, perspective);
+    let ed1 = interp_depth(da, db, t1, perspective);
+    let diff0 = ed0 - td0;
+    let diff1 = ed1 - td1;
+
+    let tol = if shares_endpoint { 2e-3 } else { 5e-4 };
+    if (diff0 > tol && diff1 < -tol) || (diff0 < -tol && diff1 > tol) {
+        let tc = t0 + (t1 - t0) * (diff0 / (diff0 - diff1));
+        if diff0 > tol && tc - t0 > 1e-4 {
+            occluded.push((t0, tc));
+        } else if diff1 > tol && t1 - tc > 1e-4 {
+            occluded.push((tc, t1));
+        }
+    } else {
+        let tm = 0.5 * (t0 + t1);
+        let pm = ScreenPoint::new(sa.x + dsx * tm, sa.y + dsy * tm);
+        if let Some(tdm) = tri_depth_at_screen(tri, pm, perspective) {
+            let edm = interp_depth(da, db, tm, perspective);
+            if edm - tdm > tol {
+                occluded.push((t0, t1));
+            }
+        }
+    }
+}
+
+fn merge_occluded_intervals(mut occluded: Vec<(f64, f64)>) -> Vec<(f64, f64, bool)> {
     if occluded.is_empty() {
         return vec![(0.0, 1.0, true)];
     }
@@ -853,10 +1020,68 @@ fn split_edge_visibility_impl<const PRUNE_AABB: bool>(
     out
 }
 
+/// Splits a 3D segment `[a, b]` into `(t0, t1, visible)` intervals against `occluders`.
+pub fn split_edge_visibility(
+    a: Vec3,
+    b: Vec3,
+    occluders: &[OccluderTri3d],
+    cam: &Camera3DTransform,
+) -> Vec<(f64, f64, bool)> {
+    split_edge_visibility_impl::<true>(a, b, occluders, cam)
+}
+
+fn split_edge_visibility_impl<const PRUNE_AABB: bool>(
+    a: Vec3,
+    b: Vec3,
+    occluders: &[OccluderTri3d],
+    cam: &Camera3DTransform,
+) -> Vec<(f64, f64, bool)> {
+    let (sa, da) = cam.project(a);
+    let (sb, db) = cam.project(b);
+    let Some(seg_box) = SegmentScreenBox::new(sa, sb) else {
+        return vec![(0.0, 1.0, true)];
+    };
+    let dsx = sb.x - sa.x;
+    let dsy = sb.y - sa.y;
+
+    let perspective = cam.is_perspective();
+    let mut occluded: Vec<(f64, f64)> = Vec::new();
+
+    for tri in occluders {
+        if PRUNE_AABB && !tri.screen_aabb.intersects_segment(&seg_box, AABB_PRUNE_EPS) {
+            continue;
+        }
+        test_occluder_tri(tri, a, b, sa, da, db, dsx, dsy, perspective, &mut occluded);
+    }
+
+    merge_occluded_intervals(occluded)
+}
+
 pub fn emit_3d_axes(
     cam: &Camera3D,
     cam_tf: &Camera3DTransform,
     occluders: &[OccluderTri3d],
+    measurer: &dyn LabelMeasurer,
+    items: &mut Vec<DisplayItem>,
+    obstacles: &mut ObstacleField,
+    pending_labels: &mut Vec<PendingLabel>,
+) {
+    let occluder_index = OccluderIndex::new(occluders);
+    emit_3d_axes_with_index(
+        cam,
+        cam_tf,
+        &occluder_index,
+        measurer,
+        items,
+        obstacles,
+        pending_labels,
+    );
+}
+
+pub fn emit_3d_axes_with_index(
+    cam: &Camera3D,
+    cam_tf: &Camera3DTransform,
+    occluders: &OccluderIndex<'_>,
     measurer: &dyn LabelMeasurer,
     items: &mut Vec<DisplayItem>,
     obstacles: &mut ObstacleField,
@@ -896,7 +1121,7 @@ pub fn emit_3d_axes(
             end
         };
         let (se_draw, _) = cam_tf.project(end_draw);
-        for (t0, t1, visible) in split_edge_visibility(origin, end_draw, occluders, cam_tf) {
+        for (t0, t1, visible) in occluders.split_edge_visibility(origin, end_draw, cam_tf) {
             let p0 = ScreenPoint::new(
                 so.x + (se_draw.x - so.x) * t0,
                 so.y + (se_draw.y - so.y) * t0,
@@ -1651,6 +1876,9 @@ mod tests {
                 all_segments.push(seg);
             }
 
+            let occluder_index = OccluderIndex::new(&occluders);
+            let empty_index = OccluderIndex::new(&[]);
+
             for &(a, b) in &all_segments {
                 let (sa, _) = cam.project(a);
                 let (sb, _) = cam.project(b);
@@ -1666,7 +1894,12 @@ mod tests {
 
                 let actual = split_edge_visibility(a, b, &occluders, &cam);
                 let expected = split_edge_visibility_impl::<false>(a, b, &occluders, &cam);
+                let bvh_actual = occluder_index.split_edge_visibility(a, b, &cam);
                 assert_eq!(actual, expected, "mismatch for segment ({a:?}, {b:?})");
+                assert_eq!(
+                    bvh_actual, expected,
+                    "BVH mismatch for segment ({a:?}, {b:?})"
+                );
 
                 total_segments += 1;
                 if actual.iter().any(|&(_, _, vis)| !vis) {
@@ -1677,10 +1910,17 @@ mod tests {
                 }
             }
 
-            let nan_res = split_edge_visibility(
+            assert_eq!(
+                empty_index.split_edge_visibility(
+                    Vec3::new(0.0, 0.0, 0.0),
+                    Vec3::new(1.0, 0.0, 0.0),
+                    &cam,
+                ),
+                vec![(0.0, 1.0, true)]
+            );
+            let nan_res = occluder_index.split_edge_visibility(
                 Vec3::new(f64::NAN, 0.0, 0.0),
                 Vec3::new(1.0, 0.0, 0.0),
-                &occluders,
                 &cam,
             );
             assert_eq!(nan_res, vec![(0.0, 1.0, true)]);
@@ -1692,5 +1932,60 @@ mod tests {
         assert!(horiz_count > 10);
         assert!(vert_count > 10);
         assert!(diag_count > 100);
+    }
+
+    #[test]
+    fn bvh_occluder_index_prunes_dense_surface_with_exact_parity() {
+        let cam = make_test_cam(Projection3D::Perspective { distance: 10.0 });
+        let u_steps = 40usize;
+        let v_steps = 40usize;
+        let mut grid = Vec::with_capacity((u_steps + 1) * (v_steps + 1));
+        for iu in 0..=u_steps {
+            let u = -2.2 + 4.4 * (iu as f64 / u_steps as f64);
+            for iv in 0..=v_steps {
+                let v = -2.2 + 4.4 * (iv as f64 / v_steps as f64);
+                let z = 0.45 * (u * 1.4).sin() * (v * 1.4).cos();
+                grid.push(Some(Vec3::new(u, v, z)));
+            }
+        }
+        let surf = build_grid_surface_mesh(&grid, u_steps, v_steps, false);
+        let mut occluders = Vec::with_capacity(surf.quads.len() * 2);
+        for quad in &surf.quads {
+            for tri_idx in [[quad[0], quad[1], quad[2]], [quad[0], quad[2], quad[3]]] {
+                if let Some(tri) = OccluderTri3d::from_points(
+                    surf.vertices[tri_idx[0]],
+                    surf.vertices[tri_idx[1]],
+                    surf.vertices[tri_idx[2]],
+                    &cam,
+                ) {
+                    occluders.push(tri);
+                }
+            }
+        }
+        let index = OccluderIndex::new(&occluders);
+        let mut rng = Lcg(0xB440_2D00_1234_5678);
+        let mut total_tested = 0usize;
+        let edge_count = 300usize;
+        for _ in 0..edge_count {
+            let a = Vec3::new(
+                rng.range(-2.4, 2.4),
+                rng.range(-2.4, 2.4),
+                rng.range(-1.2, 1.2),
+            );
+            let b = Vec3::new(
+                rng.range(-2.4, 2.4),
+                rng.range(-2.4, 2.4),
+                rng.range(-1.2, 1.2),
+            );
+            let (actual, tested) = index.split_edge_visibility_counted(a, b, &cam);
+            let expected = split_edge_visibility(a, b, &occluders, &cam);
+            assert_eq!(actual, expected);
+            total_tested += tested;
+        }
+        let brute_force = edge_count * occluders.len();
+        assert!(
+            total_tested * 7 < brute_force,
+            "expected BVH to test < ~14% of triangles, got {total_tested} / {brute_force}"
+        );
     }
 }

@@ -2,7 +2,7 @@
 pub mod wasm_abi;
 
 use std::collections::HashMap;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use figra_core::viewport::{ViewportTransform, unmap_axis};
 use figra_core::{
@@ -496,28 +496,220 @@ fn convert_figra_path_cmd(cmd: &FigraPathCommand) -> AbiPathCommand {
     }
 }
 
-pub fn render_math(latex: &str, display_mode: bool, font_size: f64) -> MathResp {
-    let trimmed = latex.trim();
-    if trimmed.is_empty() {
-        return MathResp::err("empty math expression");
+const MAX_RATEX_CACHE_ENTRIES: usize = 512;
+const MAX_CACHED_FORMULA_BYTES: usize = 1024;
+
+#[derive(Debug, Clone)]
+struct EmMathLayout {
+    width_em: f64,
+    ascent_em: f64,
+    descent_em: f64,
+    items: Vec<EmMathItem>,
+}
+
+#[derive(Debug, Clone)]
+enum EmMathItem {
+    Glyph {
+        x_em: f64,
+        y_em: f64,
+        scale: f64,
+        font: String,
+        char_code: u32,
+        text: String,
+        color: Option<String>,
+    },
+    Line {
+        x_em: f64,
+        y_em: f64,
+        width_em: f64,
+        thickness_em: f64,
+        dashed: bool,
+        color: Option<String>,
+    },
+    Rect {
+        x_em: f64,
+        y_em: f64,
+        width_em: f64,
+        height_em: f64,
+        color: Option<String>,
+    },
+    Path {
+        x_em: f64,
+        y_em: f64,
+        commands: Vec<RatexPathCommand>,
+        fill: bool,
+        color: Option<String>,
+    },
+}
+
+impl EmMathLayout {
+    fn to_math_resp(&self, fs: f64) -> MathResp {
+        let items = self
+            .items
+            .iter()
+            .map(|item| match item {
+                EmMathItem::Glyph {
+                    x_em,
+                    y_em,
+                    scale,
+                    font,
+                    char_code,
+                    text,
+                    color,
+                } => MathItem::Glyph {
+                    x: x_em * fs,
+                    y: y_em * fs,
+                    scale: *scale,
+                    font: font.clone(),
+                    char_code: *char_code,
+                    text: text.clone(),
+                    color: color.clone(),
+                },
+                EmMathItem::Line {
+                    x_em,
+                    y_em,
+                    width_em,
+                    thickness_em,
+                    dashed,
+                    color,
+                } => MathItem::Line {
+                    x: x_em * fs,
+                    y: y_em * fs,
+                    width: width_em * fs,
+                    thickness: thickness_em * fs,
+                    dashed: *dashed,
+                    color: color.clone(),
+                },
+                EmMathItem::Rect {
+                    x_em,
+                    y_em,
+                    width_em,
+                    height_em,
+                    color,
+                } => MathItem::Rect {
+                    x: x_em * fs,
+                    y: y_em * fs,
+                    width: width_em * fs,
+                    height: height_em * fs,
+                    color: color.clone(),
+                },
+                EmMathItem::Path {
+                    x_em,
+                    y_em,
+                    commands,
+                    fill,
+                    color,
+                } => MathItem::Path {
+                    x: x_em * fs,
+                    y: y_em * fs,
+                    commands: commands
+                        .iter()
+                        .map(|cmd| convert_ratex_path_cmd(cmd, fs))
+                        .collect(),
+                    fill: *fill,
+                    color: color.clone(),
+                },
+            })
+            .collect();
+        MathResp {
+            ok: true,
+            error: None,
+            font_size: fs,
+            width: self.width_em * fs,
+            ascent: self.ascent_em * fs,
+            descent: self.descent_em * fs,
+            items,
+        }
     }
-    if trimmed.len() > MAX_MATH_LATEX_BYTES {
-        return MathResp::err(format!(
-            "LaTeX input {} bytes exceeds limit ({MAX_MATH_LATEX_BYTES})",
-            trimmed.len()
-        ));
+}
+
+struct RatexCacheEntry {
+    result: Result<Arc<EmMathLayout>, String>,
+    last_used: u64,
+}
+
+#[derive(Default)]
+struct RatexEmCache {
+    clock: u64,
+    entries: HashMap<(String, bool), RatexCacheEntry>,
+}
+
+impl RatexEmCache {
+    fn get(&mut self, key: &(String, bool)) -> Option<Result<Arc<EmMathLayout>, String>> {
+        if let Some(entry) = self.entries.get_mut(key) {
+            self.clock = self.clock.wrapping_add(1);
+            entry.last_used = self.clock;
+            Some(entry.result.clone())
+        } else {
+            None
+        }
     }
-    let fs = if font_size.is_finite() && font_size > 0.0 {
+
+    fn insert(&mut self, key: (String, bool), result: Result<Arc<EmMathLayout>, String>) {
+        if !self.entries.contains_key(&key)
+            && self.entries.len() >= MAX_RATEX_CACHE_ENTRIES
+            && let Some(evict_key) = self
+                .entries
+                .iter()
+                .min_by_key(|(_, entry)| entry.last_used)
+                .map(|(k, _)| k.clone())
+        {
+            self.entries.remove(&evict_key);
+        }
+        self.clock = self.clock.wrapping_add(1);
+        self.entries.insert(
+            key,
+            RatexCacheEntry {
+                result,
+                last_used: self.clock,
+            },
+        );
+    }
+}
+
+static RATEX_CACHE: OnceLock<Mutex<RatexEmCache>> = OnceLock::new();
+
+fn ratex_cache() -> &'static Mutex<RatexEmCache> {
+    RATEX_CACHE.get_or_init(|| Mutex::new(RatexEmCache::default()))
+}
+
+#[cfg(test)]
+thread_local! {
+    static RATEX_LAYOUT_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+fn reset_ratex_layout_count() {
+    RATEX_LAYOUT_CALLS.with(|c| c.set(0));
+}
+
+#[cfg(test)]
+fn ratex_layout_count() -> usize {
+    RATEX_LAYOUT_CALLS.with(|c| c.get())
+}
+
+#[cfg(test)]
+fn ratex_cache_len() -> usize {
+    ratex_cache()
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .entries
+        .len()
+}
+
+fn normalize_math_font_size(font_size: f64) -> f64 {
+    if font_size.is_finite() && font_size > 0.0 {
         font_size.clamp(4.0, 256.0)
     } else {
         default_math_font_size()
-    };
+    }
+}
 
-    let ast = match ratex_parse(trimmed) {
-        Ok(nodes) => nodes,
-        Err(err) => return MathResp::err(err.to_string()),
-    };
+fn compute_em_math_layout(trimmed: &str, display_mode: bool) -> Result<EmMathLayout, String> {
+    #[cfg(test)]
+    RATEX_LAYOUT_CALLS.with(|c| c.set(c.get() + 1));
 
+    let ast = ratex_parse(trimmed).map_err(|err| err.to_string())?;
     let style = if display_mode {
         MathStyle::Display
     } else {
@@ -527,9 +719,7 @@ pub fn render_math(latex: &str, display_mode: bool, font_size: f64) -> MathResp 
         .with_style(style)
         .with_color(INHERITED_MATH_COLOR);
     let tree = ratex_layout(&ast, &options);
-    if let Err(err) = validate_layout(&tree) {
-        return MathResp::err(err.to_string());
-    }
+    validate_layout(&tree).map_err(|err| err.to_string())?;
 
     let dl = to_display_list(&tree);
     let baseline_em = dl.height;
@@ -544,9 +734,9 @@ pub fn render_math(latex: &str, display_mode: bool, font_size: f64) -> MathResp 
                 font,
                 char_code,
                 color,
-            } => MathItem::Glyph {
-                x: x * fs,
-                y: (y - baseline_em) * fs,
+            } => EmMathItem::Glyph {
+                x_em: x,
+                y_em: y - baseline_em,
                 scale,
                 font,
                 char_code,
@@ -562,11 +752,11 @@ pub fn render_math(latex: &str, display_mode: bool, font_size: f64) -> MathResp 
                 thickness,
                 color,
                 dashed,
-            } => MathItem::Line {
-                x: x * fs,
-                y: (y - baseline_em) * fs,
-                width: width * fs,
-                thickness: thickness * fs,
+            } => EmMathItem::Line {
+                x_em: x,
+                y_em: y - baseline_em,
+                width_em: width,
+                thickness_em: thickness,
                 dashed,
                 color: map_ratex_color(color),
             },
@@ -576,11 +766,11 @@ pub fn render_math(latex: &str, display_mode: bool, font_size: f64) -> MathResp 
                 width,
                 height,
                 color,
-            } => MathItem::Rect {
-                x: x * fs,
-                y: (y - baseline_em) * fs,
-                width: width * fs,
-                height: height * fs,
+            } => EmMathItem::Rect {
+                x_em: x,
+                y_em: y - baseline_em,
+                width_em: width,
+                height_em: height,
                 color: map_ratex_color(color),
             },
             RatexDisplayItem::Path {
@@ -589,27 +779,60 @@ pub fn render_math(latex: &str, display_mode: bool, font_size: f64) -> MathResp 
                 commands,
                 fill,
                 color,
-            } => MathItem::Path {
-                x: x * fs,
-                y: (y - baseline_em) * fs,
-                commands: commands
-                    .iter()
-                    .map(|cmd| convert_ratex_path_cmd(cmd, fs))
-                    .collect(),
+            } => EmMathItem::Path {
+                x_em: x,
+                y_em: y - baseline_em,
+                commands,
                 fill,
                 color: map_ratex_color(color),
             },
         })
         .collect();
 
-    MathResp {
-        ok: true,
-        error: None,
-        font_size: fs,
-        width: dl.width * fs,
-        ascent: dl.height * fs,
-        descent: dl.depth * fs,
+    Ok(EmMathLayout {
+        width_em: dl.width,
+        ascent_em: dl.height,
+        descent_em: dl.depth,
         items,
+    })
+}
+
+fn get_or_layout_em_math(trimmed: &str, display_mode: bool) -> Result<Arc<EmMathLayout>, String> {
+    if trimmed.len() > MAX_CACHED_FORMULA_BYTES {
+        return compute_em_math_layout(trimmed, display_mode).map(Arc::new);
+    }
+    let key = (trimmed.to_owned(), display_mode);
+    if let Some(cached) = ratex_cache()
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .get(&key)
+    {
+        return cached;
+    }
+    let computed = compute_em_math_layout(trimmed, display_mode).map(Arc::new);
+    ratex_cache()
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .insert(key, computed.clone());
+    computed
+}
+
+pub fn render_math(latex: &str, display_mode: bool, font_size: f64) -> MathResp {
+    let trimmed = latex.trim();
+    if trimmed.is_empty() {
+        return MathResp::err("empty math expression");
+    }
+    if trimmed.len() > MAX_MATH_LATEX_BYTES {
+        return MathResp::err(format!(
+            "LaTeX input {} bytes exceeds limit ({MAX_MATH_LATEX_BYTES})",
+            trimmed.len()
+        ));
+    }
+    let fs = normalize_math_font_size(font_size);
+
+    match get_or_layout_em_math(trimmed, display_mode) {
+        Ok(layout) => layout.to_math_resp(fs),
+        Err(err) => MathResp::err(err),
     }
 }
 
@@ -638,15 +861,23 @@ pub struct RatexLabelMeasurer;
 
 impl LabelMeasurer for RatexLabelMeasurer {
     fn measure(&self, latex: &str, font_size: f64) -> Result<LabelMetrics, LabelError> {
-        let cleaned = strip_outer_math(latex);
-        if !cleaned.is_empty() && !contains_non_katex_wide_char(cleaned) {
-            let math = render_math(cleaned, false, font_size);
-            if math.ok && math.width > 0.0 && (math.ascent + math.descent) > 0.0 {
-                return Ok(LabelMetrics {
-                    width: math.width,
-                    ascent: math.ascent,
-                    descent: math.descent,
-                });
+        let cleaned = strip_outer_math(latex).trim();
+        if !cleaned.is_empty()
+            && cleaned.len() <= MAX_MATH_LATEX_BYTES
+            && !contains_non_katex_wide_char(cleaned)
+        {
+            let fs = normalize_math_font_size(font_size);
+            if let Ok(layout) = get_or_layout_em_math(cleaned, false) {
+                let width = layout.width_em * fs;
+                let ascent = layout.ascent_em * fs;
+                let descent = layout.descent_em * fs;
+                if width > 0.0 && (ascent + descent) > 0.0 {
+                    return Ok(LabelMetrics {
+                        width,
+                        ascent,
+                        descent,
+                    });
+                }
             }
         }
         HeuristicLabelMeasurer.measure(latex, font_size)
@@ -1753,5 +1984,94 @@ mod tests {
         for h in handles {
             assert!(store.entries.remove(&h).is_some());
         }
+    }
+
+    #[test]
+    fn ratex_em_cache_preserves_exact_output_across_font_sizes_and_modes() {
+        let cases = [
+            (r"\frac{a_{1}}{b_{2}} + \sqrt{x}", false, 14.0),
+            (r"\frac{a_{1}}{b_{2}} + \sqrt{x}", false, 22.5),
+            (r"\sum_{k=1}^{n} k^2", true, 18.0),
+            (r"x + \textcolor{black}{y}", false, 16.0),
+            (r"\text{中文}", false, 14.0),
+            (r"\frac{1}{", false, 14.0),
+        ];
+        for (latex, display_mode, font_size) in cases {
+            let fs = normalize_math_font_size(font_size);
+            let expected = match compute_em_math_layout(latex.trim(), display_mode) {
+                Ok(layout) => layout.to_math_resp(fs),
+                Err(err) => MathResp::err(err),
+            };
+            let actual_first = render_math(latex, display_mode, font_size);
+            let actual_second = render_math(latex, display_mode, font_size);
+            assert_eq!(
+                serde_json::to_string(&actual_first).unwrap(),
+                serde_json::to_string(&expected).unwrap(),
+                "first render mismatch for {latex}"
+            );
+            assert_eq!(
+                serde_json::to_string(&actual_second).unwrap(),
+                serde_json::to_string(&expected).unwrap(),
+                "cached render mismatch for {latex}"
+            );
+        }
+    }
+
+    #[test]
+    fn ratex_em_cache_layouts_each_unique_formula_once_across_session_actions() {
+        let dsl = r#"
+            size 420 300
+            range x -4..4 y -4..4
+            axes off
+            point A = (-2, 1), label="u_{9911}+\alpha"
+            point B = (0, 2), label="v_{9912}+\beta"
+            point C = (2, -1), label="w_{9913}+\gamma"
+        "#;
+        reset_ratex_layout_count();
+        let created: serde_json::Value = serde_json::from_str(&session_create_json(
+            &serde_json::json!({ "dsl": dsl }).to_string(),
+        ))
+        .unwrap();
+        assert_eq!(created["ok"], true, "create failed: {created}");
+        assert_eq!(
+            ratex_layout_count(),
+            3,
+            "expected each unique formula to lay out once on initial render"
+        );
+        let handle = created["handle"].as_u64().unwrap() as u32;
+
+        reset_ratex_layout_count();
+        for action in [
+            serde_json::json!({ "type": "pan", "dx_px": 24.0, "dy_px": -12.0 }),
+            serde_json::json!({ "type": "zoom", "factor": 1.2, "anchor_x": 210.0, "anchor_y": 150.0 }),
+            serde_json::json!({ "type": "set_theme", "theme": "dark" }),
+        ] {
+            let resp: serde_json::Value = serde_json::from_str(&session_action_json(
+                &serde_json::json!({ "handle": handle, "action": action }).to_string(),
+            ))
+            .unwrap();
+            assert_eq!(resp["ok"], true, "action failed: {resp}");
+        }
+        assert_eq!(
+            ratex_layout_count(),
+            0,
+            "expected zero RaTeX layouts on repeated Pan/Zoom/SetTheme"
+        );
+        assert!(session_destroy(handle));
+    }
+
+    #[test]
+    fn ratex_em_cache_enforces_entry_cap() {
+        for i in 0..(MAX_RATEX_CACHE_ENTRIES + 64) {
+            let latex = format!("c_{{{i}}}");
+            let resp = render_math(&latex, false, 14.0);
+            assert!(resp.ok, "unexpected error for {latex}: {:?}", resp.error);
+        }
+        assert!(
+            ratex_cache_len() <= MAX_RATEX_CACHE_ENTRIES,
+            "cache exceeded cap: {} > {}",
+            ratex_cache_len(),
+            MAX_RATEX_CACHE_ENTRIES
+        );
     }
 }

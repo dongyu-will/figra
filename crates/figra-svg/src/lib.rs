@@ -1075,12 +1075,12 @@ pub fn render_scene_svg(
         LabelVisibility::Axes => (true, false),
         LabelVisibility::None => (false, false),
     };
-    let res = session.render_with_quality_for_labels(
+    let dl = session.render_for_labels(
         &HeuristicLabelMeasurer,
         include_axis_labels,
         include_node_labels,
     )?;
-    Ok(render_display_list_svg(&res.display_list, options))
+    Ok(render_display_list_svg(&dl, options))
 }
 
 pub fn render_scene_step_svg(

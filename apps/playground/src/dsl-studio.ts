@@ -233,7 +233,10 @@ export function renderDslStudio(options: {
   };
   syncPresetSelectionUi();
 
+  let teachingBarDirty = true;
+
   const syncTeachingBar = (): void => {
+    teachingBarDirty = false;
     const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const prevFocus =
       active && teachingSlot.contains(active)
@@ -272,6 +275,7 @@ export function renderDslStudio(options: {
       visBtn.setAttribute('aria-label', msg.toggleVisibilityAria(node.id));
       visBtn.title = msg.toggleVisibilityAria(node.id);
       visBtn.addEventListener('click', () => {
+        teachingBarDirty = true;
         diagramEl.toggleNodeVisible(node.id);
       });
 
@@ -285,6 +289,7 @@ export function renderDslStudio(options: {
       idBtn.setAttribute('aria-label', msg.highlightNodeAria(node.id));
       idBtn.title = msg.highlightNodeAria(node.id);
       idBtn.addEventListener('click', () => {
+        teachingBarDirty = true;
         diagramEl.setHighlightedNodes(node.highlighted ? [] : [node.id]);
       });
 
@@ -299,6 +304,7 @@ export function renderDslStudio(options: {
       clearBtn.dataset.teachingRole = 'clear-highlight';
       clearBtn.textContent = msg.clearHighlight;
       clearBtn.addEventListener('click', () => {
+        teachingBarDirty = true;
         diagramEl.clearHighlight();
       });
       teachingSlot.appendChild(clearBtn);
@@ -311,6 +317,7 @@ export function renderDslStudio(options: {
       showAllBtn.dataset.teachingRole = 'show-all';
       showAllBtn.textContent = msg.showAllNodes;
       showAllBtn.addEventListener('click', () => {
+        teachingBarDirty = true;
         diagramEl.showAllNodes();
       });
       teachingSlot.appendChild(showAllBtn);
@@ -327,8 +334,17 @@ export function renderDslStudio(options: {
     }
   };
 
-  diagramEl.addEventListener('figra-rendered', () => syncTeachingBar());
-  diagramEl.addEventListener('figra-interaction', () => syncTeachingBar());
+  diagramEl.addEventListener('figra-rendered', () => {
+    if (teachingBarDirty) {
+      syncTeachingBar();
+    }
+  });
+  diagramEl.addEventListener('figra-interaction', (ev) => {
+    const detail = (ev as CustomEvent<{ type?: string }>).detail;
+    if (detail?.type === 'step' || detail?.type === 'highlight') {
+      syncTeachingBar();
+    }
+  });
 
   let lastCompiledJson = '';
   let isPreviewSynced = false;
@@ -438,6 +454,7 @@ export function renderDslStudio(options: {
     lastCompiledJson = JSON.stringify(compiledScene, null, 2);
     jsonDrawer.textContent = lastCompiledJson;
 
+    teachingBarDirty = true;
     diagramEl.scene = compiledScene;
     setExportControlsEnabled(true);
     barSlot.innerHTML = '';

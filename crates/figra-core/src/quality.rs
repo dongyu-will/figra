@@ -58,12 +58,30 @@ pub struct RenderWithQuality {
     pub quality: QualityReport,
 }
 
+#[cfg(test)]
+thread_local! {
+    static AUDIT_RENDER_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(crate) fn reset_audit_render_count() {
+    AUDIT_RENDER_CALLS.with(|c| c.set(0));
+}
+
+#[cfg(test)]
+pub(crate) fn audit_render_count() -> usize {
+    AUDIT_RENDER_CALLS.with(|c| c.get())
+}
+
 pub(crate) fn audit_render(
     session: &SceneSession,
     tf: &ViewportTransform,
     dl: &DisplayList,
     obstacles: &ObstacleField,
 ) -> QualityReport {
+    #[cfg(test)]
+    AUDIT_RENDER_CALLS.with(|c| c.set(c.get() + 1));
+
     let mut issues: Vec<QualityIssue> = Vec::new();
     let mut metrics = QualityMetrics {
         rendered_item_count: dl.items.len(),

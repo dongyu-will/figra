@@ -6,15 +6,25 @@ function quantizeSize(fontSize: number): number {
   return Math.round(fontSize * 10);
 }
 
+export interface KatexMeasurerOptions {
+  maxCacheEntries?: number;
+}
+
+const DEFAULT_MAX_CACHE_ENTRIES = 2048;
+
 export class KatexMeasurer {
   private readonly cache = new Map<string, MeasuredLabelInput>();
+  private readonly htmlCache = new Map<string, string>();
+  private readonly maxCacheEntries: number;
   private readonly fontListeners = new Set<() => void>();
   private host: HTMLDivElement | null = null;
   private fontsLoaded = true;
   private measuredBeforeFontsReady = false;
   private disposed = false;
 
-  constructor() {
+  constructor(options?: KatexMeasurerOptions) {
+    const cap = options?.maxCacheEntries ?? DEFAULT_MAX_CACHE_ENTRIES;
+    this.maxCacheEntries = Number.isFinite(cap) && cap > 0 ? Math.floor(cap) : DEFAULT_MAX_CACHE_ENTRIES;
     if (typeof document !== 'undefined' && document.fonts) {
       this.fontsLoaded = document.fonts.status === 'loaded';
       if (!this.fontsLoaded && document.fonts.ready) {
@@ -59,21 +69,85 @@ export class KatexMeasurer {
       host.style.whiteSpace = 'nowrap';
       host.style.margin = '0';
       host.style.padding = '0';
+      host.style.contain = 'layout style';
       document.body.appendChild(host);
       this.host = host;
     }
     return this.host;
   }
 
-  measureAll(requests: LabelRequest[]): MeasuredLabelInput[] {
-    return requests.map((req) => this.measure(req.latex, req.font_size));
+  private getLru<V>(map: Map<string, V>, key: string): V | undefined {
+    const hit = map.get(key);
+    if (hit !== undefined) {
+      map.delete(key);
+      map.set(key, hit);
+    }
+    return hit;
   }
 
-  measure(latex: string, fontSize: number): MeasuredLabelInput {
-    const key = `${latex}\u0000${quantizeSize(fontSize)}`;
-    const hit = this.cache.get(key);
-    if (hit) {
+  private setLru<V>(map: Map<string, V>, key: string, value: V): void {
+    if (map.has(key)) {
+      map.delete(key);
+    } else if (map.size >= this.maxCacheEntries) {
+      const oldest = map.keys().next().value;
+      if (oldest !== undefined) {
+        map.delete(oldest);
+      }
+    }
+    map.set(key, value);
+  }
+
+  renderHtml(latex: string): string {
+    const hit = this.getLru(this.htmlCache, latex);
+    if (hit !== undefined) {
       return hit;
+    }
+    const html = katex.renderToString(latex, {
+      throwOnError: false,
+      displayMode: false,
+      output: 'html',
+    });
+    this.setLru(this.htmlCache, latex, html);
+    return html;
+  }
+
+  measureAll(requests: LabelRequest[]): MeasuredLabelInput[] {
+    if (requests.length === 0) {
+      return [];
+    }
+
+    const keys = new Array<string>(requests.length);
+    const results = new Array<MeasuredLabelInput>(requests.length);
+    const missIndexByKey = new Map<string, number>();
+    const misses: {
+      key: string;
+      req: LabelRequest;
+      mathNode: HTMLSpanElement;
+      baselineProbe: HTMLSpanElement;
+    }[] = [];
+
+    for (let i = 0; i < requests.length; i += 1) {
+      const req = requests[i];
+      const key = `${req.latex}\u0000${quantizeSize(req.font_size)}`;
+      keys[i] = key;
+      const hit = this.getLru(this.cache, key);
+      if (hit) {
+        results[i] = hit;
+        continue;
+      }
+      if (!missIndexByKey.has(key)) {
+        missIndexByKey.set(key, misses.length);
+        misses.push({
+          key,
+          req,
+          mathNode: null as unknown as HTMLSpanElement,
+          baselineProbe: null as unknown as HTMLSpanElement,
+        });
+      }
+    }
+
+    if (misses.length === 0) {
+      return results;
     }
 
     if (!this.fontsLoaded) {
@@ -81,51 +155,82 @@ export class KatexMeasurer {
     }
 
     const host = this.ensureHost();
+    const fragment = document.createDocumentFragment();
+
+    // Write phase: build all uncached wrappers in one detached fragment before any layout read.
+    for (let i = 0; i < misses.length; i += 1) {
+      const entry = misses[i];
+      const wrapper = document.createElement('span');
+      wrapper.className = 'figra-label';
+      wrapper.style.position = 'static';
+      wrapper.style.display = 'inline-block';
+      wrapper.style.fontSize = `${entry.req.font_size}px`;
+      wrapper.style.lineHeight = '1';
+
+      const baselineProbe = document.createElement('span');
+      baselineProbe.style.display = 'inline-block';
+      baselineProbe.style.width = '0px';
+      baselineProbe.style.height = '0px';
+      baselineProbe.style.verticalAlign = 'baseline';
+
+      const mathNode = document.createElement('span');
+      mathNode.style.display = 'inline-block';
+      mathNode.innerHTML = this.renderHtml(entry.req.latex);
+
+      wrapper.appendChild(baselineProbe);
+      wrapper.appendChild(mathNode);
+      fragment.appendChild(wrapper);
+      entry.baselineProbe = baselineProbe;
+      entry.mathNode = mathNode;
+    }
+
     host.innerHTML = '';
-    const wrapper = document.createElement('span');
-    wrapper.className = 'figra-label';
-    wrapper.style.position = 'static';
-    wrapper.style.display = 'inline-block';
-    wrapper.style.fontSize = `${fontSize}px`;
-    wrapper.style.lineHeight = '1';
+    host.appendChild(fragment);
 
-    const baselineProbe = document.createElement('span');
-    baselineProbe.style.display = 'inline-block';
-    baselineProbe.style.width = '0px';
-    baselineProbe.style.height = '0px';
-    baselineProbe.style.verticalAlign = 'baseline';
+    // Read phase: read all bounding rects contiguously in one layout pass.
+    const measuredByKey = new Map<string, MeasuredLabelInput>();
+    for (let i = 0; i < misses.length; i += 1) {
+      const entry = misses[i];
+      const mathRect = entry.mathNode.getBoundingClientRect();
+      const baseRect = entry.baselineProbe.getBoundingClientRect();
 
-    const mathNode = document.createElement('span');
-    mathNode.style.display = 'inline-block';
-    mathNode.innerHTML = katex.renderToString(latex, {
-      throwOnError: false,
-      displayMode: false,
-      output: 'html',
-    });
+      const width = Math.max(4, Math.ceil(mathRect.width + 2));
+      const rawAscent = baseRect.top - mathRect.top;
+      const rawDescent = mathRect.bottom - baseRect.top;
 
-    wrapper.appendChild(baselineProbe);
-    wrapper.appendChild(mathNode);
-    host.appendChild(wrapper);
+      const ascent =
+        Number.isFinite(rawAscent) && rawAscent > 2 ? rawAscent : entry.req.font_size * 0.85;
+      const descent =
+        Number.isFinite(rawDescent) && rawDescent > 1 ? rawDescent : entry.req.font_size * 0.28;
 
-    const mathRect = mathNode.getBoundingClientRect();
-    const baseRect = baselineProbe.getBoundingClientRect();
+      const measured: MeasuredLabelInput = {
+        latex: entry.req.latex,
+        font_size: entry.req.font_size,
+        width,
+        ascent,
+        descent,
+      };
+      measuredByKey.set(entry.key, measured);
+      this.setLru(this.cache, entry.key, measured);
+    }
 
-    const width = Math.max(4, Math.ceil(mathRect.width + 2));
-    const rawAscent = baseRect.top - mathRect.top;
-    const rawDescent = mathRect.bottom - baseRect.top;
+    host.innerHTML = '';
 
-    const ascent = Number.isFinite(rawAscent) && rawAscent > 2 ? rawAscent : fontSize * 0.85;
-    const descent = Number.isFinite(rawDescent) && rawDescent > 1 ? rawDescent : fontSize * 0.28;
+    for (let i = 0; i < requests.length; i += 1) {
+      if (!results[i]) {
+        results[i] = measuredByKey.get(keys[i])!;
+      }
+    }
+    return results;
+  }
 
-    const measured: MeasuredLabelInput = {
-      latex,
-      font_size: fontSize,
-      width,
-      ascent,
-      descent,
-    };
-    this.cache.set(key, measured);
-    return measured;
+  measure(latex: string, fontSize: number): MeasuredLabelInput {
+    const key = `${latex}\u0000${quantizeSize(fontSize)}`;
+    const hit = this.getLru(this.cache, key);
+    if (hit) {
+      return hit;
+    }
+    return this.measureAll([{ latex, font_size: fontSize }])[0];
   }
 
   dispose(): void {

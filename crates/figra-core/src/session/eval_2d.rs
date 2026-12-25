@@ -21,6 +21,7 @@ impl SceneSession {
         };
 
         let order = self.compiled.topo_order.clone();
+        let params = self.collect_param_map();
         for id in order {
             if !self.dirty_nodes.contains(&id) {
                 continue;
@@ -31,9 +32,9 @@ impl SceneSession {
                 continue;
             }
             let node = self.compiled.nodes_by_id.get(&id).unwrap().clone();
-            let params = self.collect_param_map();
             let evaluated = self.evaluate_single_node(&node, &params, tf)?;
             self.geo_cache.insert(id.clone(), evaluated);
+            self.curve_sample_cache.remove(&id);
             self.dirty_nodes.remove(&id);
         }
         Ok(())
