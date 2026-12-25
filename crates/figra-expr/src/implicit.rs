@@ -1,4 +1,6 @@
-use crate::marching::{EdgeAxis, EdgeMeta, MarchingGrid, SignRule, extract_marching_contours};
+use crate::marching::{
+    EdgeAxis, EdgeMeta, MarchingGrid, MarchingWorkspace, SignRule, extract_marching_contours,
+};
 use crate::sampler::SamplePoint;
 
 const MAX_NEWTON_STEPS: usize = 2;
@@ -81,16 +83,17 @@ pub fn sample_contours_with_grad(
         dy,
     };
 
+    let mut workspace = MarchingWorkspace::new();
     let mut out = Vec::with_capacity(levels.len());
     for &level in levels {
         if !level.is_finite() {
             continue;
         }
-        let shifted: Vec<f64> = base_values.iter().map(|&v| v - level).collect();
         let grid = MarchingGrid {
             xs: &xs,
             ys: &ys,
-            values: &shifted,
+            values: &base_values,
+            level,
             sign_rule: SignRule::NonNegativeFinite,
             clamp_bounds: None,
         };
@@ -102,21 +105,22 @@ pub fn sample_contours_with_grad(
         let refine_fn = |p0: [f64; 2], meta: EdgeMeta| {
             refine_implicit_point(p0, meta, &shifted_f, &shifted_grad, domain)
         };
-        let branches = extract_marching_contours(
-            &grid,
-            &|cx, cy| (f(cx, cy) - level) >= 0.0,
-            Some(&refine_fn),
-        )
-        .into_iter()
-        .filter(|chain| chain.points.len() >= 2)
-        .map(|chain| {
-            chain
-                .points
-                .into_iter()
-                .map(|[x, y]| SamplePoint { x, y })
-                .collect()
-        })
-        .collect();
+        let branches = workspace
+            .extract(
+                &grid,
+                &|cx, cy| (f(cx, cy) - level) >= 0.0,
+                Some(&refine_fn),
+            )
+            .into_iter()
+            .filter(|chain| chain.points.len() >= 2)
+            .map(|chain| {
+                chain
+                    .points
+                    .into_iter()
+                    .map(|[x, y]| SamplePoint { x, y })
+                    .collect()
+            })
+            .collect();
         out.push((level, branches));
     }
     out
@@ -164,6 +168,7 @@ fn sample_implicit_inner(
         xs: &xs,
         ys: &ys,
         values: &values,
+        level: 0.0,
         sign_rule: SignRule::NonNegativeFinite,
         clamp_bounds: None,
     };

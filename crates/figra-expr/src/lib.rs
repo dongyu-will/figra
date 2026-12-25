@@ -1093,4 +1093,190 @@ mod tests {
         let b3 = ode_expr.bind_3(&vars, "x", "y", "t");
         assert!((b3.eval(4.0, 1.0, 0.5) - 5.5).abs() < 1e-12);
     }
+
+    fn assert_scalar_parity(actual: f64, expected: f64, tol: f64, label: &str) {
+        if expected.is_nan() {
+            assert!(actual.is_nan(), "{label}: expected NaN, got {actual}");
+        } else if expected.is_infinite() {
+            assert!(
+                actual.is_infinite() && actual.is_sign_positive() == expected.is_sign_positive(),
+                "{label}: expected {expected}, got {actual}"
+            );
+        } else {
+            assert!(
+                (actual - expected).abs() <= tol,
+                "{label}: expected {expected}, got {actual}"
+            );
+        }
+    }
+
+    #[test]
+    fn eval_grad_matches_dual2_across_smooth_and_singular_ops() {
+        let empty = HashMap::new();
+        let cases: &[(&str, f64, f64)] = &[
+            // Smooth arithmetic, trig, hyperbolic, log/exp, binary pow/atan2
+            ("sin(x*y) + cos(x - 2*y) + exp(-0.5*x^2 - y^2)", 0.7, -0.4),
+            (
+                "tan(0.3*x + 0.2*y) + cot(x + 1.1) + sec(0.4*y) + csc(y + 1.2)",
+                0.5,
+                0.3,
+            ),
+            ("asin(0.3*x) + acos(0.4*y) + atan(x*y)", 0.6, -0.5),
+            ("sinh(0.5*x) * cosh(0.4*y) + tanh(x - y)", 0.8, 0.2),
+            ("ln(x + 2) + log10(y + 3) + log2(x + y + 4)", 0.6, 0.9),
+            ("(x^2 + y^2) / (1 + x*y)", 1.2, 0.7),
+            ("pow(x + 1.5, y + 0.5)", 0.8, 1.3),
+            ("(x + 1.2)^(x + y)", 0.7, 0.4),
+            ("2^(x + 3*y)", 0.5, -0.2),
+            ("atan2(x, y)", 1.3, -0.8),
+            ("atan2(y^2 - x, x + 2)", 0.4, 0.9),
+            // Singular / non-smooth ops at interior and singular points
+            ("abs(x) + abs(y)", 0.0, 2.0),
+            ("abs(x) + abs(y)", -1.5, 0.0),
+            ("abs(x - y)", 1.0, 1.0),
+            ("sqrt(x) + y^2", 0.0, 1.5),
+            ("sqrt(x^2) + y", 0.0, 1.5),
+            ("sqrt(x) + y", -1.0, 2.0),
+            ("cbrt(x) + cbrt(y)", 0.0, 8.0),
+            ("cbrt(x^3) + y", 0.0, 2.0),
+            ("x^3 + y^2", 0.0, 0.0),
+            ("x^1.5 + y^0.5", 0.0, 0.0),
+            ("x^0 + y^1", 0.0, 3.0),
+            ("min(x^2, y^2)", 2.0, 2.0),
+            ("min(x^2, 2*x^2) + y", 0.0, 1.0),
+            ("max(x, y)", 1.5, 1.5),
+            ("max(sqrt(x), y)", -1.0, 2.0),
+            ("min(sqrt(x), y)", -1.0, 2.0),
+            ("floor(x) + ceil(y) + sgn(x - y)", 1.3, 2.7),
+            ("floor(x) + ceil(y)", 2.0, 3.0),
+            ("sgn(x) + y", 0.0, 1.0),
+            ("atan2(x, y)", 0.0, 0.0),
+            ("x + atan2(0, 0)", 1.0, 2.0),
+        ];
+
+        for &(src, x0, y0) in cases {
+            let expr = CompiledExpr::parse(src).unwrap();
+            let b2 = expr.bind_2(&empty, "x", "y");
+            let (v, gx, gy) = b2.eval_grad(x0, y0);
+
+            // Reference: two independent Dual2 passes via bind_1
+            let vars_y = HashMap::from([("y".to_owned(), y0)]);
+            let jx = expr.eval_jet_with_var(&vars_y, "x", x0);
+            let vars_x = HashMap::from([("x".to_owned(), x0)]);
+            let jy = expr.eval_jet_with_var(&vars_x, "y", y0);
+
+            let ctx = format!("`{src}` at ({x0}, {y0})");
+            assert_scalar_parity(v, jx.value, 1e-12, &format!("{ctx} value"));
+            assert_scalar_parity(gx, jx.d1, 1e-12, &format!("{ctx} dx"));
+            assert_scalar_parity(gy, jy.d1, 1e-12, &format!("{ctx} dy"));
+        }
+    }
+
+    #[test]
+    fn eval_grad_slot_edge_cases_and_heap_fallback() {
+        let vars = HashMap::from([("k".to_owned(), 3.0)]);
+
+        // Both slots None (constant expression)
+        let c_expr = CompiledExpr::parse("2*k + 1").unwrap();
+        let bc = c_expr.bind_2(&vars, "x", "y");
+        assert_eq!(bc.eval_grad(5.0, 7.0), (7.0, 0.0, 0.0));
+
+        // Constant expression evaluating to NaN
+        let nan_expr = CompiledExpr::parse("sqrt(-k)").unwrap();
+        let bnan = nan_expr.bind_2(&vars, "x", "y");
+        let (nv, ngx, ngy) = bnan.eval_grad(1.0, 2.0);
+        assert!(nv.is_nan() && ngx.is_nan() && ngy.is_nan());
+
+        // Only slot_a present (slot_b is None)
+        let only_a = CompiledExpr::parse("x^3 + k").unwrap();
+        let ba = only_a.bind_2(&vars, "x", "y");
+        let (v, gx, gy) = ba.eval_grad(2.0, 9.0);
+        assert!((v - 11.0).abs() < 1e-12);
+        assert!((gx - 12.0).abs() < 1e-12);
+        assert_eq!(gy, 0.0);
+
+        // Only slot_b present (slot_a is None)
+        let only_b = CompiledExpr::parse("y^2 - k").unwrap();
+        let bb = only_b.bind_2(&vars, "x", "y");
+        let (v, gx, gy) = bb.eval_grad(9.0, 4.0);
+        assert!((v - 13.0).abs() < 1e-12);
+        assert_eq!(gx, 0.0);
+        assert!((gy - 8.0).abs() < 1e-12);
+
+        // Both slot_a and slot_b map to the same variable name ("x", "x")
+        let same_expr = CompiledExpr::parse("x^2 + 3*x").unwrap();
+        let bsame = same_expr.bind_2(&vars, "x", "x");
+        let (v, ga, gb) = bsame.eval_grad(2.0, 5.0);
+        assert!((v - 40.0).abs() < 1e-12);
+        assert_eq!(ga, 0.0);
+        assert!((gb - 13.0).abs() < 1e-12);
+
+        // > 16 variables triggers heap-allocated DualGrad2 slot buffer
+        let mut many_vars = HashMap::new();
+        let mut terms = Vec::new();
+        for i in 0..20 {
+            let name = format!("v{i}");
+            many_vars.insert(name.clone(), i as f64);
+            terms.push(name);
+        }
+        let many_src = format!("x^2 + 2*y + {}", terms.join(" + "));
+        let many_expr = CompiledExpr::parse(&many_src).unwrap();
+        let bmany = many_expr.bind_2(&many_vars, "x", "y");
+        let (v, gx, gy) = bmany.eval_grad(3.0, 4.0);
+        // sum(0..20) = 190, x^2 = 9, 2*y = 8 => 207
+        assert!((v - 207.0).abs() < 1e-12);
+        assert!((gx - 6.0).abs() < 1e-12);
+        assert!((gy - 2.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn contours_workspace_reuse_matches_single_shot_without_stale_edges() {
+        let empty = HashMap::new();
+        let expr = CompiledExpr::parse("x^2 - y^2").unwrap();
+        let bound = expr.bind_2(&empty, "x", "y");
+        // Include empty level (50.0), non-finite level (NaN), repeated level (0.5), and saddle-adjacent levels
+        let levels = [50.0, -1.0, 0.0, f64::NAN, 0.5, 1.0, 0.5, -50.0];
+        let multi = sample_contours_with_grad(
+            &|x, y| bound.eval(x, y),
+            &|x, y| bound.eval_grad(x, y),
+            &levels,
+            [-2.5, 2.5],
+            [-2.5, 2.5],
+            32,
+            32,
+        );
+        // NaN level is skipped, leaving 7 finite levels
+        assert_eq!(multi.len(), 7);
+        for (level, branches) in &multi {
+            let single = sample_implicit_with_grad(
+                &|x, y| bound.eval(x, y) - *level,
+                &|x, y| {
+                    let (v, gx, gy) = bound.eval_grad(x, y);
+                    (v - *level, gx, gy)
+                },
+                [-2.5, 2.5],
+                [-2.5, 2.5],
+                32,
+                32,
+            );
+            assert_eq!(
+                branches.len(),
+                single.len(),
+                "branch count mismatch at level {level}"
+            );
+            for (b_multi, b_single) in branches.iter().zip(single.iter()) {
+                assert_eq!(
+                    b_multi.len(),
+                    b_single.len(),
+                    "point count mismatch at level {level}"
+                );
+                for (pm, ps) in b_multi.iter().zip(b_single.iter()) {
+                    assert!(
+                        (pm.x - ps.x).abs() < 1e-12 && (pm.y - ps.y).abs() < 1e-12,
+                        "point mismatch at level {level}: {pm:?} vs {ps:?}"
+                    );
+                }
+            }
+        }
+    }
 }
