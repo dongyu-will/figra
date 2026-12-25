@@ -1,4 +1,4 @@
-import type { FigraWasm } from './wasm.js';
+import type { FigraSession, FigraWasm } from './wasm.js';
 
 export type ThemeMode = 'light' | 'dark';
 export type ThemePreference = ThemeMode | 'auto';
@@ -12,12 +12,14 @@ export interface ExportSvgOptions {
   labels?: LabelVisibility;
   background?: boolean;
   wasm?: FigraWasm;
+  session?: FigraSession;
 }
 
 export interface StoryboardFrameInput {
   step: number;
   title?: string | null;
   displayList: DisplayList;
+  session?: FigraSession;
 }
 
 export interface ExportStoryboardSvgOptions extends ExportSvgOptions {

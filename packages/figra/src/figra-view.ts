@@ -1355,6 +1355,7 @@ export class FigraView {
     return displayListToSvg(this.lastDisplayList, {
       ...options,
       wasm: options?.wasm ?? this.wasm,
+      session: options?.session ?? this.session ?? undefined,
       labels: options?.labels ?? this._labels,
       background: options?.background ?? !this._transparent,
     });

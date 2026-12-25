@@ -40,7 +40,13 @@ pub struct CompiledScene {
 
 impl CompiledScene {
     pub fn compile(scene: Scene) -> Result<Self, CoreError> {
-        scene.validate()?;
+        Self::compile_or_return(scene).map_err(|boxed| boxed.1)
+    }
+
+    pub fn compile_or_return(scene: Scene) -> Result<Self, Box<(Scene, CoreError)>> {
+        if let Err(err) = scene.validate() {
+            return Err(Box::new((scene, CoreError::Scene(err))));
+        }
 
         let mut nodes_by_id = HashMap::with_capacity(scene.nodes.len());
         let mut param_ids = HashSet::new();
@@ -52,7 +58,9 @@ impl CompiledScene {
         }
 
         let mut expr_cache = HashMap::new();
-        compile_all_scene_exprs(&scene, &mut expr_cache)?;
+        if let Err(err) = compile_all_scene_exprs(&scene, &mut expr_cache) {
+            return Err(Box::new((scene, err)));
+        }
 
         // Build DAG: edge `dep -> node` means `node` depends on `dep`.
         let mut indegree: HashMap<NodeId, usize> = HashMap::with_capacity(scene.nodes.len());
@@ -108,7 +116,7 @@ impl CompiledScene {
                 .find(|n| indegree.get(&n.id).copied().unwrap_or(0) > 0)
                 .map(|n| n.id.0.clone())
                 .unwrap_or_else(|| "unknown".to_owned());
-            return Err(CoreError::CyclicDependency(stuck));
+            return Err(Box::new((scene, CoreError::CyclicDependency(stuck))));
         }
 
         Ok(Self {

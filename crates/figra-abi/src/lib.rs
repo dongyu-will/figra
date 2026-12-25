@@ -148,6 +148,8 @@ pub struct FigraReq {
     pub theme: Option<ThemeMode>,
     #[serde(default)]
     pub palette: Option<HashMap<ColorRole, String>>,
+    #[serde(default)]
+    pub dedupe_math: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -217,6 +219,8 @@ pub enum FigraItem {
         fallback_text: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         math: Option<MathResp>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        math_ref: Option<usize>,
     },
 }
 
@@ -370,6 +374,8 @@ pub struct FigraResp {
     pub plot_clip_rect: Option<ScreenRect>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub items: Vec<FigraItem>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub math_table: Vec<MathResp>,
     pub meta: FigraMeta,
 }
 
@@ -383,6 +389,7 @@ impl FigraResp {
             background: None,
             plot_clip_rect: None,
             items: Vec::new(),
+            math_table: Vec::new(),
             meta: FigraMeta {
                 has_3d: false,
                 param_count: 0,
@@ -841,17 +848,21 @@ pub fn serialize_math_error(msg: &str) -> String {
         .unwrap_or_else(|e| format!(r#"{{"ok":false,"error":"serialize failed: {e}"}}"#))
 }
 
-pub fn render_math_json(req_json: &str) -> String {
+pub(crate) fn render_math_resp(req_json: &str) -> MathResp {
     if req_json.len() > MAX_ABI_REQUEST_BYTES {
-        return serialize_math_error(&format!(
+        return MathResp::err(format!(
             "request {} bytes exceeds limit ({MAX_ABI_REQUEST_BYTES})",
             req_json.len()
         ));
     }
-    let resp = match serde_json::from_str::<MathReq>(req_json) {
+    match serde_json::from_str::<MathReq>(req_json) {
         Ok(req) => render_math(&req.latex, req.display_mode, req.font_size),
         Err(err) => MathResp::err(format!("invalid math request: {err}")),
-    };
+    }
+}
+
+pub fn render_math_json(req_json: &str) -> String {
+    let resp = render_math_resp(req_json);
     serde_json::to_string(&resp)
         .unwrap_or_else(|e| format!(r#"{{"ok":false,"error":"serialize failed: {e}"}}"#))
 }
@@ -896,9 +907,12 @@ fn display_list_to_figra_resp(
     dl: FigraDisplayList,
     overrides: Option<&PaletteOverrides>,
     meta: FigraMeta,
+    dedupe_math: bool,
 ) -> FigraResp {
     let theme = dl.theme;
     let background = Some(resolve_opt_palette(overrides, theme, &dl.background));
+    let mut math_table: Vec<MathResp> = Vec::new();
+    let mut math_dedup: HashMap<(String, u64), Option<usize>> = HashMap::new();
 
     let items = dl
         .items
@@ -981,12 +995,35 @@ fn display_list_to_figra_resp(
                 ..
             } => {
                 let cleaned = strip_outer_math(&latex);
-                let math = if !cleaned.is_empty() && !contains_non_katex_wide_char(cleaned) {
-                    let m = render_math(cleaned, false, font_size);
-                    m.ok.then_some(m)
-                } else {
-                    None
-                };
+                let (math, math_ref) =
+                    if !cleaned.is_empty() && !contains_non_katex_wide_char(cleaned) {
+                        if dedupe_math {
+                            let key = (
+                                cleaned.to_owned(),
+                                normalize_math_font_size(font_size).to_bits(),
+                            );
+                            let idx = if let Some(&cached_idx) = math_dedup.get(&key) {
+                                cached_idx
+                            } else {
+                                let m = render_math(cleaned, false, font_size);
+                                let inserted = if m.ok {
+                                    let i = math_table.len();
+                                    math_table.push(m);
+                                    Some(i)
+                                } else {
+                                    None
+                                };
+                                math_dedup.insert(key, inserted);
+                                inserted
+                            };
+                            (None, idx)
+                        } else {
+                            let m = render_math(cleaned, false, font_size);
+                            (m.ok.then_some(m), None)
+                        }
+                    } else {
+                        (None, None)
+                    };
                 let fallback_text = latex_to_unicode(cleaned);
                 FigraItem::MathLabel {
                     box_rect,
@@ -997,6 +1034,7 @@ fn display_list_to_figra_resp(
                     latex,
                     fallback_text,
                     math,
+                    math_ref,
                 }
             }
         })
@@ -1010,6 +1048,7 @@ fn display_list_to_figra_resp(
         background,
         plot_clip_rect: dl.plot_clip_rect,
         items,
+        math_table,
         meta,
     }
 }
@@ -1084,7 +1123,7 @@ pub fn render_dsl(req: FigraReq) -> FigraResp {
             }]);
         }
     };
-    display_list_to_figra_resp(dl, req.palette.as_ref(), meta)
+    display_list_to_figra_resp(dl, req.palette.as_ref(), meta, req.dedupe_math)
 }
 
 struct SessionEntry {
@@ -1092,6 +1131,7 @@ struct SessionEntry {
     session: SceneSession,
     theme: ThemeMode,
     palette: Option<PaletteOverrides>,
+    dedupe_math: bool,
     meta: FigraMeta,
     has_interactive_points: bool,
     param_specs: Vec<ParamSpec>,
@@ -1104,7 +1144,11 @@ struct SessionEntry {
 }
 
 impl SessionEntry {
-    fn from_compiled(compiled: CompiledScene, palette: Option<PaletteOverrides>) -> Self {
+    fn from_compiled(
+        compiled: CompiledScene,
+        palette: Option<PaletteOverrides>,
+        dedupe_math: bool,
+    ) -> Self {
         let meta = scene_meta(&compiled);
         let theme = compiled.scene.theme;
         let has_interactive_points = compiled.scene.nodes.iter().any(|n| {
@@ -1161,6 +1205,7 @@ impl SessionEntry {
             session,
             theme,
             palette,
+            dedupe_math,
             meta,
             has_interactive_points,
             param_specs,
@@ -1230,7 +1275,8 @@ impl SessionEntry {
             .resolved_camera3d
             .clone()
             .or_else(|| self.session.camera3d().cloned());
-        let render = display_list_to_figra_resp(dl, self.palette.as_ref(), self.meta);
+        let render =
+            display_list_to_figra_resp(dl, self.palette.as_ref(), self.meta, self.dedupe_math);
         SessionResp {
             ok: true,
             handle,
@@ -1283,11 +1329,11 @@ pub fn serialize_session_error(code: &str, msg: &str) -> String {
     serialize_session_resp(&SessionResp::err(code, msg))
 }
 
-pub fn session_create_json(req_json: &str) -> String {
+pub(crate) fn session_create_resp(req_json: &str) -> SessionResp {
     if req_json.len() > MAX_ABI_REQUEST_BYTES {
-        return serialize_session_error(
+        return SessionResp::err(
             "E_RESOURCE_LIMIT",
-            &format!(
+            format!(
                 "request {} bytes exceeds limit ({MAX_ABI_REQUEST_BYTES})",
                 req_json.len()
             ),
@@ -1296,23 +1342,23 @@ pub fn session_create_json(req_json: &str) -> String {
     let req: FigraReq = match serde_json::from_str(req_json) {
         Ok(r) => r,
         Err(err) => {
-            return serialize_session_error(
+            return SessionResp::err(
                 "E_INVALID_REQUEST",
-                &format!("invalid session request: {err}"),
+                format!("invalid session request: {err}"),
             );
         }
     };
     let compiled = match compile_figra_scene(&req) {
         Ok(c) => c,
-        Err(errs) => return serialize_session_resp(&SessionResp::err_list(errs)),
+        Err(errs) => return SessionResp::err_list(errs),
     };
-    let entry = SessionEntry::from_compiled(compiled, req.palette);
+    let entry = SessionEntry::from_compiled(compiled, req.palette, req.dedupe_math);
     let mut store = session_store()
         .lock()
         .unwrap_or_else(|poison| poison.into_inner());
     let handle = match store.insert(entry) {
         Ok(h) => h,
-        Err(msg) => return serialize_session_error("E_RESOURCE_LIMIT", &msg),
+        Err(msg) => return SessionResp::err("E_RESOURCE_LIMIT", msg),
     };
     let resp = store
         .entries
@@ -1322,7 +1368,11 @@ pub fn session_create_json(req_json: &str) -> String {
     if !resp.ok {
         store.entries.remove(&handle);
     }
-    serialize_session_resp(&resp)
+    resp
+}
+
+pub fn session_create_json(req_json: &str) -> String {
+    serialize_session_resp(&session_create_resp(req_json))
 }
 
 fn validate_viewport_with_scales(
@@ -1340,11 +1390,11 @@ fn validate_viewport_with_scales(
     Ok(())
 }
 
-pub fn session_action_json(req_json: &str) -> String {
+pub(crate) fn session_action_resp(req_json: &str) -> SessionResp {
     if req_json.len() > MAX_ABI_REQUEST_BYTES {
-        return serialize_session_error(
+        return SessionResp::err(
             "E_RESOURCE_LIMIT",
-            &format!(
+            format!(
                 "request {} bytes exceeds limit ({MAX_ABI_REQUEST_BYTES})",
                 req_json.len()
             ),
@@ -1353,9 +1403,9 @@ pub fn session_action_json(req_json: &str) -> String {
     let req: SessionActionReq = match serde_json::from_str(req_json) {
         Ok(r) => r,
         Err(err) => {
-            return serialize_session_error(
+            return SessionResp::err(
                 "E_INVALID_REQUEST",
-                &format!("invalid session action: {err}"),
+                format!("invalid session action: {err}"),
             );
         }
     };
@@ -1364,31 +1414,26 @@ pub fn session_action_json(req_json: &str) -> String {
         .lock()
         .unwrap_or_else(|poison| poison.into_inner());
     let Some(entry) = store.entries.get_mut(&req.handle) else {
-        return serialize_session_error(
+        return SessionResp::err(
             "E_INVALID_HANDLE",
-            &format!("invalid session handle {}", req.handle),
+            format!("invalid session handle {}", req.handle),
         );
     };
 
     match req.action {
-        SessionAction::Render => {
-            let resp = entry.render_resp(req.handle);
-            serialize_session_resp(&resp)
-        }
+        SessionAction::Render => entry.render_resp(req.handle),
         SessionAction::SetTheme { theme, palette } => {
             entry.theme = theme;
             entry.palette = palette;
             entry.session.set_theme(theme);
-            let resp = entry.render_resp(req.handle);
-            serialize_session_resp(&resp)
+            entry.render_resp(req.handle)
         }
         SessionAction::Pan { dx_px, dy_px } => {
             if !dx_px.is_finite() || !dy_px.is_finite() {
-                return serialize_session_error("E_INVALID_REQUEST", "pan delta must be finite");
+                return SessionResp::err("E_INVALID_REQUEST", "pan delta must be finite");
             }
             if entry.meta.has_3d {
-                let resp = entry.render_resp(req.handle);
-                return serialize_session_resp(&resp);
+                return entry.render_resp(req.handle);
             }
             let tf = entry.current_transform();
             let u0 = tf.mapped_x_range[0];
@@ -1409,12 +1454,11 @@ pub fn session_action_json(req_json: &str) -> String {
             vp.auto_x = false;
             vp.auto_y = false;
             if let Err(err) = validate_viewport_with_scales(&vp, tf.x_scale, tf.y_scale) {
-                return serialize_session_error("E_CORE", &err);
+                return SessionResp::err("E_CORE", err);
             }
             entry.session.set_viewport(vp);
             entry.dirty = true;
-            let resp = entry.render_resp(req.handle);
-            serialize_session_resp(&resp)
+            entry.render_resp(req.handle)
         }
         SessionAction::Zoom {
             factor,
@@ -1426,7 +1470,7 @@ pub fn session_action_json(req_json: &str) -> String {
                 || !anchor_x.is_finite()
                 || !anchor_y.is_finite()
             {
-                return serialize_session_error(
+                return SessionResp::err(
                     "E_INVALID_REQUEST",
                     "zoom factor and anchor must be finite",
                 );
@@ -1439,11 +1483,10 @@ pub fn session_action_json(req_json: &str) -> String {
                     .session
                     .set_camera3d(cam.yaw_deg, cam.pitch_deg, next_zoom)
                 {
-                    return serialize_session_error("E_CORE", &err.to_string());
+                    return SessionResp::err("E_CORE", err.to_string());
                 }
                 entry.dirty = true;
-                let resp = entry.render_resp(req.handle);
-                return serialize_session_resp(&resp);
+                return entry.render_resp(req.handle);
             }
             let tf = entry.current_transform();
             let fx = ((anchor_x - tf.plot_rect.x) / tf.plot_rect.width.max(1.0)).clamp(0.0, 1.0);
@@ -1470,30 +1513,28 @@ pub fn session_action_json(req_json: &str) -> String {
             vp.auto_x = false;
             vp.auto_y = false;
             if let Err(err) = validate_viewport_with_scales(&vp, tf.x_scale, tf.y_scale) {
-                return serialize_session_error("E_CORE", &err);
+                return SessionResp::err("E_CORE", err);
             }
             entry.session.set_viewport(vp);
             entry.dirty = true;
-            let resp = entry.render_resp(req.handle);
-            serialize_session_resp(&resp)
+            entry.render_resp(req.handle)
         }
         SessionAction::Orbit { dx_px, dy_px } => {
             if !dx_px.is_finite() || !dy_px.is_finite() {
-                return serialize_session_error("E_INVALID_REQUEST", "orbit delta must be finite");
+                return SessionResp::err("E_INVALID_REQUEST", "orbit delta must be finite");
             }
             let cam = entry.last_camera3d.clone().unwrap_or_default();
             let next_yaw = cam.yaw_deg - dx_px * 0.5;
             let next_pitch = (cam.pitch_deg + dy_px * 0.45).clamp(-89.0, 89.0);
             if let Err(err) = entry.session.set_camera3d(next_yaw, next_pitch, cam.zoom) {
-                return serialize_session_error("E_CORE", &err.to_string());
+                return SessionResp::err("E_CORE", err.to_string());
             }
             entry.dirty = true;
-            let resp = entry.render_resp(req.handle);
-            serialize_session_resp(&resp)
+            entry.render_resp(req.handle)
         }
         SessionAction::HitTest { x, y, radius_px } => {
             if !x.is_finite() || !y.is_finite() || !radius_px.is_finite() {
-                return serialize_session_error(
+                return SessionResp::err(
                     "E_INVALID_REQUEST",
                     "hit_test coordinates must be finite",
                 );
@@ -1506,18 +1547,18 @@ pub fn session_action_json(req_json: &str) -> String {
                     kind: h.kind,
                     interactive: h.interactive,
                 });
-            serialize_session_resp(&SessionResp {
+            SessionResp {
                 ok: true,
                 handle: req.handle,
                 errors: Vec::new(),
                 render: None,
                 state: Some(entry.state()),
                 hit,
-            })
+            }
         }
         SessionAction::DragPoint { id, x, y } => {
             if !x.is_finite() || !y.is_finite() {
-                return serialize_session_error(
+                return SessionResp::err(
                     "E_INVALID_REQUEST",
                     "drag_point coordinates must be finite",
                 );
@@ -1525,39 +1566,39 @@ pub fn session_action_json(req_json: &str) -> String {
             let tf = entry.current_transform();
             let wp = tf.screen_to_world(ScreenPoint::new(x, y));
             if let Err(err) = entry.session.set_point_drag(&NodeId(id), wp) {
-                return serialize_session_error("E_CORE", &err.to_string());
+                return SessionResp::err("E_CORE", err.to_string());
             }
             entry.dirty = true;
-            let resp = entry.render_resp(req.handle);
-            serialize_session_resp(&resp)
+            entry.render_resp(req.handle)
         }
         SessionAction::SetParam { id, value } => {
             if !value.is_finite() {
-                return serialize_session_error("E_INVALID_REQUEST", "param value must be finite");
+                return SessionResp::err("E_INVALID_REQUEST", "param value must be finite");
             }
             if let Err(err) = entry.session.set_param(&NodeId(id), value) {
-                return serialize_session_error("E_CORE", &err.to_string());
+                return SessionResp::err("E_CORE", err.to_string());
             }
             entry.dirty = true;
-            let resp = entry.render_resp(req.handle);
-            serialize_session_resp(&resp)
+            entry.render_resp(req.handle)
         }
         SessionAction::SetStep { step } => {
             if let Err(err) = entry.session.set_active_step(step, true) {
-                return serialize_session_error("E_CORE", &err.to_string());
+                return SessionResp::err("E_CORE", err.to_string());
             }
             entry.dirty = true;
-            let resp = entry.render_resp(req.handle);
-            serialize_session_resp(&resp)
+            entry.render_resp(req.handle)
         }
         SessionAction::Reset => {
             entry.session = SceneSession::new(entry.compiled.clone());
             entry.session.set_theme(entry.theme);
             entry.dirty = false;
-            let resp = entry.render_resp(req.handle);
-            serialize_session_resp(&resp)
+            entry.render_resp(req.handle)
         }
     }
+}
+
+pub fn session_action_json(req_json: &str) -> String {
+    serialize_session_resp(&session_action_resp(req_json))
 }
 
 pub fn session_destroy(handle: u32) -> bool {
@@ -1579,17 +1620,19 @@ pub fn serialize_dsl_error(code: &str, msg: &str) -> String {
     })
 }
 
-pub fn render_dsl_json(req_json: &str) -> String {
+pub(crate) fn render_dsl_resp(req_json: &str) -> FigraResp {
     if req_json.len() > MAX_ABI_REQUEST_BYTES {
-        return serialize_dsl_error(
-            "E_RESOURCE_LIMIT",
-            &format!(
+        return FigraResp::err(vec![FigraErrorInfo {
+            line: 1,
+            code: "E_RESOURCE_LIMIT".to_owned(),
+            message: format!(
                 "request {} bytes exceeds limit ({MAX_ABI_REQUEST_BYTES})",
                 req_json.len()
             ),
-        );
+            hint: None,
+        }]);
     }
-    let resp = match serde_json::from_str::<FigraReq>(req_json) {
+    match serde_json::from_str::<FigraReq>(req_json) {
         Ok(req) => render_dsl(req),
         Err(err) => FigraResp::err(vec![FigraErrorInfo {
             line: 1,
@@ -1597,7 +1640,11 @@ pub fn render_dsl_json(req_json: &str) -> String {
             message: format!("invalid figra request: {err}"),
             hint: None,
         }]),
-    };
+    }
+}
+
+pub fn render_dsl_json(req_json: &str) -> String {
+    let resp = render_dsl_resp(req_json);
     serde_json::to_string(&resp).unwrap_or_else(|e| {
         format!(r#"{{"ok":false,"errors":[{{"line":1,"message":"serialize failed: {e}"}}]}}"#)
     })
@@ -1971,15 +2018,16 @@ mod tests {
             dsl: "size 200 200\nf(x) = x".to_owned(),
             theme: None,
             palette: None,
+            dedupe_math: false,
         })
         .unwrap();
         let mut store = SessionStore::default();
         let mut handles = Vec::with_capacity(MAX_ABI_SESSIONS);
         for _ in 0..MAX_ABI_SESSIONS {
-            let entry = SessionEntry::from_compiled(compiled.clone(), None);
+            let entry = SessionEntry::from_compiled(compiled.clone(), None, false);
             handles.push(store.insert(entry).expect("slot within MAX_ABI_SESSIONS"));
         }
-        let overflow_entry = SessionEntry::from_compiled(compiled, None);
+        let overflow_entry = SessionEntry::from_compiled(compiled, None, false);
         assert!(store.insert(overflow_entry).is_err());
         for h in handles {
             assert!(store.entries.remove(&h).is_some());
@@ -2073,5 +2121,77 @@ mod tests {
             ratex_cache_len(),
             MAX_RATEX_CACHE_ENTRIES
         );
+    }
+
+    #[test]
+    fn math_table_deduplication_deduplicates_repeated_labels_in_dsl_and_sessions() {
+        let dsl = r#"
+            size 520 340
+            range x -4..4 y -3..3
+            axes off
+            point A = (-3, 1), label="\frac{\pi}{2} + \alpha"
+            point B = (-1, 1), label="\frac{\pi}{2} + \alpha"
+            point C = (1, 1), label="\frac{\pi}{2} + \alpha"
+            point D = (3, 1), label="\frac{\pi}{2} + \alpha"
+            point E = (0, -1), label="\sqrt{x^2 + 1}"
+        "#;
+
+        let inline_raw = render_dsl_json(&serde_json::json!({ "dsl": dsl }).to_string());
+        let dedup_raw =
+            render_dsl_json(&serde_json::json!({ "dsl": dsl, "dedupe_math": true }).to_string());
+        assert!(
+            dedup_raw.len() < inline_raw.len(),
+            "expected deduped JSON ({}) to be smaller than inline JSON ({})",
+            dedup_raw.len(),
+            inline_raw.len()
+        );
+
+        let inline_v: serde_json::Value = serde_json::from_str(&inline_raw).unwrap();
+        let dedup_v: serde_json::Value = serde_json::from_str(&dedup_raw).unwrap();
+        assert!(inline_v.get("math_table").is_none());
+        let table = dedup_v["math_table"].as_array().unwrap();
+        assert_eq!(table.len(), 2, "expected 2 unique math layouts in table");
+
+        let inline_labels: Vec<&serde_json::Value> = inline_v["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|it| it["kind"] == "math_label")
+            .collect();
+        let dedup_labels: Vec<&serde_json::Value> = dedup_v["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|it| it["kind"] == "math_label")
+            .collect();
+        assert_eq!(inline_labels.len(), 5);
+        assert_eq!(dedup_labels.len(), 5);
+        for (inl, ded) in inline_labels.iter().zip(dedup_labels.iter()) {
+            assert!(inl["math"].is_object());
+            assert!(inl.get("math_ref").is_none());
+            assert!(ded.get("math").is_none());
+            let idx = ded["math_ref"].as_u64().unwrap() as usize;
+            assert_eq!(table[idx], inl["math"]);
+        }
+
+        // Interactive session preserves dedupe_math across actions
+        let created: serde_json::Value = serde_json::from_str(&session_create_json(
+            &serde_json::json!({ "dsl": dsl, "dedupe_math": true }).to_string(),
+        ))
+        .unwrap();
+        assert_eq!(created["ok"], true);
+        assert_eq!(created["render"]["math_table"].as_array().unwrap().len(), 2);
+        let handle = created["handle"].as_u64().unwrap() as u32;
+        let panned: serde_json::Value = serde_json::from_str(&session_action_json(
+            &serde_json::json!({
+                "handle": handle,
+                "action": { "type": "pan", "dx_px": 10.0, "dy_px": 0.0 }
+            })
+            .to_string(),
+        ))
+        .unwrap();
+        assert_eq!(panned["ok"], true);
+        assert_eq!(panned["render"]["math_table"].as_array().unwrap().len(), 2);
+        assert!(session_destroy(handle));
     }
 }

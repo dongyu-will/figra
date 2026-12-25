@@ -108,7 +108,6 @@ export function resolveStoryboardColumns(frameCount: number, explicit?: number |
 }
 
 export function displayListToSvg(dl: DisplayList, options?: ExportSvgOptions): string {
-  const wasm = requireSvgWasm(options?.wasm);
   const labelMode = options?.labelMode ?? 'foreignObject';
   const labels = options?.labels ?? 'all';
   const hasBackground = options?.background ?? true;
@@ -117,6 +116,25 @@ export function displayListToSvg(dl: DisplayList, options?: ExportSvgOptions): s
       ? buildForeignObjectLabelOverrides(dl, labels, hasBackground)
       : undefined;
 
+  const session = options?.session;
+  if (
+    session &&
+    typeof session.supportsDirectSvgExport === 'function' &&
+    session.supportsDirectSvgExport() &&
+    (!options?.wasm ||
+      (typeof session._belongsTo === 'function' && session._belongsTo(options.wasm)))
+  ) {
+    return session.exportSvg({
+      title: options?.title,
+      background: hasBackground,
+      labels,
+      raw_latex: false,
+      id_prefix: 'figra',
+      label_overrides: labelOverrides,
+    });
+  }
+
+  const wasm = requireSvgWasm(options?.wasm);
   return wasm.renderDisplayListSvg({
     display_list: dl,
     title: options?.title,
@@ -137,7 +155,10 @@ export function storyboardFramesToSvg(
     return `<svg xmlns="http://www.w3.org/2000/svg" width="320" height="120" viewBox="0 0 320 120">${title}</svg>`;
   }
 
-  const wasm = requireSvgWasm(options?.wasm);
+  const sessionWasm = frames.find(
+    (frame) => frame.session && typeof frame.session._getWasm === 'function',
+  )?.session?._getWasm();
+  const wasm = requireSvgWasm(options?.wasm ?? sessionWasm);
   const labelMode = options?.labelMode ?? 'foreignObject';
   const labels = options?.labels ?? 'all';
   const hasBackground = options?.background ?? true;
@@ -148,6 +169,7 @@ export function storyboardFramesToSvg(
       step: frame.step,
       title: frame.title,
       display_list: frame.displayList,
+      session: frame.session,
       label_overrides:
         labelMode === 'foreignObject'
           ? buildForeignObjectLabelOverrides(frame.displayList, labels, hasBackground)
