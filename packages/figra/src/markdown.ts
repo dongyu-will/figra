@@ -177,36 +177,81 @@ export function parseFigraFenceMeta(info: string): {
   return { lang, layout, columns, step };
 }
 
+interface NormalizedDiagramAttrs {
+  className?: string;
+  theme: ThemePreference;
+  responsive: boolean;
+  lightbox: boolean;
+  scrollGuard: boolean;
+  transparent: boolean;
+  labels?: Exclude<LabelVisibility, 'all'>;
+  interactive: boolean;
+  layout?: 'storyboard';
+  columns?: string;
+  step?: string;
+  wasmUrl?: string;
+  dsl: string;
+}
+
+function normalizeDiagramAttrs(dsl: string, options?: FigraMarkdownOptions): NormalizedDiagramAttrs {
+  const rawClassName = options?.className ?? 'figra-md-block';
+  const className = rawClassName || undefined;
+  const theme = options?.theme ?? 'auto';
+  const responsive = options?.responsive ?? true;
+  const lightbox = options?.lightbox ?? true;
+  const scrollGuard = options?.scrollGuard ?? true;
+  const transparent = Boolean(options?.transparent);
+  const labels = options?.labels && options.labels !== 'all' ? options.labels : undefined;
+  const interactive = options?.interactive ?? false;
+  const layout = options?.layout === 'storyboard' ? 'storyboard' : undefined;
+  const columns =
+    typeof options?.columns === 'number' && Number.isFinite(options.columns) && options.columns >= 1
+      ? String(Math.min(6, Math.trunc(options.columns)))
+      : undefined;
+  const step =
+    typeof options?.step === 'number' && Number.isFinite(options.step) && options.step >= 0
+      ? String(Math.trunc(options.step))
+      : undefined;
+  const wasmUrl = options?.wasmUrl || undefined;
+
+  return {
+    className,
+    theme,
+    responsive,
+    lightbox,
+    scrollGuard,
+    transparent,
+    labels,
+    interactive,
+    layout,
+    columns,
+    step,
+    wasmUrl,
+    dsl,
+  };
+}
+
 export function renderFigraBlockHtml(dsl: string, options?: FigraMarkdownOptions): string {
   if (options?.streaming) {
     return options.streamingPlaceholderHtml ?? DEFAULT_STREAMING_HTML;
   }
 
-  const theme = options?.theme ?? 'auto';
-  const responsive = options?.responsive ?? true;
-  const lightbox = options?.lightbox ?? true;
-  const scrollGuard = options?.scrollGuard ?? true;
-  const interactive = options?.interactive ?? false;
-  const className = options?.className ?? 'figra-md-block';
+  const normalized = normalizeDiagramAttrs(dsl, options);
 
   const attrs: string[] = [];
-  if (className) attrs.push(`class="${escapeHtmlAttr(className)}"`);
-  attrs.push(`theme="${escapeHtmlAttr(theme)}"`);
-  if (!responsive) attrs.push('responsive="false"');
-  if (lightbox) attrs.push('lightbox');
-  if (scrollGuard) attrs.push('scroll-guard');
-  if (options?.transparent) attrs.push('transparent');
-  if (options?.labels && options.labels !== 'all') attrs.push(`labels="${escapeHtmlAttr(options.labels)}"`);
-  if (interactive) attrs.push('interactive');
-  if (options?.layout === 'storyboard') attrs.push('layout="storyboard"');
-  if (typeof options?.columns === 'number' && Number.isFinite(options.columns) && options.columns >= 1) {
-    attrs.push(`columns="${Math.min(6, Math.trunc(options.columns))}"`);
-  }
-  if (typeof options?.step === 'number' && Number.isFinite(options.step) && options.step >= 0) {
-    attrs.push(`step="${Math.trunc(options.step)}"`);
-  }
-  if (options?.wasmUrl) attrs.push(`wasm-url="${escapeHtmlAttr(options.wasmUrl)}"`);
-  attrs.push(`dsl="${escapeHtmlAttr(dsl)}"`);
+  if (normalized.className) attrs.push(`class="${escapeHtmlAttr(normalized.className)}"`);
+  attrs.push(`theme="${escapeHtmlAttr(normalized.theme)}"`);
+  if (!normalized.responsive) attrs.push('responsive="false"');
+  if (normalized.lightbox) attrs.push('lightbox');
+  if (normalized.scrollGuard) attrs.push('scroll-guard');
+  if (normalized.transparent) attrs.push('transparent');
+  if (normalized.labels) attrs.push(`labels="${escapeHtmlAttr(normalized.labels)}"`);
+  if (normalized.interactive) attrs.push('interactive');
+  if (normalized.layout) attrs.push(`layout="${normalized.layout}"`);
+  if (normalized.columns) attrs.push(`columns="${normalized.columns}"`);
+  if (normalized.step) attrs.push(`step="${normalized.step}"`);
+  if (normalized.wasmUrl) attrs.push(`wasm-url="${escapeHtmlAttr(normalized.wasmUrl)}"`);
+  attrs.push(`dsl="${escapeHtmlAttr(normalized.dsl)}"`);
 
   return `<figra-diagram ${attrs.join(' ')}></figra-diagram>`;
 }
@@ -270,14 +315,6 @@ export function markdownItFigra(md: MarkdownItLike, options?: FigraMarkdownPlugi
 
 export function remarkFigra(options?: RemarkFigraOptions): (tree: MdastNode) => void {
   const mode = options?.mode ?? 'html';
-  const theme = options?.theme ?? 'auto';
-  const responsive = options?.responsive ?? true;
-  const lightbox = options?.lightbox ?? true;
-  const scrollGuard = options?.scrollGuard ?? true;
-  const transparent = options?.transparent ?? false;
-  const interactive = options?.interactive ?? false;
-  const labels = options?.labels ?? 'all';
-  const className = options?.className ?? 'figra-md-block';
 
   const visit = (node: MdastNode): void => {
     const rawInfo = [
@@ -293,25 +330,27 @@ export function remarkFigra(options?: RemarkFigraOptions): (tree: MdastNode) => 
       const effectiveColumns = fenceMeta.columns ?? options?.columns;
       const effectiveStep = fenceMeta.step ?? options?.step;
       if (mode === 'hast') {
+        const normalized = normalizeDiagramAttrs(dsl, {
+          ...options,
+          layout: effectiveLayout,
+          columns: effectiveColumns,
+          step: effectiveStep,
+        });
         const hProperties: Record<string, unknown> = {
-          theme,
-          dsl,
+          theme: normalized.theme,
+          dsl: normalized.dsl,
         };
-        if (className) hProperties.className = [className];
-        if (!responsive) hProperties.responsive = 'false';
-        if (lightbox) hProperties.lightbox = '';
-        if (scrollGuard) hProperties['scroll-guard'] = '';
-        if (transparent) hProperties.transparent = '';
-        if (labels !== 'all') hProperties.labels = labels;
-        if (interactive) hProperties.interactive = '';
-        if (effectiveLayout === 'storyboard') hProperties.layout = 'storyboard';
-        if (typeof effectiveColumns === 'number') {
-          hProperties.columns = String(Math.min(6, Math.trunc(effectiveColumns)));
-        }
-        if (typeof effectiveStep === 'number') {
-          hProperties.step = String(Math.trunc(effectiveStep));
-        }
-        if (options?.wasmUrl) hProperties['wasm-url'] = options.wasmUrl;
+        if (normalized.className) hProperties.className = [normalized.className];
+        if (!normalized.responsive) hProperties.responsive = 'false';
+        if (normalized.lightbox) hProperties.lightbox = '';
+        if (normalized.scrollGuard) hProperties['scroll-guard'] = '';
+        if (normalized.transparent) hProperties.transparent = '';
+        if (normalized.labels) hProperties.labels = normalized.labels;
+        if (normalized.interactive) hProperties.interactive = '';
+        if (normalized.layout) hProperties.layout = normalized.layout;
+        if (normalized.columns) hProperties.columns = normalized.columns;
+        if (normalized.step) hProperties.step = normalized.step;
+        if (normalized.wasmUrl) hProperties['wasm-url'] = normalized.wasmUrl;
         delete node.lang;
         delete node.meta;
         delete node.value;
