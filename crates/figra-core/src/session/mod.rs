@@ -941,7 +941,7 @@ impl SceneSession {
             });
             nodes.push(TeachingNodeInfo {
                 id: n.id.0.clone(),
-                kind: node_kind_name(&n.kind).to_owned(),
+                kind: n.kind.kind_name().to_owned(),
                 label,
                 visible,
                 base_visible,
@@ -2000,52 +2000,6 @@ impl SceneSession {
             metrics,
         });
         Ok(())
-    }
-}
-
-fn node_kind_name(kind: &NodeKind) -> &'static str {
-    match kind {
-        NodeKind::Param { .. } => "param",
-        NodeKind::FunctionPlot { .. } => "function_plot",
-        NodeKind::ParametricPlot { .. } => "parametric_plot",
-        NodeKind::PolarPlot { .. } => "polar_plot",
-        NodeKind::AreaBetween { .. } => "area_between",
-        NodeKind::PolarArea { .. } => "polar_area",
-        NodeKind::TangentLine { .. } => "tangent_line",
-        NodeKind::ImplicitPlot { .. } => "implicit_plot",
-        NodeKind::Band { .. } => "band",
-        NodeKind::Asymptote { .. } => "asymptote",
-        NodeKind::Point { .. } => "point",
-        NodeKind::Segment { .. } => "segment",
-        NodeKind::Line { .. } => "line",
-        NodeKind::Polygon { .. } => "polygon",
-        NodeKind::Circle { .. } => "circle",
-        NodeKind::Arc { .. } => "arc",
-        NodeKind::Ellipse { .. } => "ellipse",
-        NodeKind::AngleMark { .. } => "angle_mark",
-        NodeKind::Label { .. } => "label",
-        NodeKind::Brace { .. } => "brace",
-        NodeKind::PiecewisePlot { .. } => "piecewise_plot",
-        NodeKind::Interval { .. } => "interval",
-        NodeKind::InequalityRegion { .. } => "inequality_region",
-        NodeKind::SlopeField { .. } => "slope_field",
-        NodeKind::RiemannSum { .. } => "riemann_sum",
-        NodeKind::VectorField { .. } => "vector_field",
-        NodeKind::RightAngle3d { .. } => "right_angle3d",
-        NodeKind::Point3d { .. } => "point3d",
-        NodeKind::Segment3d { .. } => "segment3d",
-        NodeKind::Polygon3d { .. } => "polygon3d",
-        NodeKind::Solid3d { .. } => "solid3d",
-        NodeKind::Surface3d { .. } => "surface3d",
-        NodeKind::Revolve3d { .. } => "revolve3d",
-        NodeKind::Curve3d { .. } => "curve3d",
-        NodeKind::Projection3d { .. } => "projection3d",
-        NodeKind::ScanArrow { .. } => "scan_arrow",
-        NodeKind::StemPlot { .. } => "stem_plot",
-        NodeKind::StepPlot { .. } => "step_plot",
-        NodeKind::DataSeries { .. } => "data_series",
-        NodeKind::OdeCurve { .. } => "ode_curve",
-        NodeKind::ContourPlot { .. } => "contour_plot",
     }
 }
 
