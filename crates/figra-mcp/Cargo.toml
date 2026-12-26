@@ -22,3 +22,6 @@ schemars = "1"
 serde = { workspace = true }
 serde_json = { workspace = true }
 tokio = { version = "1", features = ["rt", "macros", "io-std", "io-util", "sync"] }
+
+[lints]
+workspace = true

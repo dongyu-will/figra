@@ -4,7 +4,7 @@ Thanks for contributing to Figra! Keep changes focused, tested, and aligned with
 
 ## Prerequisites
 
-- **Rust**: `>= 1.88` (via [rustup](https://rustup.rs)) with the `wasm32-unknown-unknown` target, `rustfmt`, and `clippy`:
+- **Rust**: `>= 1.101` (via [rustup](https://rustup.rs)) with the `wasm32-unknown-unknown` target, `rustfmt`, and `clippy`:
   ```bash
   rustup target add wasm32-unknown-unknown
   rustup component add rustfmt clippy

@@ -18,3 +18,6 @@ figra-expr.workspace = true
 i_overlay = "9.2.1"
 serde.workspace = true
 thiserror.workspace = true
+
+[lints]
+workspace = true

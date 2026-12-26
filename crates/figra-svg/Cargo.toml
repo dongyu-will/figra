@@ -14,3 +14,6 @@ description = "Pure Rust headless SVG renderer for Figra DisplayList and Scene"
 [dependencies]
 figra-scene.workspace = true
 figra-core.workspace = true
+
+[lints]
+workspace = true

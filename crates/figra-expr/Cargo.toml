@@ -13,3 +13,6 @@ description = "Math expression parser, autodiff, calculus evaluator, and curve s
 
 [dependencies]
 thiserror.workspace = true
+
+[lints]
+workspace = true
