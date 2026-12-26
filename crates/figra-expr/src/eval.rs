@@ -4,40 +4,24 @@ use crate::rpn::RpnProgram;
 use std::collections::HashMap;
 
 #[derive(Debug, Clone, Default)]
-pub struct EvalEnv<'a> {
+pub struct EvalEnv {
     vars: HashMap<String, f64>,
-    override_var: Option<(&'a str, f64)>,
 }
 
-impl<'a> EvalEnv<'a> {
+impl EvalEnv {
     pub fn new() -> Self {
         Self::default()
     }
 
     pub fn from_map(vars: HashMap<String, f64>) -> Self {
-        Self {
-            vars,
-            override_var: None,
-        }
+        Self { vars }
     }
 
     pub fn set(&mut self, name: impl Into<String>, value: f64) {
         self.vars.insert(name.into(), value);
     }
 
-    pub fn with_override<'b>(&'b self, name: &'b str, value: f64) -> EvalEnv<'b> {
-        EvalEnv {
-            vars: self.vars.clone(),
-            override_var: Some((name, value)),
-        }
-    }
-
     pub fn lookup(&self, name: &str) -> f64 {
-        if let Some((ov_name, ov_val)) = self.override_var
-            && ov_name == name
-        {
-            return ov_val;
-        }
         self.vars.get(name).copied().unwrap_or(f64::NAN)
     }
 }
@@ -52,7 +36,7 @@ fn build_slots_from_map(program: &RpnProgram, vars: &HashMap<String, f64>) -> Ve
         .collect()
 }
 
-pub(crate) fn eval_program_env(program: &RpnProgram, env: &EvalEnv<'_>) -> f64 {
+pub(crate) fn eval_program_env(program: &RpnProgram, env: &EvalEnv) -> f64 {
     let n = program.var_names.len();
     if n <= INLINE_SLOT_CAP {
         let mut slots = [0.0_f64; INLINE_SLOT_CAP];
@@ -84,7 +68,7 @@ pub(crate) fn eval_program_map(program: &RpnProgram, vars: &HashMap<String, f64>
     }
 }
 
-pub fn eval_expr(expr: &Expr, env: &EvalEnv<'_>) -> f64 {
+pub fn eval_expr(expr: &Expr, env: &EvalEnv) -> f64 {
     let program = RpnProgram::compile(expr);
     eval_program_env(&program, env)
 }

@@ -85,7 +85,7 @@ impl CompiledExpr {
         BoundExpr3::new(&self.rpn, base_vars, var_a, var_b, var_c)
     }
 
-    pub fn eval(&self, env: &EvalEnv<'_>) -> f64 {
+    pub fn eval(&self, env: &EvalEnv) -> f64 {
         eval_program_env(&self.rpn, env)
     }
 
