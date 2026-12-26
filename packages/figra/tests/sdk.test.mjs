@@ -750,6 +750,102 @@ test('Multi-frame WASM lifetimes/overrides, storyboardFramesToSvg, and markdown 
   assert.match(renderedFence, /columns="3"/);
 });
 
+test('remarkFigra hast mode normalizes diagram attributes identically to renderFigraBlockHtml', async () => {
+  const { renderFigraBlockHtml, remarkFigra } = await import('../dist/markdown.js');
+
+  for (const invalidColumns of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, 0, 0.5, -2]) {
+    const html = renderFigraBlockHtml('f(x) = x', { columns: invalidColumns });
+    assert.doesNotMatch(html, /\bcolumns=/);
+
+    const tree = {
+      type: 'root',
+      children: [{ type: 'code', lang: 'figra', value: 'f(x) = x' }],
+    };
+    remarkFigra({ mode: 'hast', columns: invalidColumns })(tree);
+    assert.equal('columns' in tree.children[0].data.hProperties, false);
+  }
+
+  for (const invalidStep of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, -0.5, -1]) {
+    const html = renderFigraBlockHtml('f(x) = x', { step: invalidStep });
+    assert.doesNotMatch(html, /\bstep=/);
+
+    const tree = {
+      type: 'root',
+      children: [{ type: 'code', lang: 'figra', value: 'f(x) = x' }],
+    };
+    remarkFigra({ mode: 'hast', step: invalidStep })(tree);
+    assert.equal('step' in tree.children[0].data.hProperties, false);
+  }
+
+  // Valid floats truncate, columns clamps at 6, and all options map consistently
+  const validOpts = {
+    theme: 'dark',
+    className: 'custom-diagram',
+    responsive: false,
+    lightbox: false,
+    scrollGuard: false,
+    transparent: true,
+    labels: 'axes',
+    interactive: true,
+    layout: 'storyboard',
+    columns: 9.8,
+    step: 2.7,
+    wasmUrl: '/assets/figra.wasm',
+  };
+  const validHtml = renderFigraBlockHtml('f(x) = x^2', validOpts);
+  assert.equal(
+    validHtml,
+    '<figra-diagram class="custom-diagram" theme="dark" responsive="false" transparent labels="axes" interactive layout="storyboard" columns="6" step="2" wasm-url="/assets/figra.wasm" dsl="f(x) = x^2"></figra-diagram>',
+  );
+
+  const validTree = {
+    type: 'root',
+    children: [{ type: 'code', lang: 'figra', value: 'f(x) = x^2' }],
+  };
+  remarkFigra({ mode: 'hast', ...validOpts })(validTree);
+  assert.deepEqual(validTree.children[0].data.hProperties, {
+    theme: 'dark',
+    dsl: 'f(x) = x^2',
+    className: ['custom-diagram'],
+    responsive: 'false',
+    transparent: '',
+    labels: 'axes',
+    interactive: '',
+    layout: 'storyboard',
+    columns: '6',
+    step: '2',
+    'wasm-url': '/assets/figra.wasm',
+  });
+
+  // Non-clamped float truncation & step=0
+  const truncHtml = renderFigraBlockHtml('f(x) = x', { columns: 3.9, step: 0 });
+  assert.match(truncHtml, /\bcolumns="3"/);
+  assert.match(truncHtml, /\bstep="0"/);
+
+  const truncTree = {
+    type: 'root',
+    children: [{ type: 'code', lang: 'figra', value: 'f(x) = x' }],
+  };
+  remarkFigra({ mode: 'hast', columns: 3.9, step: 0 })(truncTree);
+  assert.equal(truncTree.children[0].data.hProperties.columns, '3');
+  assert.equal(truncTree.children[0].data.hProperties.step, '0');
+
+  // Empty className and 'all'/empty labels are omitted in both modes
+  for (const omittedLabels of ['all', '']) {
+    const omittedHtml = renderFigraBlockHtml('f(x) = x', { className: '', labels: omittedLabels });
+    assert.doesNotMatch(omittedHtml, /\bclass=/);
+    assert.doesNotMatch(omittedHtml, /\blabels=/);
+
+    const omittedTree = {
+      type: 'root',
+      children: [{ type: 'code', lang: 'figra', value: 'f(x) = x' }],
+    };
+    remarkFigra({ mode: 'hast', className: '', labels: omittedLabels })(omittedTree);
+    assert.equal('className' in omittedTree.children[0].data.hProperties, false);
+    assert.equal('labels' in omittedTree.children[0].data.hProperties, false);
+  }
+});
+
 test('SDK plugin & macro layer transforms custom domain syntax and scenes', async () => {
   const wasmBytes = fs.readFileSync(path.resolve('wasm/figra.wasm'));
   const wasm = await FigraWasm.load(wasmBytes);
