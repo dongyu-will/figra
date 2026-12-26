@@ -7,8 +7,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use figra_core::viewport::{ViewportTransform, unmap_axis};
 use figra_core::{
     CompiledScene, DisplayItem as FigraDisplayItem, DisplayList as FigraDisplayList,
-    HeuristicLabelMeasurer, HitKind, LabelError, LabelMeasurer, LabelMetrics,
-    PathCommand as FigraPathCommand, SceneSession,
+    HeuristicLabelMeasurer, HitKind, LabelError, LabelMeasurer, LabelMetrics, SceneSession,
 };
 use figra_dsl::compile_dsl_with_diagnostics;
 use figra_scene::{
@@ -42,33 +41,7 @@ fn default_math_font_size() -> f64 {
     14.0
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "op", rename_all = "snake_case")]
-pub enum AbiPathCommand {
-    MoveTo {
-        x: f64,
-        y: f64,
-    },
-    LineTo {
-        x: f64,
-        y: f64,
-    },
-    QuadTo {
-        cx: f64,
-        cy: f64,
-        x: f64,
-        y: f64,
-    },
-    CubicTo {
-        c1x: f64,
-        c1y: f64,
-        c2x: f64,
-        c2y: f64,
-        x: f64,
-        y: f64,
-    },
-    Close,
-}
+pub use figra_core::PathCommand as AbiPathCommand;
 
 /// Math rendering item in baseline-origin DIP coordinates:
 /// `x=0` is the left edge, `y=0` is the formula baseline, and `+y` goes downward.
@@ -476,30 +449,6 @@ fn convert_ratex_path_cmd(cmd: &RatexPathCommand, scale: f64) -> AbiPathCommand 
             y: y * scale,
         },
         RatexPathCommand::Close => AbiPathCommand::Close,
-    }
-}
-
-fn convert_figra_path_cmd(cmd: &FigraPathCommand) -> AbiPathCommand {
-    match *cmd {
-        FigraPathCommand::MoveTo { x, y } => AbiPathCommand::MoveTo { x, y },
-        FigraPathCommand::LineTo { x, y } => AbiPathCommand::LineTo { x, y },
-        FigraPathCommand::QuadTo { cx, cy, x, y } => AbiPathCommand::QuadTo { cx, cy, x, y },
-        FigraPathCommand::CubicTo {
-            c1x,
-            c1y,
-            c2x,
-            c2y,
-            x,
-            y,
-        } => AbiPathCommand::CubicTo {
-            c1x,
-            c1y,
-            c2x,
-            c2y,
-            x,
-            y,
-        },
-        FigraPathCommand::Close => AbiPathCommand::Close,
     }
 }
 
@@ -924,7 +873,7 @@ fn display_list_to_figra_resp(
                 clipped,
                 ..
             } => FigraItem::Path {
-                commands: commands.iter().map(convert_figra_path_cmd).collect(),
+                commands,
                 stroke: FigraStroke {
                     color: resolve_opt_palette(overrides, theme, &stroke.color),
                     width: stroke.width,
@@ -939,7 +888,7 @@ fn display_list_to_figra_resp(
                 clipped,
                 ..
             } => FigraItem::Fill {
-                commands: commands.iter().map(convert_figra_path_cmd).collect(),
+                commands,
                 fill: FigraFill {
                     color: resolve_opt_palette(overrides, theme, &fill.color),
                     opacity: fill.opacity,
@@ -2193,5 +2142,63 @@ mod tests {
         assert_eq!(panned["ok"], true);
         assert_eq!(panned["render"]["math_table"].as_array().unwrap().len(), 2);
         assert!(session_destroy(handle));
+    }
+
+    #[test]
+    fn abi_path_command_reexports_core_type_and_preserves_wire_tags() {
+        assert_eq!(
+            std::any::TypeId::of::<AbiPathCommand>(),
+            std::any::TypeId::of::<figra_core::PathCommand>()
+        );
+
+        let cases: [(AbiPathCommand, serde_json::Value); 5] = [
+            (
+                figra_core::PathCommand::MoveTo { x: 1.5, y: -2.25 },
+                serde_json::json!({ "op": "move_to", "x": 1.5, "y": -2.25 }),
+            ),
+            (
+                figra_core::PathCommand::LineTo { x: 3.0, y: 4.5 },
+                serde_json::json!({ "op": "line_to", "x": 3.0, "y": 4.5 }),
+            ),
+            (
+                figra_core::PathCommand::QuadTo {
+                    cx: 5.0,
+                    cy: 6.0,
+                    x: 7.0,
+                    y: 8.0,
+                },
+                serde_json::json!({ "op": "quad_to", "cx": 5.0, "cy": 6.0, "x": 7.0, "y": 8.0 }),
+            ),
+            (
+                figra_core::PathCommand::CubicTo {
+                    c1x: 1.0,
+                    c1y: 2.0,
+                    c2x: 3.0,
+                    c2y: 4.0,
+                    x: 5.0,
+                    y: 6.0,
+                },
+                serde_json::json!({
+                    "op": "cubic_to",
+                    "c1x": 1.0,
+                    "c1y": 2.0,
+                    "c2x": 3.0,
+                    "c2y": 4.0,
+                    "x": 5.0,
+                    "y": 6.0
+                }),
+            ),
+            (
+                figra_core::PathCommand::Close,
+                serde_json::json!({ "op": "close" }),
+            ),
+        ];
+
+        for (cmd, expected_json) in cases {
+            let serialized = serde_json::to_value(&cmd).unwrap();
+            assert_eq!(serialized, expected_json);
+            let round_tripped: AbiPathCommand = serde_json::from_value(serialized).unwrap();
+            assert_eq!(round_tripped, cmd);
+        }
     }
 }
