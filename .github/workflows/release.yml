@@ -11,6 +11,11 @@ on:
         required: false
         default: true
         type: boolean
+      publish_npm_only:
+        description: 'Skip binary builds & GitHub Release and publish npm for VERSION (requires dry_run=false)'
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -95,6 +100,7 @@ jobs:
 
   build-binaries:
     needs: verify
+    if: ${{ inputs.publish_npm_only != true }}
     strategy:
       fail-fast: false
       matrix:
@@ -220,7 +226,7 @@ jobs:
 
   github-release:
     needs: [verify, build-binaries, build-npm]
-    if: ${{ needs.verify.outputs.is_tag == 'true' && inputs.dry_run != true }}
+    if: ${{ needs.verify.outputs.is_tag == 'true' && inputs.dry_run != true && inputs.publish_npm_only != true }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -250,7 +256,7 @@ jobs:
 
   publish-npm:
     needs: [verify, build-npm, github-release]
-    if: ${{ needs.verify.outputs.is_tag == 'true' && inputs.dry_run != true }}
+    if: ${{ always() && !cancelled() && needs.verify.result == 'success' && needs.build-npm.result == 'success' && inputs.dry_run != true && ((needs.verify.outputs.is_tag == 'true' && needs.github-release.result == 'success') || (github.event_name == 'workflow_dispatch' && inputs.publish_npm_only == true)) }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -302,4 +308,10 @@ jobs:
           if [ "${IS_PRE}" = "true" ]; then
             PUBLISH_ARGS+=(--tag next)
           fi
-          npm publish dist-npm/*.tgz "${PUBLISH_ARGS[@]}"
+          shopt -s nullglob
+          TARBALLS=("${PWD}"/dist-npm/*.tgz)
+          if [ "${#TARBALLS[@]}" -ne 1 ]; then
+            echo "Expected exactly 1 npm tarball in ${PWD}/dist-npm, found ${#TARBALLS[@]}" >&2
+            exit 1
+          fi
+          npm publish "${TARBALLS[0]}" "${PUBLISH_ARGS[@]}"
