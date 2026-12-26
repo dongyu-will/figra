@@ -1,6 +1,6 @@
 use super::DSL_KEYWORDS;
 use super::DesugarCtx;
-use super::attrs::{DropsAttr, split_body_and_attrs};
+use super::attrs::{DropsAttr, ParsedAttrs, split_body_and_attrs};
 use super::make_node;
 use super::tokens::{
     find_top_level_str, parse_expr_or_num, parse_f64, split_range_op, split_space_tokens,
@@ -369,6 +369,183 @@ pub(super) fn parse_curve_bound(s: &str, declared_ids: &HashSet<String>) -> Curv
     }
 }
 
+fn parse_polar_bound(s: &str, declared_ids: &HashSet<String>) -> PolarBound {
+    let t = s.trim();
+    if declared_ids.contains(t) {
+        PolarBound::Curve(NodeId(t.to_owned()))
+    } else if let Ok(v) = t.parse::<f64>()
+        && v.is_finite()
+    {
+        PolarBound::Const(ExprOrNum::Num(v))
+    } else {
+        PolarBound::Expr(t.to_owned())
+    }
+}
+
+fn slice_border_stroke(attrs: &ParsedAttrs) -> StrokeStyle {
+    StrokeStyle {
+        color: attrs
+            .border
+            .clone()
+            .or_else(|| attrs.color.clone())
+            .unwrap_or(ColorSpec::Role(ColorRole::Accent)),
+        width: attrs.border_width.or(attrs.width).unwrap_or(1.4),
+        dash: attrs.border_dash.clone().unwrap_or(DashPattern::Solid),
+        opacity: 1.0,
+    }
+}
+
+struct ParsedIntervalArea {
+    id: String,
+    upper: String,
+    lower: Option<String>,
+    range: (String, String),
+    attrs: ParsedAttrs,
+}
+
+fn parse_interval_area_parts(
+    rest: &str,
+    line: usize,
+    declared_ids: &HashSet<String>,
+    ctx: &mut DesugarCtx,
+    stmt_name: &str,
+    lower_noun: &str,
+    fallback_err: &str,
+) -> Result<ParsedIntervalArea, DslError> {
+    let (body, attrs) = split_body_and_attrs(rest, line)?;
+    let (id, upper, lower, rng) = match split_interval_area_form(&body, ctx, declared_ids) {
+        Some(IntervalAreaForm::Between { id, rest }) => {
+            let (upper_s, lower_s, rng) =
+                parse_interval_between_args(rest, line, stmt_name, lower_noun)?;
+            (id, upper_s.to_owned(), Some(lower_s.to_owned()), rng)
+        }
+        Some(IntervalAreaForm::Of { id, rest }) => {
+            let (curve_s, rng) = parse_interval_of_args(rest, line, stmt_name)?;
+            (id, curve_s.to_owned(), None, rng)
+        }
+        None => {
+            return Err(DslError::new(line, 1, fallback_err));
+        }
+    };
+    let (a, b) = split_range_op(rng)
+        .ok_or_else(|| DslError::new(line, 1, format!("invalid range `{rng}` in `{stmt_name}`")))?;
+    Ok(ParsedIntervalArea {
+        id,
+        upper,
+        lower,
+        range: (a.to_owned(), b.to_owned()),
+        attrs,
+    })
+}
+
+struct CartesianAreaConfig {
+    stmt_name: &'static str,
+    fallback_err: &'static str,
+    default_fill_role: ColorRole,
+    default_fill_opacity: f64,
+    with_slice_border: bool,
+    flat_rect: bool,
+}
+
+fn parse_cartesian_area_stmt(
+    rest: &str,
+    line: usize,
+    declared_ids: &HashSet<String>,
+    ctx: &mut DesugarCtx,
+    cfg: CartesianAreaConfig,
+) -> Result<SceneNode, DslError> {
+    let parsed = parse_interval_area_parts(
+        rest,
+        line,
+        declared_ids,
+        ctx,
+        cfg.stmt_name,
+        "lower",
+        cfg.fallback_err,
+    )?;
+    let upper = parse_curve_bound(&parsed.upper, declared_ids);
+    let lower = parsed
+        .lower
+        .as_deref()
+        .map_or(CurveBound::Const(ExprOrNum::Num(0.0)), |s| {
+            parse_curve_bound(s, declared_ids)
+        });
+    let style = parsed
+        .attrs
+        .to_fill(cfg.default_fill_role, cfg.default_fill_opacity);
+    let stroke = cfg
+        .with_slice_border
+        .then(|| slice_border_stroke(&parsed.attrs));
+    Ok(make_node(
+        &parsed.id,
+        NodeKind::AreaBetween {
+            upper,
+            lower,
+            x_range: [
+                parse_scalar_ref(&parsed.range.0),
+                parse_scalar_ref(&parsed.range.1),
+            ],
+            style,
+            stroke,
+            flat_rect: cfg.flat_rect,
+        },
+        parsed.attrs,
+    ))
+}
+
+struct PolarAreaConfig {
+    stmt_name: &'static str,
+    fallback_err: &'static str,
+    default_fill_role: ColorRole,
+    default_fill_opacity: f64,
+    with_slice_border: bool,
+}
+
+fn parse_polar_interval_stmt(
+    rest: &str,
+    line: usize,
+    declared_ids: &HashSet<String>,
+    ctx: &mut DesugarCtx,
+    cfg: PolarAreaConfig,
+) -> Result<SceneNode, DslError> {
+    let parsed = parse_interval_area_parts(
+        rest,
+        line,
+        declared_ids,
+        ctx,
+        cfg.stmt_name,
+        "inner",
+        cfg.fallback_err,
+    )?;
+    let r_outer = parse_polar_bound(&parsed.upper, declared_ids);
+    let r_inner = parsed
+        .lower
+        .as_deref()
+        .map_or(PolarBound::Const(ExprOrNum::Num(0.0)), |s| {
+            parse_polar_bound(s, declared_ids)
+        });
+    let style = parsed
+        .attrs
+        .to_fill(cfg.default_fill_role, cfg.default_fill_opacity);
+    let stroke = cfg
+        .with_slice_border
+        .then(|| slice_border_stroke(&parsed.attrs));
+    Ok(make_node(
+        &parsed.id,
+        NodeKind::PolarArea {
+            r_outer,
+            r_inner,
+            theta_range: [
+                parse_expr_or_num(&parsed.range.0),
+                parse_expr_or_num(&parsed.range.1),
+            ],
+            style,
+            stroke,
+        },
+        parsed.attrs,
+    ))
+}
+
 pub(super) fn parse_scalar_ref(s: &str) -> ScalarRef {
     let t = s.trim();
     if let Some(pid) = strip_call(t, "x") {
@@ -392,49 +569,20 @@ pub(super) fn parse_area_stmt(
     declared_ids: &HashSet<String>,
     ctx: &mut DesugarCtx,
 ) -> Result<SceneNode, DslError> {
-    let (body, attrs) = split_body_and_attrs(rest, line)?;
-    let (id, upper, lower, rng) = match split_interval_area_form(&body, ctx, declared_ids) {
-        Some(IntervalAreaForm::Between { id, rest }) => {
-            let (upper_s, lower_s, rng) = parse_interval_between_args(rest, line, "area", "lower")?;
-            (
-                id,
-                parse_curve_bound(upper_s, declared_ids),
-                parse_curve_bound(lower_s, declared_ids),
-                rng,
-            )
-        }
-        Some(IntervalAreaForm::Of { id, rest }) => {
-            let (curve_s, rng) = parse_interval_of_args(rest, line, "area")?;
-            (
-                id,
-                parse_curve_bound(curve_s, declared_ids),
-                CurveBound::Const(ExprOrNum::Num(0.0)),
-                rng,
-            )
-        }
-        None => {
-            return Err(DslError::new(
-                line,
-                1,
-                "expected `area [<id>] between <upper> and <lower> on <lo>..<hi>` or `area [<id>] of <curve> on <lo>..<hi>`",
-            ));
-        }
-    };
-    let (a, b) = split_range_op(rng)
-        .ok_or_else(|| DslError::new(line, 1, format!("invalid range `{rng}` in `area`")))?;
-    let style = attrs.to_fill(ColorRole::ShadedFill, 0.25);
-    Ok(make_node(
-        &id,
-        NodeKind::AreaBetween {
-            upper,
-            lower,
-            x_range: [parse_scalar_ref(a), parse_scalar_ref(b)],
-            style,
-            stroke: None,
+    parse_cartesian_area_stmt(
+        rest,
+        line,
+        declared_ids,
+        ctx,
+        CartesianAreaConfig {
+            stmt_name: "area",
+            fallback_err: "expected `area [<id>] between <upper> and <lower> on <lo>..<hi>` or `area [<id>] of <curve> on <lo>..<hi>`",
+            default_fill_role: ColorRole::ShadedFill,
+            default_fill_opacity: 0.25,
+            with_slice_border: false,
             flat_rect: false,
         },
-        attrs,
-    ))
+    )
 }
 
 pub(super) fn parse_polar_area_stmt(
@@ -443,57 +591,19 @@ pub(super) fn parse_polar_area_stmt(
     declared_ids: &HashSet<String>,
     ctx: &mut DesugarCtx,
 ) -> Result<SceneNode, DslError> {
-    let (body, attrs) = split_body_and_attrs(rest, line)?;
-    let parse_pb = |s: &str| -> PolarBound {
-        let t = s.trim();
-        if declared_ids.contains(t) {
-            PolarBound::Curve(NodeId(t.to_owned()))
-        } else if let Ok(v) = t.parse::<f64>()
-            && v.is_finite()
-        {
-            PolarBound::Const(ExprOrNum::Num(v))
-        } else {
-            PolarBound::Expr(t.to_owned())
-        }
-    };
-    let (id, r_outer, r_inner, rng) = match split_interval_area_form(&body, ctx, declared_ids) {
-        Some(IntervalAreaForm::Between { id, rest }) => {
-            let (outer_s, inner_s, rng) =
-                parse_interval_between_args(rest, line, "polar_area", "inner")?;
-            (id, parse_pb(outer_s), parse_pb(inner_s), rng)
-        }
-        Some(IntervalAreaForm::Of { id, rest }) => {
-            let (curve_s, rng) = parse_interval_of_args(rest, line, "polar_area")?;
-            (
-                id,
-                parse_pb(curve_s),
-                PolarBound::Const(ExprOrNum::Num(0.0)),
-                rng,
-            )
-        }
-        None => {
-            return Err(DslError::new(
-                line,
-                1,
-                "expected `polar_area [<id>] between <outer> and <inner> on <lo>..<hi>` or `polar_area [<id>] of <curve> on <lo>..<hi>`",
-            ));
-        }
-    };
-    let (a, b) = split_range_op(rng)
-        .ok_or_else(|| DslError::new(line, 1, format!("invalid range `{rng}` in `polar_area`")))?;
-
-    let style = attrs.to_fill(ColorRole::ShadedFill, 0.25);
-    Ok(make_node(
-        &id,
-        NodeKind::PolarArea {
-            r_outer,
-            r_inner,
-            theta_range: [parse_expr_or_num(a), parse_expr_or_num(b)],
-            style,
-            stroke: None,
+    parse_polar_interval_stmt(
+        rest,
+        line,
+        declared_ids,
+        ctx,
+        PolarAreaConfig {
+            stmt_name: "polar_area",
+            fallback_err: "expected `polar_area [<id>] between <outer> and <inner> on <lo>..<hi>` or `polar_area [<id>] of <curve> on <lo>..<hi>`",
+            default_fill_role: ColorRole::ShadedFill,
+            default_fill_opacity: 0.25,
+            with_slice_border: false,
         },
-        attrs,
-    ))
+    )
 }
 
 pub(super) fn parse_ineq_constraint(
@@ -2043,60 +2153,20 @@ pub(super) fn parse_slice_stmt(
     declared_ids: &HashSet<String>,
     ctx: &mut DesugarCtx,
 ) -> Result<SceneNode, DslError> {
-    let (body, attrs) = split_body_and_attrs(rest, line)?;
-    let (id, upper, lower, rng) = match split_interval_area_form(&body, ctx, declared_ids) {
-        Some(IntervalAreaForm::Between { id, rest }) => {
-            let (upper_s, lower_s, rng) =
-                parse_interval_between_args(rest, line, "slice", "lower")?;
-            (
-                id,
-                parse_curve_bound(upper_s, declared_ids),
-                parse_curve_bound(lower_s, declared_ids),
-                rng,
-            )
-        }
-        Some(IntervalAreaForm::Of { id, rest }) => {
-            let (curve_s, rng) = parse_interval_of_args(rest, line, "slice")?;
-            (
-                id,
-                parse_curve_bound(curve_s, declared_ids),
-                CurveBound::Const(ExprOrNum::Num(0.0)),
-                rng,
-            )
-        }
-        None => {
-            return Err(DslError::new(
-                line,
-                1,
-                "expected `slice [<id>] of <curve> on a..b` or `slice [<id>] between <u> and <l> on a..b`",
-            ));
-        }
-    };
-    let (a, b) = split_range_op(rng)
-        .ok_or_else(|| DslError::new(line, 1, format!("invalid range `{rng}` in `slice`")))?;
-    let fill = attrs.to_fill(ColorRole::Accent, 0.35);
-    let stroke = Some(StrokeStyle {
-        color: attrs
-            .border
-            .clone()
-            .or_else(|| attrs.color.clone())
-            .unwrap_or(ColorSpec::Role(ColorRole::Accent)),
-        width: attrs.border_width.or(attrs.width).unwrap_or(1.4),
-        dash: attrs.border_dash.clone().unwrap_or(DashPattern::Solid),
-        opacity: 1.0,
-    });
-    Ok(make_node(
-        &id,
-        NodeKind::AreaBetween {
-            upper,
-            lower,
-            x_range: [parse_scalar_ref(a), parse_scalar_ref(b)],
-            style: fill,
-            stroke,
+    parse_cartesian_area_stmt(
+        rest,
+        line,
+        declared_ids,
+        ctx,
+        CartesianAreaConfig {
+            stmt_name: "slice",
+            fallback_err: "expected `slice [<id>] of <curve> on a..b` or `slice [<id>] between <u> and <l> on a..b`",
+            default_fill_role: ColorRole::Accent,
+            default_fill_opacity: 0.35,
+            with_slice_border: true,
             flat_rect: true,
         },
-        attrs,
-    ))
+    )
 }
 
 pub(super) fn parse_polar_slice_stmt(
@@ -2105,66 +2175,19 @@ pub(super) fn parse_polar_slice_stmt(
     declared_ids: &HashSet<String>,
     ctx: &mut DesugarCtx,
 ) -> Result<SceneNode, DslError> {
-    let (body, attrs) = split_body_and_attrs(rest, line)?;
-    let parse_pb = |s: &str| -> PolarBound {
-        let t = s.trim();
-        if declared_ids.contains(t) {
-            PolarBound::Curve(NodeId(t.to_owned()))
-        } else if let Ok(v) = t.parse::<f64>()
-            && v.is_finite()
-        {
-            PolarBound::Const(ExprOrNum::Num(v))
-        } else {
-            PolarBound::Expr(t.to_owned())
-        }
-    };
-    let (id, r_outer, r_inner, rng) = match split_interval_area_form(&body, ctx, declared_ids) {
-        Some(IntervalAreaForm::Between { id, rest }) => {
-            let (outer_s, inner_s, rng) =
-                parse_interval_between_args(rest, line, "polar_slice", "inner")?;
-            (id, parse_pb(outer_s), parse_pb(inner_s), rng)
-        }
-        Some(IntervalAreaForm::Of { id, rest }) => {
-            let (curve_s, rng) = parse_interval_of_args(rest, line, "polar_slice")?;
-            (
-                id,
-                parse_pb(curve_s),
-                PolarBound::Const(ExprOrNum::Num(0.0)),
-                rng,
-            )
-        }
-        None => {
-            return Err(DslError::new(
-                line,
-                1,
-                "expected `polar_slice [<id>] of <curve> on a..b` or `polar_slice [<id>] between <o> and <i> on a..b`",
-            ));
-        }
-    };
-    let (a, b) = split_range_op(rng)
-        .ok_or_else(|| DslError::new(line, 1, format!("invalid range `{rng}` in `polar_slice`")))?;
-    let fill = attrs.to_fill(ColorRole::Accent, 0.35);
-    let stroke = Some(StrokeStyle {
-        color: attrs
-            .border
-            .clone()
-            .or_else(|| attrs.color.clone())
-            .unwrap_or(ColorSpec::Role(ColorRole::Accent)),
-        width: attrs.border_width.or(attrs.width).unwrap_or(1.4),
-        dash: attrs.border_dash.clone().unwrap_or(DashPattern::Solid),
-        opacity: 1.0,
-    });
-    Ok(make_node(
-        &id,
-        NodeKind::PolarArea {
-            r_outer,
-            r_inner,
-            theta_range: [parse_expr_or_num(a), parse_expr_or_num(b)],
-            style: fill,
-            stroke,
+    parse_polar_interval_stmt(
+        rest,
+        line,
+        declared_ids,
+        ctx,
+        PolarAreaConfig {
+            stmt_name: "polar_slice",
+            fallback_err: "expected `polar_slice [<id>] of <curve> on a..b` or `polar_slice [<id>] between <o> and <i> on a..b`",
+            default_fill_role: ColorRole::Accent,
+            default_fill_opacity: 0.35,
+            with_slice_border: true,
         },
-        attrs,
-    ))
+    )
 }
 
 pub(super) fn parse_point2d_list(s: &str, line: usize) -> Result<Vec<[ExprOrNum; 2]>, DslError> {

@@ -1282,4 +1282,307 @@ mod tests {
             .expect_err("mode= must be rejected outside riemann/lens/mag_field");
         assert!(err.message.contains("mode"), "unexpected error: {err}");
     }
+
+    #[test]
+    fn parses_area_slice_polar_area_and_polar_slice_forms_and_defaults() {
+        use figra_scene::{
+            ColorRole, ColorSpec, CurveBound, DashPattern, ExprOrNum, NodeId, NodeKind, PolarBound,
+            ScalarRef,
+        };
+
+        let dsl = r#"
+            range auto
+            f(x) = x^2 on 0..2
+            g(x) = 2*x on 0..2
+            area A_of of f on 0..1
+            area A_bt between g and f on 0..2
+            slice S_of of f on 0.2..0.4
+            slice S_bt between g and f on 0.5..0.7, color=primary, width=2.5
+            slice S_ov between g and 0.5 on 0.8..1.0, color=primary, border=secondary, width=2.5, border_width=3.2, border_dash=dashed
+            polar r1(theta) = 1 + cos(theta) on 0..pi
+            polar r2(theta) = 0.5 on 0..pi
+            polar_area PA_of of r1 on 0..pi/2
+            polar_area PA_bt between r1 and 0.25 on 0..pi/2
+            polar_area PA_expr between 1 + 0.5*cos(theta) and r2 on 0..pi/2
+            polar_slice PS_of of r1 on 0.1..0.3
+            polar_slice PS_bt between r1 and r2 on 0.3..0.5, color=primary, width=2.0
+            polar_slice PS_ov between r1 and 0.2 on 0.5..0.7, color=primary, border=secondary, width=2.0, border_width=2.8, border_dash=dotted
+        "#;
+        let scene = compile_dsl(dsl).expect("all area/slice/polar forms compile");
+        let by_id = |id: &str| {
+            scene
+                .nodes
+                .iter()
+                .find(|n| n.id.0 == id)
+                .unwrap_or_else(|| panic!("missing node {id}"))
+        };
+
+        // area of: default fill ShadedFill @ 0.25, no stroke, flat_rect = false, lower = 0.0
+        match &by_id("A_of").kind {
+            NodeKind::AreaBetween {
+                upper,
+                lower,
+                x_range,
+                style,
+                stroke,
+                flat_rect,
+            } => {
+                assert_eq!(*upper, CurveBound::Curve(NodeId("f".to_owned())));
+                assert_eq!(*lower, CurveBound::Const(ExprOrNum::Num(0.0)));
+                assert_eq!(*x_range, [ScalarRef::Num(0.0), ScalarRef::Num(1.0)]);
+                assert_eq!(style.color, ColorSpec::Role(ColorRole::ShadedFill));
+                assert!((style.opacity - 0.25).abs() < 1e-9);
+                assert!(stroke.is_none());
+                assert!(!flat_rect);
+            }
+            other => panic!("expected AreaBetween for A_of, got {other:?}"),
+        }
+
+        // area between
+        match &by_id("A_bt").kind {
+            NodeKind::AreaBetween {
+                upper,
+                lower,
+                stroke,
+                flat_rect,
+                ..
+            } => {
+                assert_eq!(*upper, CurveBound::Curve(NodeId("g".to_owned())));
+                assert_eq!(*lower, CurveBound::Curve(NodeId("f".to_owned())));
+                assert!(stroke.is_none());
+                assert!(!flat_rect);
+            }
+            other => panic!("expected AreaBetween for A_bt, got {other:?}"),
+        }
+
+        // slice of: default fill Accent @ 0.35, border defaults (Accent, 1.4, Solid, 1.0), flat_rect = true
+        match &by_id("S_of").kind {
+            NodeKind::AreaBetween {
+                upper,
+                lower,
+                style,
+                stroke,
+                flat_rect,
+                ..
+            } => {
+                assert_eq!(*upper, CurveBound::Curve(NodeId("f".to_owned())));
+                assert_eq!(*lower, CurveBound::Const(ExprOrNum::Num(0.0)));
+                assert_eq!(style.color, ColorSpec::Role(ColorRole::Accent));
+                assert!((style.opacity - 0.35).abs() < 1e-9);
+                let st = stroke.as_ref().expect("slice must have border stroke");
+                assert_eq!(st.color, ColorSpec::Role(ColorRole::Accent));
+                assert!((st.width - 1.4).abs() < 1e-9);
+                assert_eq!(st.dash, DashPattern::Solid);
+                assert!((st.opacity - 1.0).abs() < 1e-9);
+                assert!(*flat_rect);
+            }
+            other => panic!("expected AreaBetween for S_of, got {other:?}"),
+        }
+
+        // slice border fallback to color/width when border/border_width omitted
+        match &by_id("S_bt").kind {
+            NodeKind::AreaBetween { stroke, .. } => {
+                let st = stroke.as_ref().expect("slice stroke");
+                assert_eq!(st.color, ColorSpec::Role(ColorRole::PrimaryCurve));
+                assert!((st.width - 2.5).abs() < 1e-9);
+                assert_eq!(st.dash, DashPattern::Solid);
+            }
+            other => panic!("expected AreaBetween for S_bt, got {other:?}"),
+        }
+
+        // slice border precedence: border > color, border_width > width, border_dash applied
+        match &by_id("S_ov").kind {
+            NodeKind::AreaBetween { lower, stroke, .. } => {
+                assert_eq!(*lower, CurveBound::Const(ExprOrNum::Num(0.5)));
+                let st = stroke.as_ref().expect("slice stroke");
+                assert_eq!(st.color, ColorSpec::Role(ColorRole::SecondaryCurve));
+                assert!((st.width - 3.2).abs() < 1e-9);
+                assert_eq!(st.dash, DashPattern::Dashed);
+                assert!((st.opacity - 1.0).abs() < 1e-9);
+            }
+            other => panic!("expected AreaBetween for S_ov, got {other:?}"),
+        }
+
+        // polar_area of: default fill ShadedFill @ 0.25, stroke None, r_inner = 0.0
+        match &by_id("PA_of").kind {
+            NodeKind::PolarArea {
+                r_outer,
+                r_inner,
+                style,
+                stroke,
+                ..
+            } => {
+                assert_eq!(*r_outer, PolarBound::Curve(NodeId("r1".to_owned())));
+                assert_eq!(*r_inner, PolarBound::Const(ExprOrNum::Num(0.0)));
+                assert_eq!(style.color, ColorSpec::Role(ColorRole::ShadedFill));
+                assert!((style.opacity - 0.25).abs() < 1e-9);
+                assert!(stroke.is_none());
+            }
+            other => panic!("expected PolarArea for PA_of, got {other:?}"),
+        }
+
+        // polar_area between curve and finite numeric const
+        match &by_id("PA_bt").kind {
+            NodeKind::PolarArea {
+                r_outer, r_inner, ..
+            } => {
+                assert_eq!(*r_outer, PolarBound::Curve(NodeId("r1".to_owned())));
+                assert_eq!(*r_inner, PolarBound::Const(ExprOrNum::Num(0.25)));
+            }
+            other => panic!("expected PolarArea for PA_bt, got {other:?}"),
+        }
+
+        // polar_area with expression bound
+        match &by_id("PA_expr").kind {
+            NodeKind::PolarArea {
+                r_outer, r_inner, ..
+            } => {
+                assert_eq!(*r_outer, PolarBound::Expr("1 + 0.5*cos(theta)".to_owned()));
+                assert_eq!(*r_inner, PolarBound::Curve(NodeId("r2".to_owned())));
+            }
+            other => panic!("expected PolarArea for PA_expr, got {other:?}"),
+        }
+
+        // polar_slice of: default fill Accent @ 0.35, default border stroke
+        match &by_id("PS_of").kind {
+            NodeKind::PolarArea {
+                r_outer,
+                r_inner,
+                style,
+                stroke,
+                ..
+            } => {
+                assert_eq!(*r_outer, PolarBound::Curve(NodeId("r1".to_owned())));
+                assert_eq!(*r_inner, PolarBound::Const(ExprOrNum::Num(0.0)));
+                assert_eq!(style.color, ColorSpec::Role(ColorRole::Accent));
+                assert!((style.opacity - 0.35).abs() < 1e-9);
+                let st = stroke.as_ref().expect("polar_slice stroke");
+                assert_eq!(st.color, ColorSpec::Role(ColorRole::Accent));
+                assert!((st.width - 1.4).abs() < 1e-9);
+                assert_eq!(st.dash, DashPattern::Solid);
+                assert!((st.opacity - 1.0).abs() < 1e-9);
+            }
+            other => panic!("expected PolarArea for PS_of, got {other:?}"),
+        }
+
+        // polar_slice border fallback to color/width
+        match &by_id("PS_bt").kind {
+            NodeKind::PolarArea {
+                r_outer,
+                r_inner,
+                stroke,
+                ..
+            } => {
+                assert_eq!(*r_outer, PolarBound::Curve(NodeId("r1".to_owned())));
+                assert_eq!(*r_inner, PolarBound::Curve(NodeId("r2".to_owned())));
+                let st = stroke.as_ref().expect("polar_slice stroke");
+                assert_eq!(st.color, ColorSpec::Role(ColorRole::PrimaryCurve));
+                assert!((st.width - 2.0).abs() < 1e-9);
+                assert_eq!(st.dash, DashPattern::Solid);
+            }
+            other => panic!("expected PolarArea for PS_bt, got {other:?}"),
+        }
+
+        // polar_slice border precedence: border > color, border_width > width, border_dash applied
+        match &by_id("PS_ov").kind {
+            NodeKind::PolarArea {
+                r_inner, stroke, ..
+            } => {
+                assert_eq!(*r_inner, PolarBound::Const(ExprOrNum::Num(0.2)));
+                let st = stroke.as_ref().expect("polar_slice stroke");
+                assert_eq!(st.color, ColorSpec::Role(ColorRole::SecondaryCurve));
+                assert!((st.width - 2.8).abs() < 1e-9);
+                assert_eq!(st.dash, DashPattern::Dotted);
+                assert!((st.opacity - 1.0).abs() < 1e-9);
+            }
+            other => panic!("expected PolarArea for PS_ov, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn preserves_exact_errors_for_area_slice_polar_area_and_polar_slice() {
+        // Exact fallback error strings (order of `between` vs `of` differs between area and slice)
+        let fallback_cases = [
+            (
+                "area foo",
+                "expected `area [<id>] between <upper> and <lower> on <lo>..<hi>` or `area [<id>] of <curve> on <lo>..<hi>`",
+            ),
+            (
+                "polar_area foo",
+                "expected `polar_area [<id>] between <outer> and <inner> on <lo>..<hi>` or `polar_area [<id>] of <curve> on <lo>..<hi>`",
+            ),
+            (
+                "slice foo",
+                "expected `slice [<id>] of <curve> on a..b` or `slice [<id>] between <u> and <l> on a..b`",
+            ),
+            (
+                "polar_slice foo",
+                "expected `polar_slice [<id>] of <curve> on a..b` or `polar_slice [<id>] between <o> and <i> on a..b`",
+            ),
+        ];
+        for (input, expected_msg) in fallback_cases {
+            let err = compile_dsl(input).expect_err("expected fallback parse error");
+            assert_eq!(err.message, expected_msg, "input: {input}");
+        }
+
+        // Invalid ranges for all four keywords
+        let range_cases = [
+            (
+                "f(x) = x\narea of f on bad",
+                "invalid range `bad` in `area`",
+            ),
+            (
+                "f(x) = x\nslice of f on bad",
+                "invalid range `bad` in `slice`",
+            ),
+            (
+                "polar r(theta) = 1 on 0..pi\npolar_area of r on bad",
+                "invalid range `bad` in `polar_area`",
+            ),
+            (
+                "polar r(theta) = 1 on 0..pi\npolar_slice of r on bad",
+                "invalid range `bad` in `polar_slice`",
+            ),
+        ];
+        for (input, expected_msg) in range_cases {
+            let err = compile_dsl(input).expect_err("expected invalid range error");
+            assert_eq!(err.message, expected_msg, "input: {input}");
+        }
+
+        // Missing `and <lower>` vs `and <inner>` noun preservation
+        let missing_and_cases = [
+            (
+                "f(x) = x\narea between f on 0..1",
+                "expected `and <lower>` in `area`",
+            ),
+            (
+                "f(x) = x\nslice between f on 0..1",
+                "expected `and <lower>` in `slice`",
+            ),
+            (
+                "polar r(theta) = 1 on 0..pi\npolar_area between r on 0..1",
+                "expected `and <inner>` in `polar_area`",
+            ),
+            (
+                "polar r(theta) = 1 on 0..pi\npolar_slice between r on 0..1",
+                "expected `and <inner>` in `polar_slice`",
+            ),
+        ];
+        for (input, expected_msg) in missing_and_cases {
+            let err = compile_dsl(input).expect_err("expected missing `and` error");
+            assert_eq!(err.message, expected_msg, "input: {input}");
+        }
+
+        // Non-finite `inf` in polar bound must not be treated as PolarBound::Const(Num(inf))
+        let inf_scene = compile_dsl("polar_area of inf on 0..1");
+        if let Ok(scene) = inf_scene {
+            assert!(matches!(
+                scene.nodes[0].kind,
+                figra_scene::NodeKind::PolarArea {
+                    r_outer: figra_scene::PolarBound::Expr(ref s),
+                    ..
+                } if s == "inf"
+            ));
+        }
+    }
 }
