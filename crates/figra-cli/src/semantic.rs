@@ -411,52 +411,6 @@ fn axis_scale_name(scale: AxisScale) -> &'static str {
     }
 }
 
-fn node_kind_name(kind: &NodeKind) -> &'static str {
-    match kind {
-        NodeKind::Param { .. } => "param",
-        NodeKind::FunctionPlot { .. } => "function_plot",
-        NodeKind::ParametricPlot { .. } => "parametric_plot",
-        NodeKind::PolarPlot { .. } => "polar_plot",
-        NodeKind::AreaBetween { .. } => "area_between",
-        NodeKind::PolarArea { .. } => "polar_area",
-        NodeKind::TangentLine { .. } => "tangent_line",
-        NodeKind::ImplicitPlot { .. } => "implicit_plot",
-        NodeKind::Band { .. } => "band",
-        NodeKind::Asymptote { .. } => "asymptote",
-        NodeKind::Point { .. } => "point",
-        NodeKind::Segment { .. } => "segment",
-        NodeKind::Line { .. } => "line",
-        NodeKind::Polygon { .. } => "polygon",
-        NodeKind::Circle { .. } => "circle",
-        NodeKind::Arc { .. } => "arc",
-        NodeKind::Ellipse { .. } => "ellipse",
-        NodeKind::AngleMark { .. } => "angle_mark",
-        NodeKind::Label { .. } => "label",
-        NodeKind::Brace { .. } => "brace",
-        NodeKind::PiecewisePlot { .. } => "piecewise_plot",
-        NodeKind::Interval { .. } => "interval",
-        NodeKind::InequalityRegion { .. } => "inequality_region",
-        NodeKind::SlopeField { .. } => "slope_field",
-        NodeKind::RiemannSum { .. } => "riemann_sum",
-        NodeKind::VectorField { .. } => "vector_field",
-        NodeKind::RightAngle3d { .. } => "right_angle_3d",
-        NodeKind::Point3d { .. } => "point3d",
-        NodeKind::Segment3d { .. } => "segment3d",
-        NodeKind::Polygon3d { .. } => "polygon3d",
-        NodeKind::Solid3d { .. } => "solid3d",
-        NodeKind::Surface3d { .. } => "surface3d",
-        NodeKind::Revolve3d { .. } => "revolve3d",
-        NodeKind::Curve3d { .. } => "curve3d",
-        NodeKind::Projection3d { .. } => "projection3d",
-        NodeKind::ScanArrow { .. } => "scan_arrow",
-        NodeKind::StemPlot { .. } => "stem_plot",
-        NodeKind::StepPlot { .. } => "step_plot",
-        NodeKind::DataSeries { .. } => "data_series",
-        NodeKind::OdeCurve { .. } => "ode_curve",
-        NodeKind::ContourPlot { .. } => "contour_plot",
-    }
-}
-
 fn dist2(a: [f64; 2], b: [f64; 2]) -> f64 {
     (a[0] - b[0]).hypot(a[1] - b[1])
 }
@@ -730,7 +684,7 @@ fn run_single_check(
         SemanticCheck::HasPrimitive { kind, min_count } => {
             let count = nodes
                 .iter()
-                .filter(|n| n.visible && node_kind_name(&n.kind) == kind)
+                .filter(|n| n.visible && n.kind.kind_name() == kind)
                 .count();
             if count >= *min_count {
                 Ok(())
@@ -959,7 +913,7 @@ fn run_single_check(
         } => {
             let matched = nodes.iter().any(|n| {
                 if let Some(req_kind) = kind
-                    && node_kind_name(&n.kind) != req_kind
+                    && n.kind.kind_name() != req_kind
                 {
                     return false;
                 }
@@ -2034,5 +1988,42 @@ fn run_single_check(
                 ))
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use figra_core::CompiledScene;
+    use figra_scene::Scene;
+
+    #[test]
+    fn has_primitive_matches_canonical_right_angle3d_name() {
+        let json = r#"{
+            "viewport": { "width": 400, "height": 300, "x_range": [-2, 2], "y_range": [-2, 2] },
+            "camera3d": { "projection": { "type": "orthographic" }, "yaw_deg": -45, "pitch_deg": 25 },
+            "nodes": [
+                { "id": "A", "kind": "point3d", "def": { "type": "free", "x": 1, "y": 0, "z": 0 } },
+                { "id": "O", "kind": "point3d", "def": { "type": "free", "x": 0, "y": 0, "z": 0 } },
+                { "id": "B", "kind": "point3d", "def": { "type": "free", "x": 0, "y": 1, "z": 0 } },
+                { "id": "RA", "kind": "right_angle3d", "a": "A", "vertex": "O", "b": "B" }
+            ]
+        }"#;
+        let scene = Scene::from_json_str(json).expect("valid scene json");
+        let compiled = CompiledScene::compile(scene).expect("valid compiled scene");
+        let session = SceneSession::new(compiled);
+        let params = HashMap::new();
+
+        let canonical = SemanticCheck::HasPrimitive {
+            kind: "right_angle3d".to_owned(),
+            min_count: 1,
+        };
+        assert!(run_single_check(&session, &session.scene().nodes, &params, &canonical).is_ok());
+
+        let legacy_typo = SemanticCheck::HasPrimitive {
+            kind: "right_angle_3d".to_owned(),
+            min_count: 1,
+        };
+        assert!(run_single_check(&session, &session.scene().nodes, &params, &legacy_typo).is_err());
     }
 }

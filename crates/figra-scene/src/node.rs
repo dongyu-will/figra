@@ -558,6 +558,55 @@ pub enum NodeKind {
     },
 }
 
+impl NodeKind {
+    /// Returns the canonical `snake_case` `"kind"` tag matching serde serialization.
+    pub const fn kind_name(&self) -> &'static str {
+        match self {
+            Self::Param { .. } => "param",
+            Self::FunctionPlot { .. } => "function_plot",
+            Self::ParametricPlot { .. } => "parametric_plot",
+            Self::PolarPlot { .. } => "polar_plot",
+            Self::AreaBetween { .. } => "area_between",
+            Self::PolarArea { .. } => "polar_area",
+            Self::TangentLine { .. } => "tangent_line",
+            Self::ImplicitPlot { .. } => "implicit_plot",
+            Self::Band { .. } => "band",
+            Self::Asymptote { .. } => "asymptote",
+            Self::Point { .. } => "point",
+            Self::Segment { .. } => "segment",
+            Self::Line { .. } => "line",
+            Self::Polygon { .. } => "polygon",
+            Self::Circle { .. } => "circle",
+            Self::Arc { .. } => "arc",
+            Self::Ellipse { .. } => "ellipse",
+            Self::AngleMark { .. } => "angle_mark",
+            Self::Label { .. } => "label",
+            Self::Brace { .. } => "brace",
+            Self::PiecewisePlot { .. } => "piecewise_plot",
+            Self::Interval { .. } => "interval",
+            Self::InequalityRegion { .. } => "inequality_region",
+            Self::SlopeField { .. } => "slope_field",
+            Self::RiemannSum { .. } => "riemann_sum",
+            Self::VectorField { .. } => "vector_field",
+            Self::RightAngle3d { .. } => "right_angle3d",
+            Self::Point3d { .. } => "point3d",
+            Self::Segment3d { .. } => "segment3d",
+            Self::Polygon3d { .. } => "polygon3d",
+            Self::Solid3d { .. } => "solid3d",
+            Self::Surface3d { .. } => "surface3d",
+            Self::Revolve3d { .. } => "revolve3d",
+            Self::Curve3d { .. } => "curve3d",
+            Self::Projection3d { .. } => "projection3d",
+            Self::ScanArrow { .. } => "scan_arrow",
+            Self::StemPlot { .. } => "stem_plot",
+            Self::StepPlot { .. } => "step_plot",
+            Self::DataSeries { .. } => "data_series",
+            Self::OdeCurve { .. } => "ode_curve",
+            Self::ContourPlot { .. } => "contour_plot",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SeriesInterpolation {
@@ -1421,5 +1470,394 @@ fn push_label_anchor_refs<'a>(refs: &mut Vec<&'a NodeId>, anchor: &'a LabelAncho
             refs.push(a);
             refs.push(b);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    #[test]
+    fn kind_name_matches_serde_tag_for_all_variants() {
+        let id = |s: &str| NodeId::new(s);
+        let zero = || ExprOrNum::Num(0.0);
+        let one = || ExprOrNum::Num(1.0);
+
+        let variants: Vec<NodeKind> = vec![
+            NodeKind::Param {
+                value: 1.0,
+                min: None,
+                max: None,
+                step: None,
+            },
+            NodeKind::FunctionPlot {
+                expr: "x".to_owned(),
+                var: None,
+                domain: None,
+                style: StrokeStyle::default(),
+            },
+            NodeKind::ParametricPlot {
+                x_expr: "t".to_owned(),
+                y_expr: "t".to_owned(),
+                var: None,
+                domain: [zero(), one()],
+                style: StrokeStyle::default(),
+            },
+            NodeKind::PolarPlot {
+                r_expr: "1".to_owned(),
+                var: None,
+                domain: [zero(), one()],
+                style: StrokeStyle::default(),
+            },
+            NodeKind::AreaBetween {
+                upper: CurveBound::Const(one()),
+                lower: CurveBound::Const(zero()),
+                x_range: [ScalarRef::Num(0.0), ScalarRef::Num(1.0)],
+                style: FillStyle::default(),
+                stroke: None,
+                flat_rect: false,
+            },
+            NodeKind::PolarArea {
+                r_outer: PolarBound::Const(one()),
+                r_inner: PolarBound::Const(zero()),
+                theta_range: [zero(), one()],
+                style: FillStyle::default(),
+                stroke: None,
+            },
+            NodeKind::TangentLine {
+                curve: id("f"),
+                at: TangentAt::Num(0.0),
+                normal: false,
+                span: LineSpan::default(),
+                style: StrokeStyle::default(),
+            },
+            NodeKind::ImplicitPlot {
+                expr: "x^2 + y^2 - 1".to_owned(),
+                style: StrokeStyle::default(),
+            },
+            NodeKind::Band {
+                span: BandSpan::Horizontal([zero(), one()]),
+                fill: FillStyle::default(),
+                border: None,
+            },
+            NodeKind::Asymptote {
+                orientation: AsymptoteKind::Vertical(zero()),
+                style: StrokeStyle::default(),
+            },
+            NodeKind::Point {
+                def: PointDef::Free {
+                    x: zero(),
+                    y: zero(),
+                },
+                marker: PointMarker::default(),
+                style: PointStyle::default(),
+            },
+            NodeKind::Segment {
+                a: VecEndpoint2d::Node(id("a")),
+                b: VecEndpoint2d::Node(id("b")),
+                arrow_start: false,
+                arrow_end: false,
+                arrow_size_px: 7.5,
+                ticks: 0,
+                parallel_marks: 0,
+                style: StrokeStyle::default(),
+            },
+            NodeKind::Line {
+                def: LineDef::Through {
+                    a: id("a"),
+                    b: id("b"),
+                },
+                style: StrokeStyle::default(),
+            },
+            NodeKind::Polygon {
+                vertices: vec![id("a"), id("b"), id("c")],
+                stroke: None,
+                fill: None,
+            },
+            NodeKind::Circle {
+                def: CircleDef::CenterRadius {
+                    center: id("c"),
+                    radius: one(),
+                },
+                style: StrokeStyle::default(),
+                fill: None,
+            },
+            NodeKind::Arc {
+                center: id("c"),
+                radius: one(),
+                start_angle: zero(),
+                end_angle: one(),
+                arrow_start: false,
+                arrow_end: false,
+                arrow_size_px: 7.5,
+                style: StrokeStyle::default(),
+                fill: None,
+            },
+            NodeKind::Ellipse {
+                center: id("c"),
+                rx: one(),
+                ry: one(),
+                rotation: zero(),
+                style: StrokeStyle::default(),
+                fill: None,
+            },
+            NodeKind::AngleMark {
+                a: id("a"),
+                vertex: id("v"),
+                b: id("b"),
+                mark: AngleMarkKind::RightAngle { size_px: 11.0 },
+                style: StrokeStyle::default(),
+                fill: None,
+            },
+            NodeKind::Label {
+                anchor: LabelAnchor::World {
+                    x: zero(),
+                    y: zero(),
+                },
+                latex: "x".to_owned(),
+                font_size: None,
+                color: None,
+                placement: LabelPlacement::default(),
+                callout: None,
+            },
+            NodeKind::Brace {
+                a: BraceEndpoint::Node(id("a")),
+                b: BraceEndpoint::Node(id("b")),
+                side: BraceSide::default(),
+                amplitude_px: 10.0,
+                offset_px: 4.0,
+                style: StrokeStyle::default(),
+            },
+            NodeKind::PiecewisePlot {
+                var: None,
+                branches: vec![PiecewiseBranch {
+                    expr: "x".to_owned(),
+                    domain: [zero(), one()],
+                    left_closed: true,
+                    right_closed: true,
+                }],
+                show_endpoints: true,
+                style: StrokeStyle::default(),
+            },
+            NodeKind::Interval {
+                range: [IntervalBound::Finite(zero()), IntervalBound::Finite(one())],
+                left_closed: true,
+                right_closed: true,
+                level: 0.5,
+                style: StrokeStyle::default(),
+                fill: None,
+            },
+            NodeKind::InequalityRegion {
+                constraints: vec![InequalityConstraint {
+                    expr: "x".to_owned(),
+                    op: InequalityOp::Ge,
+                }],
+                style: FillStyle::default(),
+                border: None,
+                resolution: 80,
+            },
+            NodeKind::SlopeField {
+                dy_dx_expr: "x".to_owned(),
+                grid_x: 10,
+                grid_y: 10,
+                length_factor: 0.6,
+                style: StrokeStyle::default(),
+            },
+            NodeKind::RiemannSum {
+                curve: id("f"),
+                x_range: [ScalarRef::Num(0.0), ScalarRef::Num(1.0)],
+                n: 4,
+                mode: RiemannMode::default(),
+                style: FillStyle::default(),
+                stroke: None,
+            },
+            NodeKind::VectorField {
+                fx_expr: "1".to_owned(),
+                fy_expr: "0".to_owned(),
+                grid_x: 11,
+                grid_y: 11,
+                normalize: false,
+                scale: 0.72,
+                arrow_size_px: 5.5,
+                style: StrokeStyle::default(),
+            },
+            NodeKind::RightAngle3d {
+                a: id("a"),
+                vertex: id("v"),
+                b: id("b"),
+                size: None,
+                style: StrokeStyle::default(),
+                fill: None,
+                hidden_style: None,
+            },
+            NodeKind::Point3d {
+                def: Point3dDef::Free {
+                    x: zero(),
+                    y: zero(),
+                    z: zero(),
+                },
+                marker: PointMarker::default(),
+                style: PointStyle::default(),
+            },
+            NodeKind::Segment3d {
+                a: VecEndpoint3d::Node(id("a")),
+                b: VecEndpoint3d::Node(id("b")),
+                arrow_end: false,
+                arrow_size_px: 7.5,
+                style: StrokeStyle::default(),
+                hidden_style: None,
+            },
+            NodeKind::Polygon3d {
+                vertices: vec![id("a"), id("b"), id("c")],
+                fill: None,
+                stroke: None,
+                hidden_stroke: None,
+                occludes: true,
+            },
+            NodeKind::Solid3d {
+                solid: Solid3dDef::Box {
+                    min: [zero(), zero(), zero()],
+                    max: [one(), one(), one()],
+                },
+                fill: None,
+                stroke: StrokeStyle::default(),
+                hidden_style: None,
+                occludes: true,
+            },
+            NodeKind::Surface3d {
+                def: Surface3dDef::Explicit {
+                    z_expr: "x + y".to_owned(),
+                    u_var: None,
+                    v_var: None,
+                    u_range: [zero(), one()],
+                    v_range: [zero(), one()],
+                },
+                u_steps: 14,
+                v_steps: 14,
+                wireframe: true,
+                fill: None,
+                stroke: StrokeStyle::default(),
+                occludes: true,
+            },
+            NodeKind::Revolve3d {
+                expr: "1".to_owned(),
+                var: None,
+                domain: [zero(), one()],
+                axis: RevolveAxis::X,
+                theta_range: [zero(), one()],
+                u_steps: 14,
+                v_steps: 18,
+                caps: true,
+                wireframe: true,
+                fill: None,
+                stroke: StrokeStyle::default(),
+                occludes: true,
+            },
+            NodeKind::Curve3d {
+                x_expr: "t".to_owned(),
+                y_expr: "t".to_owned(),
+                z_expr: "t".to_owned(),
+                var: None,
+                domain: [zero(), one()],
+                steps: 80,
+                arrow_end: false,
+                arrow_size_px: 7.5,
+                style: StrokeStyle::default(),
+                hidden_style: None,
+            },
+            NodeKind::Projection3d {
+                target: id("p"),
+                plane: Plane3d::default(),
+                coord: zero(),
+                drop_lines: 4,
+                fill: None,
+                stroke: StrokeStyle::default(),
+                drop_style: None,
+            },
+            NodeKind::ScanArrow {
+                region: id("r"),
+                direction: ScanDirection::Vertical,
+                at: zero(),
+                arrow_size_px: 7.5,
+                show_endpoints: true,
+                style: StrokeStyle::default(),
+            },
+            NodeKind::StemPlot {
+                points: vec![[zero(), one()]],
+                dot_radius_px: 4.0,
+                style: StrokeStyle::default(),
+            },
+            NodeKind::StepPlot {
+                points: vec![[zero(), one()]],
+                domain: None,
+                show_jumps: true,
+                style: StrokeStyle::default(),
+            },
+            NodeKind::DataSeries {
+                points: vec![DataPoint {
+                    x: zero(),
+                    y: one(),
+                    y_err: None,
+                }],
+                connect: false,
+                marker: PointMarker::default(),
+                point_style: PointStyle::default(),
+                style: StrokeStyle::default(),
+                basis: None,
+                interpolation: SeriesInterpolation::default(),
+                closed: false,
+                fill: None,
+            },
+            NodeKind::OdeCurve {
+                dx_expr: "1".to_owned(),
+                dy_expr: "0".to_owned(),
+                start: VecEndpoint2d::World([zero(), zero()]),
+                t_range: [zero(), one()],
+                steps: 200,
+                arrow_end: false,
+                arrow_size_px: 7.5,
+                style: StrokeStyle::default(),
+            },
+            NodeKind::ContourPlot {
+                expr: "x^2 + y^2".to_owned(),
+                levels: vec![one()],
+                grid_x: 80,
+                grid_y: 64,
+                style: StrokeStyle::default(),
+            },
+        ];
+
+        assert_eq!(variants.len(), 41);
+
+        let mut seen = HashSet::new();
+        for variant in &variants {
+            let value = serde_json::to_value(variant).expect("NodeKind should serialize to JSON");
+            let serde_kind = value
+                .get("kind")
+                .and_then(|v| v.as_str())
+                .expect("serialized NodeKind must contain string \"kind\" field");
+            assert_eq!(
+                variant.kind_name(),
+                serde_kind,
+                "NodeKind::kind_name() drifted from serde tag for {variant:?}"
+            );
+            assert!(
+                seen.insert(variant.kind_name()),
+                "duplicate kind_name: {}",
+                variant.kind_name()
+            );
+        }
+
+        let right_angle_3d = NodeKind::RightAngle3d {
+            a: id("a"),
+            vertex: id("v"),
+            b: id("b"),
+            size: None,
+            style: StrokeStyle::default(),
+            fill: None,
+            hidden_style: None,
+        };
+        assert_eq!(right_angle_3d.kind_name(), "right_angle3d");
     }
 }
