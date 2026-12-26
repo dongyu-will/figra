@@ -8,7 +8,7 @@
 >
 > 用几行声明式文本，将数学公式、几何关系和科学原理转换为可交互、可验证的 2D / 3D 图形。
 
-[**在线体验 Playground**](https://dongyu-will.github.io/figra/) · [**npm (`figra`)**](https://www.npmjs.com/package/figra) · [**Release 下载 (v0.3.0)**](https://github.com/dongyu-will/figra/releases/tag/v0.3.0) · [English README](./README.md) · [完整绘图语法](./docs/AI_DSL_SPEC.md) · [生态集成指南](./docs/INTEGRATIONS.md) · [评测基准](./benchmarks/README.md) · [`llms.txt`](./llms.txt)
+[**在线体验 Playground**](https://dongyu-will.github.io/figra/) · [**npm (`figra`)**](https://www.npmjs.com/package/figra) · [**Release 下载 (v0.3.1)**](https://github.com/dongyu-will/figra/releases/tag/v0.3.1) · [English README](./README.md) · [完整绘图语法](./docs/AI_DSL_SPEC.md) · [生态集成指南](./docs/INTEGRATIONS.md) · [评测基准](./benchmarks/README.md) · [`llms.txt`](./llms.txt)
 
 ---
 
@@ -166,7 +166,7 @@ registerFigraElement();
 ### 生态集成
 
 - **Markdown 与前端框架（`figra/markdown`）**：提供 `markdownItFigra`、`remarkFigra` 与流式 AI Markdown 渲染支持，覆盖 VitePress、Astro、React、Vue、Svelte 等框架——详见 [`docs/INTEGRATIONS.md`](./docs/INTEGRATIONS.md)。
-- **CLI 与 MCP 预编译二进制**：从 [GitHub Releases (v0.3.0)](https://github.com/dongyu-will/figra/releases/tag/v0.3.0) 下载 Linux / macOS / Windows 平台的 `figra-cli`（批量质检、语义评测、无头 SVG 渲染）与 `figra-mcp`（AI Agent 标准输入输出 MCP Server）。
+- **CLI 与 MCP 预编译二进制**：从 [GitHub Releases (v0.3.1)](https://github.com/dongyu-will/figra/releases/tag/v0.3.1) 下载 Linux / macOS / Windows 平台的 `figra-cli`（批量质检、语义评测、无头 SVG 渲染）与 `figra-mcp`（AI Agent 标准输入输出 MCP Server）。
 - **AI Agent 工具链**：大模型快速语法参考 [`llms.txt`](./llms.txt)、完整 DSL 规范 [`docs/AI_DSL_SPEC.md`](./docs/AI_DSL_SPEC.md)，以及编译-质检-自纠错工作流 [`skills/figra/SKILL.md`](./skills/figra/SKILL.md)。
 - **Obsidian 离线插件**：在本地笔记库零网络渲染 ```` ```figra ```` 代码块——详见 [`integrations/obsidian-figra/README.md`](./integrations/obsidian-figra/README.md)。
 

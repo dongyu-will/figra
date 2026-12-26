@@ -190,7 +190,7 @@ checksum = "da7c62ceae207dd37ea5b845da6a0696c799f85e97da1ab5b7910be3c1c80223"
 
 [[package]]
 name = "figra-abi"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "figra-core",
  "figra-dsl",
@@ -205,7 +205,7 @@ dependencies = [
 
 [[package]]
 name = "figra-cli"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "figra-core",
  "figra-dsl",
@@ -217,7 +217,7 @@ dependencies = [
 
 [[package]]
 name = "figra-core"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "earcutr",
  "figra-expr",
@@ -229,7 +229,7 @@ dependencies = [
 
 [[package]]
 name = "figra-dsl"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "figra-core",
  "figra-expr",
@@ -240,14 +240,14 @@ dependencies = [
 
 [[package]]
 name = "figra-expr"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "thiserror 2.0.21",
 ]
 
 [[package]]
 name = "figra-mcp"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "figra-cli",
  "figra-core",
@@ -263,7 +263,7 @@ dependencies = [
 
 [[package]]
 name = "figra-scene"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -272,7 +272,7 @@ dependencies = [
 
 [[package]]
 name = "figra-svg"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "figra-core",
  "figra-scene",
@@ -280,7 +280,7 @@ dependencies = [
 
 [[package]]
 name = "figra-wasm"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "figra-core",
  "figra-dsl",

@@ -8,7 +8,7 @@
 >
 > *Write less. Visualize more.*
 
-[**Live Playground**](https://dongyu-will.github.io/figra/) · [**npm (`figra`)**](https://www.npmjs.com/package/figra) · [**Releases (v0.3.0)**](https://github.com/dongyu-will/figra/releases/tag/v0.3.0) · [中文文档](./README.zh-CN.md) · [DSL Spec](./docs/AI_DSL_SPEC.md) · [Integrations](./docs/INTEGRATIONS.md) · [Benchmarks](./benchmarks/README.md) · [`llms.txt`](./llms.txt)
+[**Live Playground**](https://dongyu-will.github.io/figra/) · [**npm (`figra`)**](https://www.npmjs.com/package/figra) · [**Releases (v0.3.1)**](https://github.com/dongyu-will/figra/releases/tag/v0.3.1) · [中文文档](./README.zh-CN.md) · [DSL Spec](./docs/AI_DSL_SPEC.md) · [Integrations](./docs/INTEGRATIONS.md) · [Benchmarks](./benchmarks/README.md) · [`llms.txt`](./llms.txt)
 
 ---
 
@@ -166,7 +166,7 @@ See [`packages/figra/README.md`](./packages/figra/README.md) for the full SDK AP
 ### Ecosystem Integrations
 
 - **Markdown & Static Sites (`figra/markdown`)**: `markdownItFigra`, `remarkFigra`, and streaming AI Markdown hydration for VitePress, Astro, React, Vue, and Svelte — see [`docs/INTEGRATIONS.md`](./docs/INTEGRATIONS.md).
-- **Prebuilt CLI & MCP Binaries**: Download `figra-cli` (batch audit, semantic eval, headless SVG render) and `figra-mcp` (stdio MCP server for AI agents) for Linux, macOS, and Windows from [GitHub Releases (v0.3.0)](https://github.com/dongyu-will/figra/releases/tag/v0.3.0).
+- **Prebuilt CLI & MCP Binaries**: Download `figra-cli` (batch audit, semantic eval, headless SVG render) and `figra-mcp` (stdio MCP server for AI agents) for Linux, macOS, and Windows from [GitHub Releases (v0.3.1)](https://github.com/dongyu-will/figra/releases/tag/v0.3.1).
 - **AI Agent Tooling**: Compact LLM cheat sheet in [`llms.txt`](./llms.txt), full syntax reference in [`docs/AI_DSL_SPEC.md`](./docs/AI_DSL_SPEC.md), and official compile-audit-retry workflow in [`skills/figra/SKILL.md`](./skills/figra/SKILL.md).
 - **Obsidian Plugin**: Offline vault rendering for ```` ```figra ```` blocks in [`integrations/obsidian-figra/README.md`](./integrations/obsidian-figra/README.md).
 

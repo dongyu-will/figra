@@ -4,7 +4,7 @@
 
 > **An open-source, AI-native diagram language and Rust/WASM engine that turns declarative text into interactive, verifiable 2D and 3D scientific diagrams.**
 
-[GitHub Repository](https://github.com/dongyu-will/figra) · [npm](https://www.npmjs.com/package/figra) · [Live Playground](https://dongyu-will.github.io/figra/) · [Releases (v0.3.0)](https://github.com/dongyu-will/figra/releases/tag/v0.3.0) · [AI DSL Spec](https://github.com/dongyu-will/figra/blob/main/docs/AI_DSL_SPEC.md) · [Integrations](https://github.com/dongyu-will/figra/blob/main/docs/INTEGRATIONS.md)
+[GitHub Repository](https://github.com/dongyu-will/figra) · [npm](https://www.npmjs.com/package/figra) · [Live Playground](https://dongyu-will.github.io/figra/) · [Releases (v0.3.1)](https://github.com/dongyu-will/figra/releases/tag/v0.3.1) · [AI DSL Spec](https://github.com/dongyu-will/figra/blob/main/docs/AI_DSL_SPEC.md) · [Integrations](https://github.com/dongyu-will/figra/blob/main/docs/INTEGRATIONS.md)
 
 ## Install
 
@@ -15,7 +15,7 @@ npm install figra
 # or: pnpm add figra
 ```
 
-For quick browser prototyping without a bundler, import via an ESM CDN (`https://esm.sh/figra`), or download verified release tarballs from [GitHub Releases (v0.3.0)](https://github.com/dongyu-will/figra/releases/tag/v0.3.0).
+For quick browser prototyping without a bundler, import via an ESM CDN (`https://esm.sh/figra`), or download verified release tarballs from [GitHub Releases (v0.3.1)](https://github.com/dongyu-will/figra/releases/tag/v0.3.1).
 
 ## Zero-Config Usage (`<figra-diagram>`)
 

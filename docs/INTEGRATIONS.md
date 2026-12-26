@@ -11,7 +11,7 @@ npm install figra
 # or: pnpm add figra
 ```
 
-For headless SVG generation or AI agent tooling, download prebuilt `figra-cli` and `figra-mcp` binaries for Linux, macOS, or Windows from [GitHub Releases (v0.3.0)](https://github.com/dongyu-will/figra/releases/tag/v0.3.0).
+For headless SVG generation or AI agent tooling, download prebuilt `figra-cli` and `figra-mcp` binaries for Linux, macOS, or Windows from [GitHub Releases (v0.3.1)](https://github.com/dongyu-will/figra/releases/tag/v0.3.1).
 
 ## 1. VitePress (`figra/markdown`)
 
