@@ -1,8 +1,17 @@
-import { paintDisplayListGeometry } from './canvas-renderer.js';
+import {
+  applyDisplayListHalo,
+  createMathLabelElement,
+  paintDisplayListCanvas,
+  shouldRenderLabel,
+  styleMathLabelElement,
+} from './canvas-renderer.js';
 import { displayListToSvg, exportViewToPngBlob } from './export.js';
 import { screenToWorld } from './interaction.js';
-import type { KatexMeasurer } from './katex-measurer.js';
-import { resolveColor } from './palette.js';
+import {
+  makeLabelMetricKey,
+  uploadLabelMetrics,
+  type KatexMeasurer,
+} from './katex-measurer.js';
 import { ensureFigraBaseStyles } from './styles.js';
 import type {
   AxisScale,
@@ -45,29 +54,6 @@ export interface FigraViewOptions {
   transparent?: boolean;
   labels?: LabelVisibility;
   clickHighlight?: boolean;
-}
-
-function labelKey(latex: string, fontSize: number): string {
-  return `${latex}\u0000${Math.round(fontSize * 10)}`;
-}
-
-function parseHexRgbTuple(color: string): string | null {
-  const hex = color.trim();
-  if (!hex.startsWith('#')) return null;
-  const raw = hex.slice(1);
-  if (raw.length === 3 || raw.length === 4) {
-    const r = Number.parseInt(raw[0] + raw[0], 16);
-    const g = Number.parseInt(raw[1] + raw[1], 16);
-    const b = Number.parseInt(raw[2] + raw[2], 16);
-    return Number.isNaN(r) || Number.isNaN(g) || Number.isNaN(b) ? null : `${r}, ${g}, ${b}`;
-  }
-  if (raw.length === 6 || raw.length === 8) {
-    const r = Number.parseInt(raw.slice(0, 2), 16);
-    const g = Number.parseInt(raw.slice(2, 4), 16);
-    const b = Number.parseInt(raw.slice(4, 6), 16);
-    return Number.isNaN(r) || Number.isNaN(g) || Number.isNaN(b) ? null : `${r}, ${g}, ${b}`;
-  }
-  return null;
 }
 
 export class FigraView {
@@ -1070,25 +1056,10 @@ export class FigraView {
 
   private uploadMissingMetrics(requests: LabelRequest[]): void {
     if (!this.session || requests.length === 0) return;
-    const missing: LabelRequest[] = [];
-    for (const req of requests) {
-      const k = labelKey(req.latex, req.font_size);
-      if (this.sentMetricKeys.has(k)) {
-        continue;
-      }
-      if (this.sentMetricKeys.size >= 2048) {
-        const oldest = this.sentMetricKeys.values().next().value;
-        if (oldest !== undefined) {
-          this.sentMetricKeys.delete(oldest);
-        }
-      }
-      this.sentMetricKeys.add(k);
-      missing.push(req);
-    }
-    for (let i = 0; i < missing.length; i += 512) {
-      const batch = missing.slice(i, i + 512);
-      this.session.setMetrics(this.measurer.measureAll(batch));
-    }
+    uploadLabelMetrics(this.session, this.measurer, requests, {
+      sentKeys: this.sentMetricKeys,
+      maxSentKeys: 2048,
+    });
   }
 
   setScene(
@@ -1396,48 +1367,20 @@ export class FigraView {
 
   private paintDisplayList(dl: DisplayList): void {
     this.lastDisplayList = dl;
-    const bgRgb = parseHexRgbTuple(resolveColor(dl.background, dl.theme));
-    if (bgRgb) {
-      this.root.style.setProperty('--figra-halo-rgb', bgRgb);
-    } else {
-      this.root.style.removeProperty('--figra-halo-rgb');
-    }
-    const dpr = Math.max(window.devicePixelRatio || 1, 1);
+    applyDisplayListHalo(this.root, dl);
     const w = dl.width;
     const h = dl.height;
 
     this.root.style.width = `${w}px`;
     this.root.style.height = `${h}px`;
 
-    const targetPxW = Math.round(w * dpr);
-    const targetPxH = Math.round(h * dpr);
-    if (this.canvas.width !== targetPxW || this.canvas.height !== targetPxH) {
-      this.canvas.width = targetPxW;
-      this.canvas.height = targetPxH;
-    }
-    this.canvas.style.width = `${w}px`;
-    this.canvas.style.height = `${h}px`;
-
-    const ctx = this.canvas.getContext('2d');
-    if (ctx) {
-      ctx.save();
-      ctx.scale(dpr, dpr);
-      if (this._transparent) {
-        ctx.clearRect(0, 0, w, h);
-      } else {
-        ctx.fillStyle = resolveColor(dl.background, dl.theme);
-        ctx.fillRect(0, 0, w, h);
-      }
-
-      paintDisplayListGeometry(ctx, dl, {
-        transparent: this._transparent,
-        labels: this._labels,
-        interactive: this._interactive,
-        interactiveNodeIds: this.interactiveNodeIds,
-        hoveredNodeId: this.hoveredNodeId,
-      });
-      ctx.restore();
-    }
+    paintDisplayListCanvas(this.canvas, dl, {
+      transparent: this._transparent,
+      labels: this._labels,
+      interactive: this._interactive,
+      interactiveNodeIds: this.interactiveNodeIds,
+      hoveredNodeId: this.hoveredNodeId,
+    });
 
     // Reuse existing KaTeX DOM nodes and move via GPU-composited translate3d
     const nextPool = new Map<string, HTMLDivElement[]>();
@@ -1445,42 +1388,18 @@ export class FigraView {
 
     for (const item of dl.items) {
       if (item.kind !== 'math_label') continue;
-      if (
-        this._labels === 'none' ||
-        (this._labels === 'axes' && item.source !== null)
-      ) {
+      if (!shouldRenderLabel(item.source, this._labels)) {
         continue;
       }
-      const key = labelKey(item.latex, item.font_size);
+      const key = makeLabelMetricKey(item.latex, item.font_size);
       const bucket = this.labelPool.get(key);
       let el = bucket?.pop();
       if (!el) {
-        el = document.createElement('div');
-        el.className = 'figra-label';
-        el.style.position = 'absolute';
-        el.style.left = '0px';
-        el.style.top = '0px';
-        el.style.willChange = 'transform';
-        el.style.fontSize = `${item.font_size}px`;
-        el.style.lineHeight = '1';
-        el.style.whiteSpace = 'nowrap';
-        el.dataset.latex = item.latex;
-        el.innerHTML = this.measurer.renderHtml(item.latex);
+        el = createMathLabelElement(item, this.measurer.renderHtml(item.latex));
         newFragment.appendChild(el);
       }
 
-      const nextTransform = `translate3d(${item.box_rect.x}px, ${item.box_rect.y}px, 0)`;
-      if (el.style.transform !== nextTransform) {
-        el.style.transform = nextTransform;
-      }
-      const nextColor = resolveColor(item.color, dl.theme);
-      if (el.style.color !== nextColor) {
-        el.style.color = nextColor;
-      }
-      const nextOpacity = String(item.opacity ?? 1);
-      if (el.style.opacity !== nextOpacity) {
-        el.style.opacity = nextOpacity;
-      }
+      styleMathLabelElement(el, item, dl.theme);
       if (item.source) {
         if (el.dataset.source !== item.source) el.dataset.source = item.source;
       } else if ('source' in el.dataset) {
