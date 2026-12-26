@@ -19,7 +19,6 @@ license = "MIT OR Apache-2.0"
 rust-version = "1.88"
 authors = ["Figra Contributors"]
 repository = "https://github.com/dongyu-will/figra"
-homepage = "https://github.com/dongyu-will/figra"
 documentation = "https://github.com/dongyu-will/figra#readme"
 keywords = ["math", "diagram", "dsl", "svg", "wasm"]
 categories = ["graphics", "mathematics", "visualization"]
