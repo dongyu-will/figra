@@ -85,7 +85,7 @@ Pushing a `v*.*.*` tag runs `.github/workflows/release.yml`:
 
 ## Publishing Rust Crates to `crates.io` (Topological Order)
 
-All 9 workspace crates carry `crates.io` metadata (`authors`, `license`, `repository`, `homepage`, `documentation`, `keywords`, `categories`, `description`). When publishing to `crates.io`, publish in dependency order so downstream crates resolve published upstream versions:
+All 9 workspace crates carry `crates.io` metadata (`authors`, `license`, `repository`, `documentation`, `keywords`, `categories`, `description`). When publishing to `crates.io`, publish in dependency order so downstream crates resolve published upstream versions:
 
 1. `figra-scene`
 2. `figra-expr`
