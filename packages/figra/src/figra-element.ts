@@ -1,4 +1,10 @@
-import { paintDisplayListGeometry } from './canvas-renderer.js';
+import {
+  applyDisplayListHalo,
+  createMathLabelElement,
+  paintDisplayListCanvas,
+  shouldRenderLabel,
+  styleMathLabelElement,
+} from './canvas-renderer.js';
 import {
   resolveStoryboardColumns,
   storyboardFramesToSvg,
@@ -6,7 +12,7 @@ import {
   triggerSvgDownload,
 } from './export.js';
 import { FigraView } from './figra-view.js';
-import { KatexMeasurer } from './katex-measurer.js';
+import { KatexMeasurer, uploadLabelMetrics } from './katex-measurer.js';
 import { openFigraLightbox, type FigraLightboxHandle } from './lightbox.js';
 import { renderMathText } from './math-text.js';
 import { resolveColor } from './palette.js';
@@ -1308,18 +1314,7 @@ export class FigraDiagramElement extends BaseHTMLElement {
         height: cellH,
       };
       const updatedLabels = session.setViewport(vp);
-      const seenReqKeys = new Set<string>();
-      const uniqueReqs = [];
-      for (const req of [...labels, ...updatedLabels]) {
-        const key = `${req.latex}\u0000${Math.round(req.font_size * 4)}`;
-        if (!seenReqKeys.has(key)) {
-          seenReqKeys.add(key);
-          uniqueReqs.push(req);
-        }
-      }
-      for (let i = 0; i < uniqueReqs.length; i += 512) {
-        session.setMetrics(runtime.measurer.measureAll(uniqueReqs.slice(i, i + 512)));
-      }
+      uploadLabelMetrics(session, runtime.measurer, [...labels, ...updatedLabels]);
 
       this.resetViewDom();
       const grid = document.createElement('div');
@@ -1360,47 +1355,27 @@ export class FigraDiagramElement extends BaseHTMLElement {
         stage.className = 'figra-storyboard-stage figra-view';
         stage.dataset.figraTheme = resolvedTheme;
         stage.dataset.figraTransparent = this._transparent ? 'true' : 'false';
+        applyDisplayListHalo(stage, dl);
         stage.style.width = `${dl.width}px`;
         stage.style.height = `${dl.height}px`;
 
         const canvas = document.createElement('canvas');
         canvas.style.display = 'block';
-        canvas.width = Math.round(dl.width * dpr);
-        canvas.height = Math.round(dl.height * dpr);
-        canvas.style.width = `${dl.width}px`;
-        canvas.style.height = `${dl.height}px`;
-        const ctx = canvas.getContext('2d');
-        if (ctx) {
-          ctx.save();
-          ctx.scale(dpr, dpr);
-          if (this._transparent) {
-            ctx.clearRect(0, 0, dl.width, dl.height);
-          } else {
-            ctx.fillStyle = resolveColor(dl.background, dl.theme);
-            ctx.fillRect(0, 0, dl.width, dl.height);
-          }
-          paintDisplayListGeometry(ctx, dl, {
-            transparent: this._transparent,
-            labels: this._labels,
-          });
-          ctx.restore();
-        }
+        paintDisplayListCanvas(canvas, dl, {
+          dpr,
+          transparent: this._transparent,
+          labels: this._labels,
+        });
 
         const overlay = document.createElement('div');
         overlay.className = 'figra-labels';
         for (const item of dl.items) {
           if (item.kind !== 'math_label') continue;
-          if (this._labels === 'none' || (this._labels === 'axes' && item.source !== null)) {
+          if (!shouldRenderLabel(item.source, this._labels)) {
             continue;
           }
-          const lbl = document.createElement('div');
-          lbl.className = 'figra-label';
-          lbl.style.transform = `translate3d(${item.box_rect.x}px, ${item.box_rect.y}px, 0)`;
-          lbl.style.fontSize = `${item.font_size}px`;
-          lbl.style.color = resolveColor(item.color, dl.theme);
-          lbl.style.opacity = String(item.opacity ?? 1);
-          lbl.dataset.latex = item.latex;
-          lbl.innerHTML = runtime.measurer.renderHtml(item.latex);
+          const lbl = createMathLabelElement(item, runtime.measurer.renderHtml(item.latex));
+          styleMathLabelElement(lbl, item, dl.theme);
           overlay.appendChild(lbl);
         }
 

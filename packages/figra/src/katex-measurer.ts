@@ -2,8 +2,43 @@ import katex from 'katex';
 import { ensureFigraBaseStyles } from './styles.js';
 import type { LabelRequest, MeasuredLabelInput } from './types.js';
 
+const METRIC_UPLOAD_BATCH_SIZE = 512;
+
 function quantizeSize(fontSize: number): number {
   return Math.round(fontSize * 10);
+}
+
+export function makeLabelMetricKey(latex: string, fontSize: number): string {
+  return `${latex}\u0000${quantizeSize(fontSize)}`;
+}
+
+export function uploadLabelMetrics(
+  session: { setMetrics(metrics: MeasuredLabelInput[]): void },
+  measurer: Pick<KatexMeasurer, 'measureAll'>,
+  requests: readonly LabelRequest[],
+  options?: { sentKeys?: Set<string>; maxSentKeys?: number },
+): void {
+  if (requests.length === 0) return;
+  const sentKeys = options?.sentKeys ?? new Set<string>();
+  const maxSentKeys = options?.maxSentKeys;
+  const missing: LabelRequest[] = [];
+  for (const req of requests) {
+    const key = makeLabelMetricKey(req.latex, req.font_size);
+    if (sentKeys.has(key)) {
+      continue;
+    }
+    if (maxSentKeys !== undefined && maxSentKeys > 0 && sentKeys.size >= maxSentKeys) {
+      const oldest = sentKeys.values().next().value;
+      if (oldest !== undefined) {
+        sentKeys.delete(oldest);
+      }
+    }
+    sentKeys.add(key);
+    missing.push(req);
+  }
+  for (let i = 0; i < missing.length; i += METRIC_UPLOAD_BATCH_SIZE) {
+    session.setMetrics(measurer.measureAll(missing.slice(i, i + METRIC_UPLOAD_BATCH_SIZE)));
+  }
 }
 
 export interface KatexMeasurerOptions {
@@ -128,7 +163,7 @@ export class KatexMeasurer {
 
     for (let i = 0; i < requests.length; i += 1) {
       const req = requests[i];
-      const key = `${req.latex}\u0000${quantizeSize(req.font_size)}`;
+      const key = makeLabelMetricKey(req.latex, req.font_size);
       keys[i] = key;
       const hit = this.getLru(this.cache, key);
       if (hit) {
@@ -225,7 +260,7 @@ export class KatexMeasurer {
   }
 
   measure(latex: string, fontSize: number): MeasuredLabelInput {
-    const key = `${latex}\u0000${quantizeSize(fontSize)}`;
+    const key = makeLabelMetricKey(latex, fontSize);
     const hit = this.getLru(this.cache, key);
     if (hit) {
       return hit;

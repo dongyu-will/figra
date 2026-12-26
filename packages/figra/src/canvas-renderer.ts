@@ -5,6 +5,7 @@ import type {
   DisplayList,
   LabelVisibility,
   PathCommand,
+  ThemeMode,
 } from './types.js';
 
 export interface PaintGeometryOptions {
@@ -13,6 +14,118 @@ export interface PaintGeometryOptions {
   interactive?: boolean;
   interactiveNodeIds?: ReadonlySet<string>;
   hoveredNodeId?: string | null;
+}
+
+type MathLabelItem = Extract<DisplayItem, { kind: 'math_label' }>;
+
+export function shouldRenderLabel(
+  source: string | null,
+  labels: LabelVisibility = 'all',
+): boolean {
+  if (labels === 'none') return false;
+  if (labels === 'axes') return source === null;
+  return true;
+}
+
+function parseHexRgbTuple(color: string): string | null {
+  const hex = color.trim();
+  if (!hex.startsWith('#')) return null;
+  const raw = hex.slice(1);
+  if (raw.length === 3 || raw.length === 4) {
+    const r = Number.parseInt(raw[0] + raw[0], 16);
+    const g = Number.parseInt(raw[1] + raw[1], 16);
+    const b = Number.parseInt(raw[2] + raw[2], 16);
+    return Number.isNaN(r) || Number.isNaN(g) || Number.isNaN(b) ? null : `${r}, ${g}, ${b}`;
+  }
+  if (raw.length === 6 || raw.length === 8) {
+    const r = Number.parseInt(raw.slice(0, 2), 16);
+    const g = Number.parseInt(raw.slice(2, 4), 16);
+    const b = Number.parseInt(raw.slice(4, 6), 16);
+    return Number.isNaN(r) || Number.isNaN(g) || Number.isNaN(b) ? null : `${r}, ${g}, ${b}`;
+  }
+  return null;
+}
+
+export function applyDisplayListHalo(
+  element: HTMLElement,
+  dl: Pick<DisplayList, 'background' | 'theme'>,
+): void {
+  const bgRgb = parseHexRgbTuple(resolveColor(dl.background, dl.theme));
+  if (bgRgb) {
+    element.style.setProperty('--figra-halo-rgb', bgRgb);
+  } else {
+    element.style.removeProperty('--figra-halo-rgb');
+  }
+}
+
+export function paintDisplayListCanvas(
+  canvas: HTMLCanvasElement,
+  dl: DisplayList,
+  options: PaintGeometryOptions & { dpr?: number } = {},
+): void {
+  const dpr = Math.max(
+    options.dpr ?? (typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1),
+    1,
+  );
+  const w = dl.width;
+  const h = dl.height;
+  const targetPxW = Math.round(w * dpr);
+  const targetPxH = Math.round(h * dpr);
+  if (canvas.width !== targetPxW || canvas.height !== targetPxH) {
+    canvas.width = targetPxW;
+    canvas.height = targetPxH;
+  }
+  canvas.style.width = `${w}px`;
+  canvas.style.height = `${h}px`;
+
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+
+  ctx.save();
+  ctx.scale(dpr, dpr);
+  if (options.transparent) {
+    ctx.clearRect(0, 0, w, h);
+  } else {
+    ctx.fillStyle = resolveColor(dl.background, dl.theme);
+    ctx.fillRect(0, 0, w, h);
+  }
+
+  paintDisplayListGeometry(ctx, dl, options);
+  ctx.restore();
+}
+
+export function createMathLabelElement(item: MathLabelItem, html: string): HTMLDivElement {
+  const el = document.createElement('div');
+  el.className = 'figra-label';
+  el.style.position = 'absolute';
+  el.style.left = '0px';
+  el.style.top = '0px';
+  el.style.willChange = 'transform';
+  el.style.fontSize = `${item.font_size}px`;
+  el.style.lineHeight = '1';
+  el.style.whiteSpace = 'nowrap';
+  el.dataset.latex = item.latex;
+  el.innerHTML = html;
+  return el;
+}
+
+export function styleMathLabelElement(
+  el: HTMLDivElement,
+  item: MathLabelItem,
+  theme: ThemeMode,
+): void {
+  const nextTransform = `translate3d(${item.box_rect.x}px, ${item.box_rect.y}px, 0)`;
+  if (el.style.transform !== nextTransform) {
+    el.style.transform = nextTransform;
+  }
+  const nextColor = resolveColor(item.color, theme);
+  if (el.style.color !== nextColor) {
+    el.style.color = nextColor;
+  }
+  const nextOpacity = String(item.opacity ?? 1);
+  if (el.style.opacity !== nextOpacity) {
+    el.style.opacity = nextOpacity;
+  }
 }
 
 export function paintDisplayListGeometry(
@@ -26,7 +139,7 @@ export function paintDisplayListGeometry(
     if (
       (item.kind === 'path' || item.kind === 'arrow_head') &&
       item.label_bound &&
-      (labels === 'none' || (labels === 'axes' && item.source !== null))
+      !shouldRenderLabel(item.source, labels)
     ) {
       continue;
     }

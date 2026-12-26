@@ -1,5 +1,5 @@
 import katex from 'katex';
-import { paintDisplayListGeometry } from './canvas-renderer.js';
+import { paintDisplayListGeometry, shouldRenderLabel } from './canvas-renderer.js';
 import { resolveColor } from './palette.js';
 import type {
   DisplayItem,
@@ -11,15 +11,6 @@ import type {
   StoryboardFrameInput,
 } from './types.js';
 import { type FigraWasm, getLoadedFigraWasm } from './wasm.js';
-
-function shouldRenderLabel(
-  source: string | null,
-  labels: LabelVisibility = 'all',
-): boolean {
-  if (labels === 'none') return false;
-  if (labels === 'axes') return source === null;
-  return true;
-}
 
 function escapeXml(text: string): string {
   return text
