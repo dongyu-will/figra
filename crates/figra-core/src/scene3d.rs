@@ -645,26 +645,6 @@ pub struct OccluderTri3d {
 }
 
 impl OccluderTri3d {
-    pub fn p3(&self) -> &[Vec3; 3] {
-        &self.p3
-    }
-
-    pub fn s2(&self) -> &[ScreenPoint; 3] {
-        &self.s2
-    }
-
-    pub fn depth(&self) -> &[f64; 3] {
-        &self.depth
-    }
-
-    pub fn normal(&self) -> Vec3 {
-        self.normal
-    }
-
-    pub fn screen_aabb(&self) -> ScreenAabb {
-        self.screen_aabb
-    }
-
     pub fn from_points(p0: Vec3, p1: Vec3, p2: Vec3, cam: &Camera3DTransform) -> Option<Self> {
         let normal = p1.sub(p0).cross(p2.sub(p0)).normalize()?;
         let (s0, d0) = cam.project(p0);
@@ -1021,7 +1001,8 @@ fn merge_occluded_intervals(mut occluded: Vec<(f64, f64)>) -> Vec<(f64, f64, boo
 }
 
 /// Splits a 3D segment `[a, b]` into `(t0, t1, visible)` intervals against `occluders`.
-pub fn split_edge_visibility(
+#[cfg(test)]
+fn split_edge_visibility(
     a: Vec3,
     b: Vec3,
     occluders: &[OccluderTri3d],
@@ -1030,6 +1011,7 @@ pub fn split_edge_visibility(
     split_edge_visibility_impl::<true>(a, b, occluders, cam)
 }
 
+#[cfg(test)]
 fn split_edge_visibility_impl<const PRUNE_AABB: bool>(
     a: Vec3,
     b: Vec3,
@@ -1055,27 +1037,6 @@ fn split_edge_visibility_impl<const PRUNE_AABB: bool>(
     }
 
     merge_occluded_intervals(occluded)
-}
-
-pub fn emit_3d_axes(
-    cam: &Camera3D,
-    cam_tf: &Camera3DTransform,
-    occluders: &[OccluderTri3d],
-    measurer: &dyn LabelMeasurer,
-    items: &mut Vec<DisplayItem>,
-    obstacles: &mut ObstacleField,
-    pending_labels: &mut Vec<PendingLabel>,
-) {
-    let occluder_index = OccluderIndex::new(occluders);
-    emit_3d_axes_with_index(
-        cam,
-        cam_tf,
-        &occluder_index,
-        measurer,
-        items,
-        obstacles,
-        pending_labels,
-    );
 }
 
 pub fn emit_3d_axes_with_index(
@@ -1300,48 +1261,6 @@ pub fn lift_plane_2d(uv: [f64; 2], plane: Plane3d, coord: f64) -> Vec3 {
         Plane3d::Xz => Vec3::new(uv[0], coord, uv[1]),
         Plane3d::Yz => Vec3::new(coord, uv[0], uv[1]),
     }
-}
-
-/// Andrew's monotone chain 2D convex hull in CCW order.
-pub fn convex_hull_2d(pts: &[[f64; 2]]) -> Vec<[f64; 2]> {
-    let mut sorted: Vec<[f64; 2]> = pts
-        .iter()
-        .copied()
-        .filter(|p| p[0].is_finite() && p[1].is_finite())
-        .collect();
-    if sorted.len() <= 2 {
-        return sorted;
-    }
-    sorted.sort_by(|a, b| a[0].total_cmp(&b[0]).then_with(|| a[1].total_cmp(&b[1])));
-    sorted.dedup_by(|a, b| (a[0] - b[0]).abs() < 1e-9 && (a[1] - b[1]).abs() < 1e-9);
-    if sorted.len() <= 2 {
-        return sorted;
-    }
-
-    let cross = |o: [f64; 2], a: [f64; 2], b: [f64; 2]| -> f64 {
-        (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0])
-    };
-
-    let mut lower: Vec<[f64; 2]> = Vec::new();
-    for &p in &sorted {
-        while lower.len() >= 2 && cross(lower[lower.len() - 2], lower[lower.len() - 1], p) <= 1e-12
-        {
-            lower.pop();
-        }
-        lower.push(p);
-    }
-    let mut upper: Vec<[f64; 2]> = Vec::new();
-    for &p in sorted.iter().rev() {
-        while upper.len() >= 2 && cross(upper[upper.len() - 2], upper[upper.len() - 1], p) <= 1e-12
-        {
-            upper.pop();
-        }
-        upper.push(p);
-    }
-    lower.pop();
-    upper.pop();
-    lower.extend(upper);
-    lower
 }
 
 /// Computes an average unit normal for a 3D polygon face using Newell's method.
