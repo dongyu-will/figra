@@ -24,10 +24,8 @@ interface FigraWasmExports {
   figra_session_set_metrics(handle: number, ptr: number, len: number): bigint;
   figra_session_set_viewport(handle: number, ptr: number, len: number): bigint;
   figra_session_set_theme(handle: number, themeCode: number): number;
-  figra_session_set_param(handle: number, ptr: number, len: number): bigint;
-  figra_session_set_param_raw?(handle: number, idPtr: number, idLen: number, value: number): number;
-  figra_session_set_free_point(handle: number, ptr: number, len: number): bigint;
-  figra_session_set_free_point_raw?(
+  figra_session_set_param_raw(handle: number, idPtr: number, idLen: number, value: number): number;
+  figra_session_set_free_point_raw(
     handle: number,
     idPtr: number,
     idLen: number,
@@ -36,8 +34,7 @@ interface FigraWasmExports {
   ): number;
   figra_session_render(handle: number): bigint;
   figra_session_export_svg?(handle: number, ptr: number, len: number): bigint;
-  figra_session_hit_test(handle: number, x: number, y: number, radiusPx: number): bigint;
-  figra_session_hit_test_filtered?(
+  figra_session_hit_test_filtered(
     handle: number,
     x: number,
     y: number,
@@ -45,8 +42,7 @@ interface FigraWasmExports {
     includeLabels: number,
   ): bigint;
   figra_session_destroy(handle: number): void;
-  figra_session_set_camera3d(handle: number, ptr: number, len: number): bigint;
-  figra_session_set_camera3d_raw?(
+  figra_session_set_camera3d_raw(
     handle: number,
     yawDeg: number,
     pitchDeg: number,
@@ -57,23 +53,63 @@ interface FigraWasmExports {
   figra_session_set_highlighted_nodes?(handle: number, ptr: number, len: number): bigint;
   figra_session_set_active_step?(handle: number, ptr: number, len: number): bigint;
   figra_session_get_teaching_state?(handle: number): bigint;
-  figra_compile_dsl?(ptr: number, len: number): bigint;
-  figra_audit_dsl?(ptr: number, len: number): bigint;
-  figra_audit_scene?(ptr: number, len: number): bigint;
+  figra_compile_dsl(ptr: number, len: number): bigint;
+  figra_audit_dsl(ptr: number, len: number): bigint;
+  figra_audit_scene(ptr: number, len: number): bigint;
   figra_render_display_list_svg?(ptr: number, len: number): bigint;
-  figra_render_storyboard_svg?(ptr: number, len: number): bigint;
-  figra_storyboard_create?(ptr: number, len: number): bigint;
-  figra_storyboard_push_frame?(handle: number, ptr: number, len: number): bigint;
+  figra_storyboard_create(ptr: number, len: number): bigint;
+  figra_storyboard_push_frame(handle: number, ptr: number, len: number): bigint;
   figra_storyboard_push_session_frame?(
     storyboardHandle: number,
     sessionHandle: number,
     ptr: number,
     len: number,
   ): bigint;
-  figra_storyboard_finish?(handle: number): bigint;
-  figra_storyboard_destroy?(handle: number): void;
+  figra_storyboard_finish(handle: number): bigint;
+  figra_storyboard_destroy(handle: number): void;
   figra_latex_to_unicode?(ptr: number, len: number): bigint;
   figra_free_result(packed: bigint): void;
+}
+
+const REQUIRED_WASM_FUNCTION_EXPORTS = [
+  'alloc',
+  'dealloc',
+  'figra_session_create',
+  'figra_session_set_metrics',
+  'figra_session_set_viewport',
+  'figra_session_set_theme',
+  'figra_session_set_param_raw',
+  'figra_session_set_free_point_raw',
+  'figra_session_render',
+  'figra_session_hit_test_filtered',
+  'figra_session_destroy',
+  'figra_session_set_camera3d_raw',
+  'figra_compile_dsl',
+  'figra_audit_dsl',
+  'figra_audit_scene',
+  'figra_storyboard_create',
+  'figra_storyboard_push_frame',
+  'figra_storyboard_finish',
+  'figra_storyboard_destroy',
+  'figra_free_result',
+] as const;
+
+function validateWasmExports(exports: WebAssembly.Exports): FigraWasmExports {
+  const missing: string[] = [];
+  if (!(exports.memory instanceof WebAssembly.Memory)) {
+    missing.push('memory');
+  }
+  for (const name of REQUIRED_WASM_FUNCTION_EXPORTS) {
+    if (typeof exports[name] !== 'function') {
+      missing.push(name);
+    }
+  }
+  if (missing.length > 0) {
+    throw new Error(
+      `Incompatible Figra WASM binary: missing required export(s): ${missing.join(', ')}`,
+    );
+  }
+  return exports as unknown as FigraWasmExports;
 }
 
 type Envelope<T> = { ok: T } | { error: string };
@@ -133,50 +169,30 @@ export class FigraSession {
 
   setParam(id: string, value: number): void {
     const h = this.ensureActive();
-    const rawFn = this.wasm._exports.figra_session_set_param_raw;
-    if (rawFn) {
-      const ok = this.wasm._withUtf8Bytes(id, (p, l) => rawFn(h, p, l, value));
-      if (ok === 0) {
-        throw new Error(`Failed to set param "${id}" on session handle ${h}`);
-      }
-      return;
-    }
-    this.wasm._callJsonWithBytes<boolean>(
-      (p, l) => this.wasm._exports.figra_session_set_param(h, p, l),
-      { id, value },
+    const ok = this.wasm._withUtf8Bytes(id, (p, l) =>
+      this.wasm._exports.figra_session_set_param_raw(h, p, l, value),
     );
+    if (ok === 0) {
+      throw new Error(`Failed to set param "${id}" on session handle ${h}`);
+    }
   }
 
   setFreePoint(id: string, x: number, y: number): void {
     const h = this.ensureActive();
-    const rawFn = this.wasm._exports.figra_session_set_free_point_raw;
-    if (rawFn) {
-      const ok = this.wasm._withUtf8Bytes(id, (p, l) => rawFn(h, p, l, x, y));
-      if (ok === 0) {
-        throw new Error(`Failed to set free point "${id}" on session handle ${h}`);
-      }
-      return;
-    }
-    this.wasm._callJsonWithBytes<boolean>(
-      (p, l) => this.wasm._exports.figra_session_set_free_point(h, p, l),
-      { id, x, y },
+    const ok = this.wasm._withUtf8Bytes(id, (p, l) =>
+      this.wasm._exports.figra_session_set_free_point_raw(h, p, l, x, y),
     );
+    if (ok === 0) {
+      throw new Error(`Failed to set free point "${id}" on session handle ${h}`);
+    }
   }
 
   setCamera3D(yawDeg: number, pitchDeg: number, zoom: number): void {
     const h = this.ensureActive();
-    const rawFn = this.wasm._exports.figra_session_set_camera3d_raw;
-    if (rawFn) {
-      const ok = rawFn(h, yawDeg, pitchDeg, zoom);
-      if (ok === 0) {
-        throw new Error(`Failed to set camera3d on session handle ${h}`);
-      }
-      return;
+    const ok = this.wasm._exports.figra_session_set_camera3d_raw(h, yawDeg, pitchDeg, zoom);
+    if (ok === 0) {
+      throw new Error(`Failed to set camera3d on session handle ${h}`);
     }
-    this.wasm._callJsonWithBytes<boolean>(
-      (p, l) => this.wasm._exports.figra_session_set_camera3d(h, p, l),
-      { yaw_deg: yawDeg, pitch_deg: pitchDeg, zoom },
-    );
   }
 
   _getActiveHandle(): number | null {
@@ -285,15 +301,14 @@ export class FigraSession {
 
   hitTest(x: number, y: number, radiusPx = 10, includeLabels = true): HitResult | null {
     const h = this.ensureActive();
-    const packed =
-      !includeLabels && this.wasm._exports.figra_session_hit_test_filtered
-        ? this.wasm._exports.figra_session_hit_test_filtered(h, x, y, radiusPx, 0)
-        : this.wasm._exports.figra_session_hit_test(h, x, y, radiusPx);
-    const hit = this.wasm._decodePacked<HitResult | null>(packed);
-    if (!includeLabels && hit?.kind === 'label') {
-      return null;
-    }
-    return hit;
+    const packed = this.wasm._exports.figra_session_hit_test_filtered(
+      h,
+      x,
+      y,
+      radiusPx,
+      includeLabels ? 1 : 0,
+    );
+    return this.wasm._decodePacked<HitResult | null>(packed);
   }
 
   dispose(): void {
@@ -360,7 +375,8 @@ export class FigraWasm {
         instance = res.instance;
       }
     }
-    const wasm = new FigraWasm(instance.exports as unknown as FigraWasmExports);
+    const exports = validateWasmExports(instance.exports);
+    const wasm = new FigraWasm(exports);
     if (!defaultLoadedWasm || wasm.supportsSvgExport()) {
       defaultLoadedWasm = wasm;
     }
@@ -431,12 +447,11 @@ export class FigraWasm {
   }
 
   compileDsl(source: string): SceneJson {
-    const fn = this._exports.figra_compile_dsl;
-    if (!fn) {
-      throw new Error('This WASM build does not include the `dsl` feature');
-    }
     const transformed = applyFigraPluginsToDsl(source);
-    const scene = this._callRawText<SceneJson>((p, l) => fn(p, l), transformed);
+    const scene = this._callRawText<SceneJson>(
+      (p, l) => this._exports.figra_compile_dsl(p, l),
+      transformed,
+    );
     return applyFigraPluginsToScene(scene);
   }
 
@@ -447,25 +462,26 @@ export class FigraWasm {
       metrics?: MeasuredLabelInput[];
     },
   ): AuditDslResult {
-    const fn = this._exports.figra_audit_dsl;
-    if (!fn) {
-      throw new Error('This WASM build does not include the `audit` feature');
-    }
     const transformed = applyFigraPluginsToDsl(dsl);
-    const sceneAuditFn = this._exports.figra_audit_scene;
-    if (!hasFigraScenePlugins() || !sceneAuditFn) {
-      return this._callJsonWithBytes<AuditDslResult>((p, l) => fn(p, l), {
+    if (!hasFigraScenePlugins()) {
+      return this._callJsonWithBytes<AuditDslResult>(
+        (p, l) => this._exports.figra_audit_dsl(p, l),
+        {
+          dsl: transformed,
+          theme: options?.theme,
+          metrics: options?.metrics,
+        },
+      );
+    }
+    const dslAudit = this._callJsonWithBytes<AuditDslResult>(
+      (p, l) => this._exports.figra_audit_dsl(p, l),
+      {
         dsl: transformed,
         theme: options?.theme,
         metrics: options?.metrics,
-      });
-    }
-    const dslAudit = this._callJsonWithBytes<AuditDslResult>((p, l) => fn(p, l), {
-      dsl: transformed,
-      theme: options?.theme,
-      metrics: options?.metrics,
-      skip_render: true,
-    });
+        skip_render: true,
+      },
+    );
     if (!dslAudit.compile.ok || !dslAudit.compile.scene) {
       return dslAudit;
     }
@@ -482,7 +498,7 @@ export class FigraWasm {
       display_list?: DisplayList;
       quality?: QualityReport;
       runtime_error?: string;
-    }>((p, l) => sceneAuditFn(p, l), {
+    }>((p, l) => this._exports.figra_audit_scene(p, l), {
       scene: transformedScene,
       theme: options?.theme,
       metrics: options?.metrics,
@@ -532,69 +548,52 @@ export class FigraWasm {
     raw_latex?: boolean;
     id_prefix?: string;
   }): string {
-    const createFn = this._exports.figra_storyboard_create;
-    const pushFn = this._exports.figra_storyboard_push_frame;
+    const { frames, ...initOptions } = payload;
     const pushSessionFn = this._exports.figra_storyboard_push_session_frame;
-    const finishFn = this._exports.figra_storyboard_finish;
-    const destroyFn = this._exports.figra_storyboard_destroy;
-    if (createFn && pushFn && finishFn && destroyFn) {
-      const { frames, ...initOptions } = payload;
-      let handle = this._callJsonWithBytes<number>((p, l) => createFn(p, l), initOptions);
-      try {
-        for (const frame of frames) {
-          const sessionHandle =
-            pushSessionFn &&
-            frame.session &&
-            typeof frame.session._belongsTo === 'function' &&
-            frame.session._belongsTo(this)
-              ? frame.session._getActiveHandle()
-              : null;
-          if (sessionHandle !== null && pushSessionFn) {
-            this._callJsonWithBytes<boolean>(
-              (p, l) => pushSessionFn(handle, sessionHandle, p, l),
-              {
-                step: frame.step,
-                title: frame.title,
-                label_overrides: frame.label_overrides,
-              },
-              MAX_WASM_SVG_INPUT_BYTES,
-            );
-          } else {
-            this._callJsonWithBytes<boolean>(
-              (p, l) => pushFn(handle, p, l),
-              {
-                step: frame.step,
-                title: frame.title,
-                display_list: frame.display_list,
-                label_overrides: frame.label_overrides,
-              },
-              MAX_WASM_SVG_INPUT_BYTES,
-            );
-          }
-        }
-        const finishedHandle = handle;
-        handle = 0;
-        return this._decodePacked<string>(finishFn(finishedHandle));
-      } finally {
-        if (handle !== 0) {
-          destroyFn(handle);
+    let handle = this._callJsonWithBytes<number>(
+      (p, l) => this._exports.figra_storyboard_create(p, l),
+      initOptions,
+    );
+    try {
+      for (const frame of frames) {
+        const sessionHandle =
+          pushSessionFn &&
+          frame.session &&
+          typeof frame.session._belongsTo === 'function' &&
+          frame.session._belongsTo(this)
+            ? frame.session._getActiveHandle()
+            : null;
+        if (sessionHandle !== null && pushSessionFn) {
+          this._callJsonWithBytes<boolean>(
+            (p, l) => pushSessionFn(handle, sessionHandle, p, l),
+            {
+              step: frame.step,
+              title: frame.title,
+              label_overrides: frame.label_overrides,
+            },
+            MAX_WASM_SVG_INPUT_BYTES,
+          );
+        } else {
+          this._callJsonWithBytes<boolean>(
+            (p, l) => this._exports.figra_storyboard_push_frame(handle, p, l),
+            {
+              step: frame.step,
+              title: frame.title,
+              display_list: frame.display_list,
+              label_overrides: frame.label_overrides,
+            },
+            MAX_WASM_SVG_INPUT_BYTES,
+          );
         }
       }
+      const finishedHandle = handle;
+      handle = 0;
+      return this._decodePacked<string>(this._exports.figra_storyboard_finish(finishedHandle));
+    } finally {
+      if (handle !== 0) {
+        this._exports.figra_storyboard_destroy(handle);
+      }
     }
-
-    const fn = this._exports.figra_render_storyboard_svg;
-    if (!fn) {
-      throw new Error('This WASM build does not support `figra_render_storyboard_svg`');
-    }
-    const wirePayload = {
-      ...payload,
-      frames: payload.frames.map(({ session: _session, ...rest }) => rest),
-    };
-    return this._callJsonWithBytes<string>(
-      (p, l) => fn(p, l),
-      wirePayload,
-      MAX_WASM_SVG_INPUT_BYTES,
-    );
   }
 
   latexToUnicode(latex: string): string {

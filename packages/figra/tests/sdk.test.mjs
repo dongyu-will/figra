@@ -30,6 +30,83 @@ import {
   renderFigraBlockHtml,
 } from '../dist/markdown.js';
 
+const REQUIRED_WASM_FUNCTION_EXPORTS = [
+  'alloc',
+  'dealloc',
+  'figra_session_create',
+  'figra_session_set_metrics',
+  'figra_session_set_viewport',
+  'figra_session_set_theme',
+  'figra_session_set_param_raw',
+  'figra_session_set_free_point_raw',
+  'figra_session_render',
+  'figra_session_hit_test_filtered',
+  'figra_session_destroy',
+  'figra_session_set_camera3d_raw',
+  'figra_compile_dsl',
+  'figra_audit_dsl',
+  'figra_audit_scene',
+  'figra_storyboard_create',
+  'figra_storyboard_push_frame',
+  'figra_storyboard_finish',
+  'figra_storyboard_destroy',
+  'figra_free_result',
+];
+
+function encodeUleb128(value) {
+  const bytes = [];
+  let v = value >>> 0;
+  do {
+    let b = v & 0x7f;
+    v >>>= 7;
+    if (v !== 0) b |= 0x80;
+    bytes.push(b);
+  } while (v !== 0);
+  return bytes;
+}
+
+function encodeWasmSection(id, payload) {
+  return [id, ...encodeUleb128(payload.length), ...payload];
+}
+
+function buildMockWasmBinary(exportFunctionNames, { includeMemory = true } = {}) {
+  const utf8 = new TextEncoder();
+  const out = [0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00];
+  const hasFuncs = exportFunctionNames.length > 0;
+
+  if (hasFuncs) {
+    // Type section: 1 type () -> ()
+    out.push(...encodeWasmSection(1, [0x01, 0x60, 0x00, 0x00]));
+    // Function section: 1 function of type 0
+    out.push(...encodeWasmSection(3, [0x01, 0x00]));
+  }
+  if (includeMemory) {
+    // Memory section: 1 memory with min 1 page
+    out.push(...encodeWasmSection(5, [0x01, 0x00, 0x01]));
+  }
+
+  const exportEntries = [];
+  if (includeMemory) {
+    const nameBytes = [...utf8.encode('memory')];
+    exportEntries.push([...encodeUleb128(nameBytes.length), ...nameBytes, 0x02, 0x00]);
+  }
+  for (const name of exportFunctionNames) {
+    const nameBytes = [...utf8.encode(name)];
+    exportEntries.push([...encodeUleb128(nameBytes.length), ...nameBytes, 0x00, 0x00]);
+  }
+  if (exportEntries.length > 0) {
+    const payload = [...encodeUleb128(exportEntries.length), ...exportEntries.flat()];
+    out.push(...encodeWasmSection(7, payload));
+  }
+
+  if (hasFuncs) {
+    // Code section: 1 empty function body (0 locals, end)
+    out.push(...encodeWasmSection(10, [0x01, 0x02, 0x00, 0x0b]));
+  }
+
+  return new Uint8Array(out);
+}
+
 test('SSR safety: importing and calling SDK entrypoints in Node without DOM does not throw', async () => {
   assert.equal(typeof window, 'undefined');
   assert.equal(typeof document, 'undefined');
@@ -282,9 +359,9 @@ test('SVG export renders primitives, patterns, clipPath, and math labels in both
   const largeSbSvg = storyboardFramesToSvg(largeFrames, { labelMode: 'text', wasm });
   assert.equal(largeSbSvg.match(/<svg /g)?.length, 65);
 
-  // Loading an older WASM runtime without SVG exports does not clobber default SVG capability,
+  // Loading an older WASM runtime without optional SVG exports does not clobber default SVG capability,
   // and explicit options.wasm overrides the default runtime.
-  const minimalWasm = await FigraWasm.load(new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]));
+  const minimalWasm = await FigraWasm.load(buildMockWasmBinary(REQUIRED_WASM_FUNCTION_EXPORTS));
   assert.equal(minimalWasm.supportsSvgExport(), false);
   assert.match(displayListToSvg(dl, { labelMode: 'text' }), /^<svg /);
   assert.throws(
@@ -857,11 +934,38 @@ test('SDK plugin & macro layer transforms custom domain syntax and scenes', asyn
 
 test('Session-direct SVG/storyboard exports avoid DisplayList round-trips and primitive scalar setters work', async () => {
   const wasm = await FigraWasm.load(fs.readFileSync(path.resolve('wasm/figra.wasm')));
+  assert.ok(wasm._exports.memory instanceof WebAssembly.Memory);
+  for (const exportName of REQUIRED_WASM_FUNCTION_EXPORTS) {
+    assert.equal(
+      typeof wasm._exports[exportName],
+      'function',
+      `bundled wasm/figra.wasm must export required function ${exportName}`,
+    );
+  }
   assert.equal(typeof wasm._exports.figra_session_export_svg, 'function');
   assert.equal(typeof wasm._exports.figra_storyboard_push_session_frame, 'function');
-  assert.equal(typeof wasm._exports.figra_session_set_param_raw, 'function');
-  assert.equal(typeof wasm._exports.figra_session_set_free_point_raw, 'function');
-  assert.equal(typeof wasm._exports.figra_session_set_camera3d_raw, 'function');
+
+  // Incompatible custom WASM binaries lacking required direct or streaming exports fail fast in FigraWasm.load
+  await assert.rejects(
+    FigraWasm.load(
+      buildMockWasmBinary(
+        REQUIRED_WASM_FUNCTION_EXPORTS.filter((name) => name !== 'figra_session_set_param_raw'),
+      ),
+    ),
+    /figra_session_set_param_raw/,
+  );
+  await assert.rejects(
+    FigraWasm.load(
+      buildMockWasmBinary(
+        REQUIRED_WASM_FUNCTION_EXPORTS.filter((name) => name !== 'figra_storyboard_create'),
+      ),
+    ),
+    /figra_storyboard_create/,
+  );
+  await assert.rejects(
+    FigraWasm.load(new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00])),
+    /memory/,
+  );
 
   const dsl = [
     'size 460 300',
@@ -883,6 +987,35 @@ test('Session-direct SVG/storyboard exports avoid DisplayList round-trips and pr
     assert.throws(() => session.setFreePoint('P', Number.NaN, 0));
 
     const dl = session.render();
+
+    // hitTest routes directly through figra_session_hit_test_filtered with includeLabels flag (1 or 0)
+    const origExportsForHitTest = wasm._exports;
+    const hitTestCalls = [];
+    wasm._exports = {
+      ...origExportsForHitTest,
+      figra_session_hit_test_filtered: (...args) => {
+        hitTestCalls.push(args);
+        return origExportsForHitTest.figra_session_hit_test_filtered(...args);
+      },
+    };
+    try {
+      const pointMarker = dl.items.find((it) => it.kind === 'point_marker' && it.source === 'P');
+      assert.ok(pointMarker);
+      const hitWithLabels = session.hitTest(pointMarker.center.x, pointMarker.center.y, 12, true);
+      const hitWithoutLabels = session.hitTest(
+        pointMarker.center.x,
+        pointMarker.center.y,
+        12,
+        false,
+      );
+      assert.equal(hitTestCalls.length, 2);
+      assert.equal(hitTestCalls[0][4], 1);
+      assert.equal(hitTestCalls[1][4], 0);
+      assert.ok(hitWithLabels);
+      assert.ok(hitWithoutLabels);
+    } finally {
+      wasm._exports = origExportsForHitTest;
+    }
 
     // Direct session SVG export matches legacy DisplayList JSON export byte-for-byte
     const legacyText = displayListToSvg(dl, { labelMode: 'text', title: 'Parity', wasm });
