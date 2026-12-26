@@ -66,6 +66,8 @@ const COLOR_ROLES: &[&str] = &[
     "label_text",
 ];
 
+const DSL_DIRECTIVE_KEYWORDS: &[&str] = &["size", "range", "theme", "axes", "camera", "step"];
+
 const DSL_KEYWORDS: &[&str] = &[
     "size",
     "range",
@@ -138,6 +140,8 @@ const DSL_KEYWORDS: &[&str] = &[
     "brace",
     "label",
 ];
+
+const DSL_STATEMENT_KEYWORDS: &[&str] = DSL_KEYWORDS.split_at(DSL_DIRECTIVE_KEYWORDS.len()).1;
 
 #[derive(Default)]
 pub(super) struct DesugarCtx {
@@ -275,74 +279,9 @@ fn extract_explicit_id(stmt: &str, line: usize) -> Option<String> {
     {
         return None;
     }
-    let after_kw = [
-        "param",
-        "parametric",
-        "polar",
-        "piecewise",
-        "implicit",
-        "slope_field",
-        "area",
-        "polar_area",
-        "region",
-        "band",
-        "interval",
-        "asymptote",
-        "point3d",
-        "segment3d",
-        "polygon3d",
-        "solid",
-        "surface3d",
-        "revolve3d",
-        "curve3d",
-        "projection3d",
-        "scan_arrow",
-        "slice",
-        "polar_slice",
-        "pmf",
-        "cdf",
-        "scatter",
-        "polyline",
-        "spline",
-        "bar",
-        "spring",
-        "ground",
-        "resistor",
-        "capacitor",
-        "battery",
-        "lens",
-        "pulley",
-        "mag_field",
-        "altitude",
-        "median",
-        "bisector",
-        "perp_bisector",
-        "extend",
-        "altitude3d",
-        "ode",
-        "contour",
-        "vector3d",
-        "vector",
-        "point",
-        "tangent",
-        "normal",
-        "riemann",
-        "vector_field",
-        "callout",
-        "right_angle3d",
-        "segment",
-        "line",
-        "circle",
-        "arc",
-        "ellipse",
-        "polygon",
-        "angle",
-        "right_angle",
-        "brace",
-        "label",
-    ]
-    .iter()
-    .find_map(|kw| strip_kw(trimmed, kw).map(|rest| (*kw, rest)));
+    let after_kw = DSL_STATEMENT_KEYWORDS
+        .iter()
+        .find_map(|kw| strip_kw(trimmed, kw).map(|rest| (*kw, rest)));
 
     let (kw, rest) = match after_kw {
         Some(pair) => pair,
@@ -1152,5 +1091,61 @@ fn make_node(id: &str, kind: NodeKind, attrs: ParsedAttrs) -> SceneNode {
         step_end: attrs.step_end,
         label: attrs.to_node_label(),
         kind,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keyword_table_invariants() {
+        assert_eq!(
+            &DSL_KEYWORDS[..DSL_DIRECTIVE_KEYWORDS.len()],
+            DSL_DIRECTIVE_KEYWORDS
+        );
+        assert_eq!(
+            DSL_STATEMENT_KEYWORDS,
+            &DSL_KEYWORDS[DSL_DIRECTIVE_KEYWORDS.len()..]
+        );
+        assert!(!DSL_STATEMENT_KEYWORDS.is_empty());
+
+        let mut seen = HashSet::new();
+        for &kw in DSL_KEYWORDS {
+            assert!(seen.insert(kw), "duplicate keyword in DSL_KEYWORDS: `{kw}`");
+        }
+    }
+
+    #[test]
+    fn extract_explicit_id_and_suggestions_for_vector_vector3d_and_step() {
+        assert_eq!(
+            extract_explicit_id("vector v2 = (0, 0) -> (1, 2)", 1).as_deref(),
+            Some("v2")
+        );
+        assert_eq!(
+            extract_explicit_id("vector3d v3 = (0, 0, 0) -> (1, 1, 1)", 1).as_deref(),
+            Some("v3")
+        );
+        assert_eq!(
+            extract_explicit_id("step(x) = x^2 on -1..1", 1).as_deref(),
+            Some("step")
+        );
+        assert_eq!(extract_explicit_id("step 1: show v2", 1), None);
+
+        let vec_suggestions = suggest_closest("vectr", DSL_KEYWORDS, 2);
+        assert!(
+            vec_suggestions.contains(&"vector".to_owned()),
+            "expected `vector` suggestion, got {vec_suggestions:?}"
+        );
+        let vec3d_suggestions = suggest_closest("vectr3d", DSL_KEYWORDS, 2);
+        assert!(
+            vec3d_suggestions.contains(&"vector3d".to_owned()),
+            "expected `vector3d` suggestion, got {vec3d_suggestions:?}"
+        );
+        let step_suggestions = suggest_closest("stp", DSL_KEYWORDS, 2);
+        assert!(
+            step_suggestions.contains(&"step".to_owned()),
+            "expected `step` suggestion, got {step_suggestions:?}"
+        );
     }
 }
